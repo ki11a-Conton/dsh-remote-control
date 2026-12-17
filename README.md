@@ -4,7 +4,7 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
-- 当前版本：`3.2.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 当前版本：`3.2.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
 - 适用平台：Windows 10/11 x64、Linux x64（含 macOS 理论可用；手机端只需要现代浏览器，不需要装 App）
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
 - 许可证：[MIT](LICENSE)
@@ -33,7 +33,8 @@
 - **手机 = DSH 网页端**：不是屏幕串流，不是简化版页面，也不是自绘 App；手机浏览器拿到的就是 DSH Desktop 的网页端（`@deepseek-ai/dsh-web-app`），能力与电脑网页端一致。
 - **自托管、无云中继**：应用、配对、鉴权、代理都在电脑本地完成；跨网络时使用你自己的 HTTPS 入口（Tailscale Funnel 或自建 VPS + SSH 反向隧道 + nginx 等）。
 - **双入口**：同一 Wi-Fi 用局域网入口（访问码或扫码）；跨网络用公网 HTTPS 入口（默认只接受一次性二维码/链接）。
-- **安全配对层**：32 字节随机 token、一次有效、默认 30 分钟过期；token 放在 URL `#t=` fragment 中，不进入反向代理访问日志；设备 Cookie 默认 30 天且活跃时滑动续期。
+- **安全配对层**：32 字节随机 token、一次有效、默认 30 分钟过期；token 放在 URL `#t=` fragment 中，不进入反向代理访问日志；设备 Cookie 默认 30 天且活跃时滑动续期。兼容 iOS Safari/Chrome（WebKit）在 no-referrer 表单下发送 `Origin: null`、缺少 Sec-Fetch 元数据的配对方式；从聊天 App/扫码器跳转进入站点时不会被误判为跨站攻击，DSH 会话 Cookie 会从 `SameSite=Strict` 放宽为 `SameSite=Lax`，避免换票重定向循环。
+- **状态持久化兜底**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）。如果该目录对内核进程不可写（例如 DSH 以受限令牌启动插件子进程），内核会自动改用插件目录下的 `.runtime/` 保存状态与配对设备，并在下次启动时合并两处状态，避免“刚配对好、重启后又失效”。
 - **公网默认禁用访问码**：公网入口只能通过一次性二维码/链接配对，避免 6 位访问码在公网被暴力尝试（可按需开启 `allowPublicAccessCode`）。
 - **完整 HTTP + WebSocket 反代**：支持 DSH 网页端、SSE/流式响应、大请求体（最高 128 MiB）、跨站请求防护（含 Chromium 的 `Origin: null` 同源场景）。
 - **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。票据来源同时兼容 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 的 `webserver/entry-url` 事件。
@@ -329,7 +330,7 @@ ingress:
 
 **状态与生成文件**（与配置同目录）：
 
-- `remote-control-state.json`：当前配对 token、过期时间、已配对设备列表（设备只存 secret 的 SHA-256 哈希、名称、User-Agent、时间戳）。**不要外传**；删除它会让所有手机需要重新配对。
+- `remote-control-state.json`：当前配对 token、过期时间、已配对设备列表（设备只存 secret 的 SHA-256 哈希、名称、User-Agent、时间戳）。**不要外传**；删除它会让所有手机需要重新配对。若 `%USERPROFILE%\.dsh` 对内核不可写，状态会写到插件目录的 `.runtime/remote-control-state.json`（状态接口的 `statePath` 会显示实际路径）；下次启动会合并两处设备。
 - `remote-control-url.txt`：启动时写入的人读状态（管理页地址、手机入口、配置文件路径、诊断信息）。不含访问码与配对 token，但仍包含你的入口地址，谨慎分享。
 - 配置文件里包含访问码和隧道脚本路径，请同样视为敏感文件（已在 `.gitignore` 中排除）。
 
@@ -421,7 +422,7 @@ npm test                                           # Node 集成/冒烟测试（
 - `scripts/test-rust.ps1` 接受相同参数。
 - 构建产物在 `core/target/`（已忽略）；Cargo 临时文件放在仓库根的 `tmp/`（已忽略）；若仓库根存在 `.cargo/` 缓存会优先使用它。
 - 检查放仓库的路径如含中文/非 ASCII 字符，MinGW 的 `dlltool` 可能无法处理。请优先把仓库放在纯 ASCII 路径（例如 `C:\src\dsh-remote-control`）。如果无法避免，构建脚本会切换到 `rust-lld` + `scripts/dlltool-shim.mjs`，并在编译时重映射本地路径；此时需要同时提供 `-RustupHome <ASCII 的 rustup home>` 与 `-DlltoolShimDir <ASCII 可写目录>`。
-- Rust 核心的环境契约（由 `relay.js` 设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`。正常使用无需手动设置。
+- Rust 核心的环境契约（由 `relay.js` 设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_PHONE_DATA_DIR`（可写数据目录兜底；内核在其下使用 `.runtime/`）。正常使用无需手动设置。
 
 ## 测试
 
@@ -429,7 +430,7 @@ npm test                                           # Node 集成/冒烟测试（
 # Rust 单元测试（7 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容、多隧道与入口标签归一化
 pwsh -NoProfile -File scripts/test-rust.ps1
 
-# Node 冒烟/集成测试（6 个，使用 bin/dsh-remote-core.exe）
+# Node 冒烟/集成测试（7 个，使用 bin/dsh-remote-core.exe / bin/dsh-remote-core-linux-x64）
 npm test
 ```
 
@@ -437,6 +438,7 @@ npm test
 
 - **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
 - **隧道生命周期**：主隧道与 `tunnels` 附加通道都由内核拉起、都是内核子进程并收到内核 PID，在内核退出/信号时一起退出。Windows 用两个 dummy PowerShell 监督器 + `taskkill /T /F`；Linux 用两个可执行的 bash 监督器 + 进程组信号（SIGTERM → 清理 → 退出）。
+- **配对兼容与状态持久化**：模拟 WebKit 的 `Origin: null`（无 Sec-Fetch-Site）配对 POST 不再 403；跨站顶层导航可正常换票，`dsh-auth-*` Cookie 的 `SameSite=Strict` 会被改写为 `Lax`；DSH home 不可写时状态自动落到 `DSH_PHONE_DATA_DIR/.runtime` 并成功落盘。
 - **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。
 - **DSH 版本兼容**（`test/wrapper.compat.test.mjs`）：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 DSH 0.3.x 无 `connection` 服务、仅通过 `webserver/entry-url` 发布票据的宿主；断言路由声明 `auth: 'anonymous'`、两种票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 

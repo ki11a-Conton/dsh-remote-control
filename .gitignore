@@ -15,3 +15,4 @@ remote-control-url.txt
 .id_rsa
 .id_ed25519
 /bin/dsh-remote-core
+.runtime/

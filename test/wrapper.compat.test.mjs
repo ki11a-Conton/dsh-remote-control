@@ -210,6 +210,13 @@ async function runStyle(style, t) {
     assert.equal(res.status, 303, `first navigation should exchange a ticket, got ${res.status}: ${res.body.slice(0, 160)}`);
     const dshCookie = firstCookie(res, 'dsh-auth-');
     assert.ok(dshCookie, 'ticket exchange should set a dsh-auth cookie');
+    // The upstream mock sets SameSite=Strict; the core must relax it to Lax so
+    // a phone arriving from another app (QR scanner/chat) does not loop on the
+    // ticket-exchange redirect because its Strict cookie is withheld.
+    const rawSetCookies = Array.isArray(res.headers['set-cookie']) ? res.headers['set-cookie'] : [res.headers['set-cookie'] || ''];
+    const authSetCookie = rawSetCookies.find((c) => c.startsWith('dsh-auth-')) || '';
+    assert.match(authSetCookie, /SameSite=Lax/i, 'auth cookie should be relaxed to SameSite=Lax');
+    assert.doesNotMatch(authSetCookie, /SameSite=Strict/i, 'SameSite=Strict must be rewritten');
 
     // Second navigation: cookie is present, no ticket needed.
     res = await request(corePort, { path: '/', headers: { accept: 'text/html', cookie: `${deviceCookie}; ${dshCookie}` } });

@@ -460,6 +460,62 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     const afterRevoke = JSON.parse(res.body);
     assert.equal(afterRevoke.devices.length, 1);
 
+    // WebKit (iOS Safari/Chrome) sends Origin: null without Sec-Fetch-Site for
+    // no-referrer form posts. Pairing must accept that instead of 403.
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: publicHost,
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'null',
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_2_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/158.0.8127.86 Mobile/15E148 Safari/604.1',
+      },
+      body: `t=${encodeURIComponent(newToken)}`,
+    });
+    assert.equal(res.status, 303, 'WebKit-style Origin:null pair POST must not be rejected');
+    const webkitCookie = cookieValue(res, 'dsh_rc_device');
+    assert.ok(webkitCookie.startsWith('dsh_rc_device='));
+
+    // A cross-site top-level navigation (opened from another app) must not be
+    // blocked with 403; the ticket exchange should proceed and the DSH auth
+    // cookie must be relaxed to SameSite=Lax.
+    res = await rawRequest(proxyPort, {
+      path: '/',
+      host: publicHost,
+      headers: {
+        accept: 'text/html',
+        cookie: webkitCookie,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'navigate',
+      },
+    });
+    assert.equal(res.status, 303, 'cross-site document navigation must reach ticket exchange');
+    const laxAuth = setCookies(res).find((c) => c.startsWith('dsh-auth-')) || '';
+    assert.ok(laxAuth, 'ticket exchange should set dsh-auth cookie');
+    assert.match(laxAuth, /SameSite=Lax/i);
+    assert.doesNotMatch(laxAuth, /SameSite=Strict/i);
+    const webkitAuth = cookieValue(res, 'dsh-auth-');
+
+    res = await rawRequest(proxyPort, {
+      path: '/',
+      host: publicHost,
+      headers: {
+        accept: 'text/html',
+        cookie: `${webkitCookie}; ${webkitAuth}`,
+        'sec-fetch-site': 'cross-site',
+        'sec-fetch-mode': 'navigate',
+      },
+    });
+    assert.equal(res.status, 200, 'cross-site top-level navigation should load the app');
+
+    // Remove the WebKit probe device again; the original device remains.
+    const beforeRevoke = JSON.parse((await admin('GET', '/status')).body);
+    const webkitDeviceId = beforeRevoke.devices[0].id;
+    res = await admin('POST', '/revoke', JSON.stringify({ id: webkitDeviceId }));
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).devices.length, 1);
+
     // No unpaired access to the app; unauthenticated navigation gets pair page.
     res = await rawRequest(proxyPort, { path: '/', host: publicHost, headers: { accept: 'text/html' } });
     assert.equal(res.status, 200);
@@ -478,6 +534,80 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     await ticket.close();
     await delay(150);
     try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('Rust core: state falls back to writable data dir when DSH home is unwritable', { timeout: 45000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
+    return;
+  }
+  const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-fallback-'));
+  const fakeHome = path.join(root, 'home-is-a-file');
+  fs.writeFileSync(fakeHome, 'not a directory');
+  const dataRoot = path.join(root, 'plugin-data');
+  fs.mkdirSync(dataRoot, { recursive: true });
+  const child = spawn(bin, [], {
+    cwd: pluginDir,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DSH_HOME: fakeHome,
+      DSH_PHONE_DATA_DIR: dataRoot,
+      DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
+      DSH_REMOTE_TICKET_URL: '',
+      DSH_REMOTE_TICKET_SECRET: '',
+      DSH_REMOTE_ADMIN_SECRET: 'fallback-test-admin',
+      DSH_REMOTE_PARENT_PID: String(process.pid),
+    },
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  try {
+    const ready = await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`core not ready:\n${stderr}`)), 15000);
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (out.includes('\n')) {
+          clearTimeout(timer);
+          try { resolve(JSON.parse(out.slice(0, out.indexOf('\n')))); }
+          catch (err) { reject(err); }
+        }
+      });
+      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
+    });
+    assert.ok(Number(ready.adminPort) > 0);
+    const runtimeDir = path.join(dataRoot, '.runtime');
+    let filesReady = false;
+    for (let i = 0; i < 40 && !filesReady; i++) {
+      await delay(100);
+      filesReady = ['remote-control-state.json', 'remote-control-config.json', 'remote-control-url.txt']
+        .every((name) => fs.existsSync(path.join(runtimeDir, name)));
+    }
+    assert.equal(filesReady, true, `fallback files missing in ${runtimeDir}; stderr:\n${stderr}`);
+    // Pairing state must now be persisted even though the DSH home is read-only.
+    const authHeaders = { 'x-dsh-core-secret': 'fallback-test-admin' };
+    const before = JSON.parse((await rawRequest(ready.adminPort, { path: '/status', headers: authHeaders })).body);
+    assert.equal(before.statePath, path.join(runtimeDir, 'remote-control-state.json'));
+    const refresh = await rawRequest(ready.adminPort, {
+      method: 'POST',
+      path: '/refresh',
+      headers: { ...authHeaders, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(refresh.status, 200);
+    await delay(200);
+    const persisted = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'remote-control-state.json'), 'utf8'));
+    assert.match(persisted.pairToken, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(persisted.devices.length, 0);
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('FALLBACK TEST STDERR:\n' + stderr);
+    killCoreTree(child);
+    await delay(200);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
   }
 });
 

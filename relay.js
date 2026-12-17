@@ -37,7 +37,7 @@ export const name = 'phone-remote-control';
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.2.0';
+export const VERSION = '3.2.1';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -338,6 +338,9 @@ export function apply(ctx, rawConfig) {
             DSH_REMOTE_TICKET_SECRET: ticketSecret,
             DSH_REMOTE_ADMIN_SECRET: adminSecret,
             DSH_REMOTE_PARENT_PID: String(process.pid),
+            // Writable fallback for state when the DSH home is read-only for
+            // the core process (sandboxed launches); core appends .runtime.
+            DSH_PHONE_DATA_DIR: __dirname,
           },
         });
       } catch (err) {

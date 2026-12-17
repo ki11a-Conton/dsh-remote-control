@@ -71,7 +71,9 @@ struct FailEntry {
 
 struct App {
     home: PathBuf,
+    data_dir: PathBuf,
     config_path: PathBuf,
+    config_write_path: PathBuf,
     state_path: PathBuf,
     config: Config,
     upstream: Upstream,
@@ -256,6 +258,23 @@ fn is_cross_site(headers: &HeaderMap) -> bool {
     }
 }
 
+/// Cross-site check for the pairing POST. Pairing always requires an
+/// unguessable one-time token or the 6-digit access code, so a cross-site
+/// form cannot succeed without knowing the secret. WebKit (iOS Safari /
+/// Chrome on iOS) sends `Origin: null` for no-referrer form posts and may omit
+/// Sec-Fetch metadata, which must not be mistaken for a cross-site attack.
+fn is_cross_site_pair(headers: &HeaderMap) -> bool {
+    let fetch_site = header_str(headers, "sec-fetch-site").to_lowercase();
+    if fetch_site == "cross-site" {
+        return true;
+    }
+    let origin = headers.get(ORIGIN).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if origin.trim().eq_ignore_ascii_case("null") {
+        return false;
+    }
+    is_cross_site(headers)
+}
+
 fn is_navigation(method: &Method, headers: &HeaderMap, path: &str) -> bool {
     if method != Method::GET && method != Method::HEAD {
         return false;
@@ -295,6 +314,81 @@ fn query_param(query: Option<&str>, key: &str) -> Option<String> {
 // config / state persistence
 // ---------------------------------------------------------------------------
 
+/// Some sandboxed DSH launches give plugin children a token that can read the
+/// user's DSH home but not write it. Probe with a real write so state and
+/// pairing tokens survive core restarts there too.
+fn probe_writable_dir(dir: &Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(format!(
+        ".remote-control-write-probe-{}-{}",
+        std::process::id(),
+        random_b64url(3).replace(['-', '_'], "x")
+    ));
+    match std::fs::write(&probe, b"ok") {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn resolve_data_dir(home: &Path) -> PathBuf {
+    if probe_writable_dir(home) {
+        return home.to_path_buf();
+    }
+    let base = std::env::var("DSH_PHONE_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."))
+        });
+    let runtime = base.join(".runtime");
+    if probe_writable_dir(&runtime) {
+        return runtime;
+    }
+    let fallback = std::env::temp_dir().join("dsh-plugin-phone-remote");
+    if probe_writable_dir(&fallback) {
+        return fallback;
+    }
+    home.to_path_buf()
+}
+
+fn load_state_at(path: &Path) -> Option<State> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<State>(&text).ok())
+}
+
+/// Merge two state files by device id (newest lastSeen wins) and keep the
+/// pair token with the later expiry. Used when the primary file still has
+/// older devices but the writable fallback has newer pairings.
+fn merge_states(mut a: State, b: State) -> State {
+    for device in b.devices {
+        match a.devices.iter_mut().find(|d| d.id == device.id) {
+            Some(existing) => {
+                if device.last_seen_at > existing.last_seen_at {
+                    *existing = device;
+                }
+            }
+            None => a.devices.push(device),
+        }
+    }
+    if b.pair_expires_at > a.pair_expires_at && !b.pair_token.is_empty() {
+        a.pair_token = b.pair_token;
+        a.pair_expires_at = b.pair_expires_at;
+    }
+    a.version = 1;
+    a
+}
+
 fn save_config(app: &App) {
     let mut root = app.config_root.lock().unwrap().clone();
     if !root.is_object() {
@@ -306,7 +400,7 @@ fn save_config(app: &App) {
         obj.insert("config".to_string(), serde_json::to_value(&app.config).unwrap_or(json!({})));
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string()));
-    if let Err(err) = write_atomic(&app.config_path, &text) {
+    if let Err(err) = write_atomic(&app.config_write_path, &text) {
         eprintln!("[core] write config failed: {err}");
     }
     *app.config_root.lock().unwrap() = root;
@@ -857,7 +951,7 @@ fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.2.0",
+        "version": "3.2.1",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -991,7 +1085,7 @@ async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net::SocketAdd
         res.headers_mut().insert("allow", HeaderValue::from_static("GET, POST"));
         return res;
     }
-    if is_cross_site(req.headers()) {
+    if is_cross_site_pair(req.headers()) {
         return text_response(StatusCode::FORBIDDEN, "Forbidden\n");
     }
     let (_parts, body) = req.into_parts();
@@ -1131,7 +1225,11 @@ async fn handle_phone(mut req: Request<Incoming>, peer: std::net::SocketAddr, ap
         }
         return text_response(StatusCode::UNAUTHORIZED, "DSH remote control: pairing required\n");
     }
-    if is_cross_site(req.headers()) {
+    // Cross-site top-level document navigation is normal when the user opens
+    // the site from another app (QR scanner, chat); only state-changing
+    // requests and websocket handshakes need the strict same-origin fence.
+    let navigation = is_navigation(&method, req.headers(), &path);
+    if is_cross_site(req.headers()) && (ws || !navigation) {
         return text_response(StatusCode::FORBIDDEN, "Forbidden\n");
     }
     if ws {
@@ -1181,6 +1279,18 @@ fn rewrite_location(value: &str, request_host: &str, upstream_origin: &str) -> S
         }
     }
     value.to_string()
+}
+
+/// Rewrite an upstream absolute redirect to the public origin, preserving
+/// https when the public entry terminates TLS (nginx / Cloudflare Tunnel).
+fn rewrite_location_for_scheme(value: &str, request_host: &str, upstream_origin: &str, scheme: &str) -> String {
+    let rewritten = rewrite_location(value, request_host, upstream_origin);
+    if let Some(rest) = rewritten.strip_prefix("http://") {
+        if scheme.eq_ignore_ascii_case("https") {
+            return format!("https://{rest}");
+        }
+    }
+    rewritten
 }
 
 fn upstream_request_uri(target: &str) -> Option<Uri> {
@@ -1274,6 +1384,15 @@ async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBodyTy
 
     let (up_parts, up_body) = final_res.into_parts();
     let mut out_headers = HeaderMap::new();
+    let public_scheme = {
+        let proto = header_str(&headers, "x-forwarded-proto")
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if proto.is_empty() { "http".to_string() } else { proto }
+    };
     let hop = [
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
         "te", "trailer", "transfer-encoding", "upgrade", "proxy-connection",
@@ -1285,10 +1404,32 @@ async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBodyTy
         }
         if lower == "location" {
             if let Ok(text) = value.to_str() {
-                if let Ok(v) = HeaderValue::from_str(&rewrite_location(text, &host_for_redirects, &app.upstream.origin)) {
+                if let Ok(v) = HeaderValue::from_str(&rewrite_location_for_scheme(
+                    text,
+                    &host_for_redirects,
+                    &app.upstream.origin,
+                    &public_scheme,
+                )) {
                     out_headers.append(name.clone(), v);
                 }
                 continue;
+            }
+        }
+        if lower == "set-cookie" {
+            if let Ok(text) = value.to_str() {
+                // DSH sets its browser session cookie with SameSite=Strict.
+                // When a phone arrives from another app (QR scanner, chat),
+                // Strict cookies are dropped during the ticket-exchange
+                // redirect chain, which makes the core retry forever. Lax
+                // still withholds the cookie from cross-site subrequests and
+                // POSTs, and the core additionally enforces CSRF checks.
+                if text.starts_with("dsh-auth-") && text.contains("SameSite=Strict") {
+                    let fixed = text.replacen("SameSite=Strict", "SameSite=Lax", 1);
+                    if let Ok(v) = HeaderValue::from_str(&fixed) {
+                        out_headers.append(name.clone(), v);
+                        continue;
+                    }
+                }
             }
         }
         out_headers.append(name.clone(), value.clone());
@@ -1573,7 +1714,7 @@ fn write_status_file(app: &App) {
         app.state.lock().unwrap().devices.len(),
         app.bound_port
     ));
-    let path = app.home.join("remote-control-url.txt");
+    let path = app.data_dir.join("remote-control-url.txt");
     if let Err(err) = write_atomic(&path, &format!("{}\n", lines.join("\n"))) {
         eprintln!("[core] write status file failed: {err}");
     }
@@ -1585,8 +1726,29 @@ async fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string())).join(".dsh"));
     let _ = std::fs::create_dir_all(&home);
-    let config_path = home.join("remote-control-config.json");
-    let state_path = home.join("remote-control-state.json");
+    let data_dir = resolve_data_dir(&home);
+    if data_dir != home {
+        eprintln!(
+            "[core] home {} is not writable; using data directory {} for state",
+            home.display(),
+            data_dir.display()
+        );
+    }
+    let mut config_path = home.join("remote-control-config.json");
+    let config_write_path = if data_dir == home {
+        config_path.clone()
+    } else {
+        data_dir.join("remote-control-config.json")
+    };
+    if !config_path.exists() && config_write_path.exists() {
+        config_path = config_write_path.clone();
+    }
+    let primary_state_path = home.join("remote-control-state.json");
+    let state_path = if data_dir == home {
+        primary_state_path.clone()
+    } else {
+        data_dir.join("remote-control-state.json")
+    };
     let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
 
     // ---- config ---------------------------------------------------------
@@ -1613,11 +1775,18 @@ async fn main() {
     }
 
     // ---- state ----------------------------------------------------------
-    let mut state: State = std::fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<State>(&text).ok())
-        .unwrap_or_default();
-    let mut state_dirty = false;
+    let primary_state = load_state_at(&primary_state_path);
+    let mut state: State = if data_dir == home {
+        primary_state.unwrap_or_default()
+    } else {
+        match (primary_state, load_state_at(&state_path)) {
+            (Some(primary), Some(fallback)) => merge_states(primary, fallback),
+            (Some(primary), None) => primary,
+            (None, Some(fallback)) => fallback,
+            (None, None) => State::default(),
+        }
+    };
+    let mut state_dirty = data_dir != home;
     state.version = 1;
     state.devices.retain(|d| !d.id.is_empty() && !d.token_hash.is_empty() && !d.created_at.is_empty());
     if state.devices.iter().any(|d| d.last_seen_at.is_empty()) {
@@ -1758,7 +1927,7 @@ async fn main() {
             obj.insert("config".to_string(), serde_json::to_value(&config).unwrap_or(json!({})));
         }
         let text = format!("{}\n", serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string()));
-        if let Err(err) = write_atomic(&config_path, &text) {
+        if let Err(err) = write_atomic(&config_write_path, &text) {
             eprintln!("[core] write config failed: {err}");
         }
         config_root = root;
@@ -1783,7 +1952,9 @@ async fn main() {
 
     let app = Arc::new(App {
         home: home.clone(),
+        data_dir,
         config_path,
+        config_write_path,
         state_path,
         config,
         upstream,
