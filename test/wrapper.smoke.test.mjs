@@ -45,8 +45,15 @@ function canConnect(port) {
 }
 
 test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener', { timeout: 60000 }, async (t) => {
-  if (!fs.existsSync(path.join(pluginDir, 'bin', 'dsh-remote-core.exe'))) {
-    t.skip('bin/dsh-remote-core.exe missing; run scripts/build.ps1 first');
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
+  const binaryName = process.platform === 'win32' ? 'dsh-remote-core.exe' : 'dsh-remote-core';
+  const hasBinary = [
+    path.join(pluginDir, 'bin', `dsh-remote-core-${process.platform}-${arch}`),
+    path.join(pluginDir, 'bin', binaryName),
+    path.join(pluginDir, 'core', 'target', 'release', binaryName),
+  ].some((candidate) => fs.existsSync(candidate));
+  if (!hasBinary) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
     return;
   }
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-wrapper-'));

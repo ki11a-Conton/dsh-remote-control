@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-remote-core"
-version = "3.1.0"
+version = "3.2.0"
 dependencies = [
  "base64",
  "bytes",
@@ -135,6 +135,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "if-addrs",
+ "libc",
  "rand",
  "serde",
  "serde_json",

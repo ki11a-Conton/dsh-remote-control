@@ -25,6 +25,10 @@ function delay(ms) {
 
 function findPwsh() {
   if (process.env.DSH_TEST_PWSH) return process.env.DSH_TEST_PWSH;
+  if (process.platform !== 'win32') {
+    const probe = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore', timeout: 10000 });
+    return !probe.error && probe.status === 0 ? 'pwsh' : '';
+  }
   const where = spawnSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true });
   const listed = String(where.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   // Node cannot stat the WindowsApps execution alias, so probe by running it.
@@ -39,12 +43,29 @@ function findPwsh() {
   return '';
 }
 
+const binaryName = process.platform === 'win32' ? 'dsh-remote-core.exe' : 'dsh-remote-core';
+
 function corePath() {
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
   const candidates = [
     process.env.DSH_PHONE_CORE,
-    path.join(pluginDir, 'bin', 'dsh-remote-core.exe'),
+    path.join(pluginDir, 'bin', `dsh-remote-core-${process.platform}-${arch}`),
+    path.join(pluginDir, 'bin', binaryName),
+    path.join(pluginDir, 'core', 'target', 'release', binaryName),
+    path.join(pluginDir, 'core', 'target', 'debug', binaryName),
   ].filter(Boolean);
   return candidates.find((candidate) => fs.existsSync(candidate)) || '';
+}
+
+/** Kill a core process together with its tunnel children on any platform. */
+function killCoreTree(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    return;
+  }
+  try { process.kill(child.pid, 'SIGTERM'); } catch { /* already gone */ }
+  setTimeout(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* already gone */ } }, 1500).unref();
 }
 
 function rawRequest(port, { method = 'GET', path: requestPath = '/', host = '', headers = {}, body = '' } = {}) {
@@ -188,7 +209,7 @@ function startTicketServer() {
 test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guard', { timeout: 90000 }, async (t) => {
   const bin = corePath();
   if (!bin) {
-    t.skip('bin/dsh-remote-core.exe missing; run scripts/build.ps1 first');
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
     return;
   }
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-'));
@@ -452,10 +473,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(savedConfig.config.port, proxyPort, 'port 0 should be replaced with the bound port in config');
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('CORE STDERR:\n' + stderr);
-    try { child.kill(); } catch { /* ignore */ }
-    if (child.pid) {
-      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    }
+    killCoreTree(child);
     await upstream.close();
     await ticket.close();
     await delay(150);
@@ -465,30 +483,55 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
 
 test('Rust core: tunnel supervisor starts as a child and dies with the core tree', { timeout: 45000 }, async (t) => {
   const bin = corePath();
-  const pwsh = findPwsh();
   if (!bin) {
-    t.skip('bin/dsh-remote-core.exe missing; run scripts/build.ps1 first');
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
     return;
   }
-  if (!pwsh) {
+  // Windows runs .ps1 supervisors through pwsh. Unix runs executable scripts
+  // directly, so the dummy supervisor is a bash script when bash is available.
+  const pwsh = process.platform === 'win32' ? findPwsh() : '';
+  const bash = process.platform === 'win32' ? '' : (fs.existsSync('/bin/bash') ? '/bin/bash' : '');
+  if (process.platform === 'win32' && !pwsh) {
     t.skip('PowerShell 7 not found for the tunnel test (set DSH_TEST_PWSH)');
+    return;
+  }
+  if (process.platform !== 'win32' && !bash) {
+    t.skip('bash not found for the tunnel test');
     return;
   }
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-tunnel-'));
   const pidFile = path.join(home, 'dummy-tunnel.pid');
   const pidFile2 = path.join(home, 'dummy-tunnel2.pid');
-  const dummy = path.join(home, 'dummy-tunnel.ps1');
-  const dummy2 = path.join(home, 'dummy-tunnel2.ps1');
-  fs.writeFileSync(dummy, [
-    'param([int]$ParentPid = 0)',
-    `Set-Content -LiteralPath '${pidFile.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
-    'Start-Sleep -Seconds 120',
-  ].join('\r\n'), 'utf8');
-  fs.writeFileSync(dummy2, [
-    'param([int]$ParentPid = 0)',
-    `Set-Content -LiteralPath '${pidFile2.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
-    'Start-Sleep -Seconds 120',
-  ].join('\r\n'), 'utf8');
+  const dummy = path.join(home, process.platform === 'win32' ? 'dummy-tunnel.ps1' : 'dummy-tunnel.sh');
+  const dummy2 = path.join(home, process.platform === 'win32' ? 'dummy-tunnel2.ps1' : 'dummy-tunnel2.sh');
+  if (process.platform === 'win32') {
+    fs.writeFileSync(dummy, [
+      'param([int]$ParentPid = 0)',
+      `Set-Content -LiteralPath '${pidFile.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
+      'Start-Sleep -Seconds 120',
+    ].join('\r\n'), 'utf8');
+    fs.writeFileSync(dummy2, [
+      'param([int]$ParentPid = 0)',
+      `Set-Content -LiteralPath '${pidFile2.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
+      'Start-Sleep -Seconds 120',
+    ].join('\r\n'), 'utf8');
+  } else {
+    // $PPID is the Rust core; argv has "-ParentPid <core pid>".
+    const script = (out) => [
+      '#!/bin/bash',
+      'parent=""',
+      'while [ $# -gt 0 ]; do',
+      '  case "$1" in --ParentPid|-ParentPid) shift; parent="$1" ;; -ParentPid=*) parent="${1#*=}" ;; esac',
+      '  shift',
+      'done',
+      `echo "$$|$parent" > '${out.replace(/'/g, "'\\''")}'`,
+      'exec sleep 120',
+    ].join('\n') + '\n';
+    fs.writeFileSync(dummy, script(pidFile), { mode: 0o755 });
+    fs.writeFileSync(dummy2, script(pidFile2), { mode: 0o755 });
+    fs.chmodSync(dummy, 0o755);
+    fs.chmodSync(dummy2, 0o755);
+  }
   fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
     version: 1,
     config: {
@@ -501,7 +544,8 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
       logLevel: 'silent',
       publicBaseUrls: [],
       // Deliberately use the legacy hk-prefixed keys here: existing config
-      // files from older versions must keep working.
+      // files from older versions must keep working. On Unix pwsh is empty so
+      // the scripts run directly via their shebang/interpreter.
       hkTunnelScript: dummy,
       hkTunnelPwsh: pwsh,
       tunnels: [{ name: 'cloudflare', script: dummy2, pwsh }],
@@ -575,7 +619,9 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
     assert.equal(tunnelStatus.tunnels[1].active, true);
     assert.equal(tunnelStatus.tunnel.name, 'primary');
     // Killing the core tree must also remove every tunnel supervisor child.
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    // Windows: taskkill /T walks the tree. Unix: the core gets SIGTERM, runs
+    // its signal handler (kill_now on every tunnel group) and exits.
+    killCoreTree(child);
     let alive = true;
     let alive2 = true;
     for (let i = 0; i < 80 && (alive || alive2); i++) {
@@ -587,11 +633,14 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
     assert.equal(alive2, false, 'additional tunnel supervisor should die with the core tree');
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('TUNNEL TEST STDERR:\n' + stderr);
-    try { child.kill(); } catch { /* ignore */ }
-    if (child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    killCoreTree(child);
     for (const pid of [tunnelPid, tunnelPid2]) {
       if (pid > 0) {
-        try { process.kill(pid, 0); spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* ignore */ }
+        try {
+          process.kill(pid, 0);
+          if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+          else process.kill(pid, 'SIGKILL');
+        } catch { /* ignore */ }
       }
     }
     await delay(150);

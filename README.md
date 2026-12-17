@@ -4,8 +4,8 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
-- 当前版本：`3.1.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
-- 适用平台：Windows 10/11 x64 + DSH Desktop（手机端只需要现代浏览器，不需要装 App）
+- 当前版本：`3.2.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 适用平台：Windows 10/11 x64、Linux x64（含 macOS 理论可用；手机端只需要现代浏览器，不需要装 App）
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
 - 许可证：[MIT](LICENSE)
 
@@ -94,15 +94,15 @@
 
 **必需**
 
-- Windows 10 / 11（x64）。目前只支持 Windows：内核是 `.exe`，并使用 Windows 进程管理；Linux/macOS 未实现。
+- Windows 10 / 11（x64）或 Linux（x64，glibc ≥ 2.31 的常见发行版；也提供 musl 静态构建）。macOS 未正式测试，但同属 Unix 路径，理论可用。
 - DSH（带插件管理器和网页端）。插件通过 DSH 插件机制加载，硬依赖只有 `webServer` 服务；见下节兼容性说明。
-- Node.js ≥ 22（DSH Desktop 自带或已安装即可；仅 `relay.js` 需要）。
-- 电脑已登录 Windows，且 DSH Desktop 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。
+- Node.js ≥ 22（Windows 用 DSH Desktop 自带即可；Linux 用 `dsh` CLI 运行需要 Node 24.22.3+，并安装 pnpm / corepack）。
+- DSH 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。Linux 上可直接用 `dsh web --no-open --host 127.0.0.1 --port <端口>` 运行（无需桌面环境或 GUI）。
 - 手机与电脑在同一 Wi-Fi（局域网使用）；跨网络需要自备公网入口，见[公网访问](#公网访问)。
 
 **正常使用不需要**
 
-- 不需要安装 Rust 工具链：仓库已包含预编译的 `bin/dsh-remote-core.exe`。
+- 不需要安装 Rust 工具链：仓库已包含预编译的 `bin/dsh-remote-core.exe`（Windows）与 `bin/dsh-remote-core-linux-x64`（Linux，glibc）。
 - 不需要手机安装任何 App；不需要 Tailscale 账号（除非你用 Funnel 方案）；不需要公网 IP（用 Tailscale 或自建 VPS 均可）。
 
 ## 安装
@@ -117,6 +117,19 @@ cd dsh-remote-control
 ```
 
 建议放在固定目录（例如 `C:\src\dsh-remote-control` 或 `D:\apps\dsh-remote-control`），安装后不要移动或删除目录：DSH 插件以本地链接方式引用它。
+
+**Linux（DSH CLI）**：先安装 DSH 并准备 profile（`npx`/`npm i -g @deepseek-ai/dsh`，Node 24.22.3+、pnpm），然后：
+
+```bash
+# 1) 准备一个 web profile 的 DSH 主页目录（首次启动会自动创建 profiles/web）
+dsh web --help    # 确认版本；0.3.x 需要 Node ^24.22.3 || >=26.13.1
+# 2) 用 DSH 自带的插件命令安装本仓库（等价于 Windows 的 plugin_manager install_bundle）
+dsh plugin --profile web add /path/to/dsh-remote-control
+# 3) 启动（只需回环监听，公网由 Cloudflare Tunnel / 反向代理接入）
+DSH_HOME="$HOME/.dsh" dsh web --no-open --host 127.0.0.1 --port 3994
+```
+
+Linux 上也可以直接手工编辑 `$DSH_HOME/profiles/web/package.json` 的 `dsh.profile.bundles` 加入 `dsh-plugin-phone-remote`，并让 `node_modules` 链接到本仓库。首次启动后访问 `http://127.0.0.1:<端口>/__remote_control__/admin` 或设置页面即可看到面板。
 
 ### 2. 安装运行时依赖
 
@@ -379,25 +392,30 @@ Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo
 
 **工具链要求**
 
-- Windows 10/11 x64
+- **Windows 10/11 x64**：`x86_64-pc-windows-gnu` 工具链 + MinGW-w64（`x86_64-w64-mingw32-gcc.exe`、`dlltool.exe`，例如 WinLibs）在 `PATH` 中；PowerShell 7.6.5。
+- **Linux x64**：`x86_64-unknown-linux-gnu`（默认 stable 工具链）+ `gcc` / `cc`；或 `x86_64-unknown-linux-musl` 可静态链接。不需要 PowerShell。
 - Node.js ≥ 22
-- PowerShell 7（构建/测试脚本需要）
-- Rust：stable `x86_64-pc-windows-gnu` 工具链
-- MinGW-w64（提供 `x86_64-w64-mingw32-gcc.exe`、`dlltool.exe`；例如 WinLibs）在 `PATH` 中
-- 第一次构建需要联网下载 Cargo 依赖；也可使用 `scripts/install-rust.ps1` 安装 Rust（仍需自行安装 MinGW-w64）
+- 第一次构建需要联网下载 Cargo 依赖；Windows 也可用 `scripts/install-rust.ps1` 安装 Rust（仍需自行安装 MinGW-w64），Linux 用 rustup 官方脚本即可。
 
 **构建与测试命令**
 
 ```powershell
-npm install                                        # 安装 ws（qrcode 也会装上）
-
-# 若 cargo 不在 PATH：指向 rustup home（默认 %USERPROFILE%\.rustup）
-# $env:DSH_RUST_HOME = "$env:USERPROFILE\.rustup"
-
+# Windows
+npm install
 pwsh -NoProfile -File scripts/build.ps1            # release 构建 → bin/dsh-remote-core.exe
 pwsh -NoProfile -File scripts/test-rust.ps1        # Rust 单元测试
 npm test                                           # Node 集成/冒烟测试
 ```
+
+```bash
+# Linux / macOS
+npm install
+bash scripts/build.sh                              # release 构建 → bin/dsh-remote-core + bin/dsh-remote-core-<os>-<arch>
+bash scripts/test-rust.sh                          # Rust 单元测试
+npm test                                           # Node 集成/冒烟测试（隧道用例会改用 bash 监督器）
+```
+
+也可以直接运行跨平台 Node 脚本：`npm run build:rust` 与 `npm run test:rust`（Windows 自动转调 `.ps1`，Linux/macOS 调 `cargo`）。
 
 - `scripts/build.ps1` 支持 `-Debug`（构建 debug 版）以及 `-RustupHome` / `-DlltoolShimDir` 参数（或环境变量 `DSH_RUST_HOME` / `DSH_DLLTOOL_SHIM_DIR`）。
 - `scripts/test-rust.ps1` 接受相同参数。
@@ -418,11 +436,11 @@ npm test
 测试覆盖：
 
 - **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
-- **隧道生命周期**：用两个 dummy PowerShell 监督器验证主隧道与 `tunnels` 附加通道都是内核子进程、都收到内核 PID，并在 `taskkill /T /F` 内核树时一起退出。
+- **隧道生命周期**：主隧道与 `tunnels` 附加通道都由内核拉起、都是内核子进程并收到内核 PID，在内核退出/信号时一起退出。Windows 用两个 dummy PowerShell 监督器 + `taskkill /T /F`；Linux 用两个可执行的 bash 监督器 + 进程组信号（SIGTERM → 清理 → 退出）。
 - **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。
 - **DSH 版本兼容**（`test/wrapper.compat.test.mjs`）：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 DSH 0.3.x 无 `connection` 服务、仅通过 `webserver/entry-url` 发布票据的宿主；断言路由声明 `auth: 'anonymous'`、两种票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 
-测试不需要真实 DSH profile、不会安装插件，也不会改动你的 live 配置。`npm test` 的隧道用例会用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动一个 dummy 脚本。
+测试不需要真实 DSH profile、不会安装插件，也不会改动你的 live 配置。Windows 的隧道用例用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动 dummy 脚本；Linux/macOS 用 `/bin/bash` 启动可执行 dummy 监督器。已在 Linux（Debian 12 + DSH 0.3.0-rc.3）上实测全部 6 个 Node 用例通过，并在真实 DSH `dsh web` 中完成配对→换票→首页→WebSocket 的端到端验证。
 
 ## 常见问题排查
 
@@ -476,7 +494,7 @@ npm test
 
 ## 已知限制
 
-- 仅支持 Windows x64 + DSH Desktop 桌面版；Linux/macOS 未实现。
+- Windows x64 与 Linux x64 已支持；macOS 未实测（Unix 代码路径应与 Linux 相同）。Windows 需要 PowerShell 7 才能用 PowerShell 隧道监督脚本；Linux 的隧道监督脚本用 bash/sh，直接执行。
 - 没有原生 App，也不做屏幕串流；手机端就是手机浏览器里的 DSH 网页端。
 - Rust 内核目前只支持 `http://` 上游（DSH 本机网页服务）；不支持把内核接到远程 HTTPS 上游。
 - 请求体在内存中完整缓冲（上限 128 MiB），响应体是流式透传；超大上传会占用较多内存。
@@ -485,7 +503,7 @@ npm test
 - Cloudflare 免费版单请求体上限约 100 MiB（以官方为准），超大上传可能 413；Cloudflare 在边缘终止 TLS，能看到明文流量。免费二级域名所有权归平台，长期使用建议换成自己的付费域名。
 - 多个公网入口各自独立配对；切换域名/端口需要重新配对。
 - 旧版配置字段 `hkTunnelScript` / `hkTunnelPwsh` 仍作为兼容别名读取；新配置请使用 `tunnelScript` / `tunnelPwsh`。
-- 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core.exe` 有更新，先重新运行 `scripts/build.ps1` 或使用拉取到的新二进制）。
+- 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core*` 有更新，先重新运行 `scripts/build.ps1` / `scripts/build.sh` 或使用拉取到的新二进制）。
 - 已实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3` 的插件接口（`webServer`、`connection.authenticatedUrl`、`webserver/entry-url`、`plugin_manager`）；见[DSH 版本兼容性](#dsh-版本兼容性)。若 DSH 未来彻底改变插件注册/路由机制，仍需跟进适配。
 
 ## 目录结构
@@ -498,27 +516,35 @@ dsh-remote-control/
 ├─ cordis.patch.yml             DSH bundle patch（插入宿主插件）
 ├─ package.json                 插件与包信息（dsh.bundle / dsh.client）
 ├─ bin/
-│  └─ dsh-remote-core.exe       预编译 Rust 内核（release，Windows x64）
+│  ├─ dsh-remote-core.exe       预编译 Rust 内核（release，Windows x64）
+│  ├─ dsh-remote-core-linux-x64 预编译 Rust 内核（release，Linux x86_64）
+│  └─ dsh-remote-core           Linux 通用名（relay.js 也会查找）
 ├─ core/
-│  ├─ Cargo.toml / Cargo.lock   依赖锁定
+│  ├─ Cargo.toml / Cargo.lock   依赖锁定（Windows 依赖使用 target.'cfg(windows)'，Unix 使用 libc）
 │  └─ src/
 │     ├─ main.rs                HTTP/WS 反代、配对鉴权、票据、管理 API、状态
 │     ├─ config.rs              配置/状态序列化与归一化
 │     ├─ pages.rs               配对页/错误页渲染
-│     └─ tunnel.rs              隧道监督脚本子进程与父进程看护
+│     └─ tunnel.rs              隧道监督脚本子进程、进程组/父进程看护（Windows/Unix 分支）
 ├─ scripts/
-│  ├─ build.ps1                 release/debug 构建 → bin/
-│  ├─ test-rust.ps1             cargo test
+│  ├─ build.ps1                 Windows release/debug 构建 → bin/dsh-remote-core.exe
+│  ├─ test-rust.ps1             Windows cargo test
+│  ├─ build.sh                  Linux/macOS 构建 → bin/dsh-remote-core + bin/dsh-remote-core-<os>-<arch>
+│  ├─ test-rust.sh              Linux/macOS cargo test
+│  ├─ build-rust.mjs            跨平台 npm run build:rust 入口
+│  ├─ run-rust-tests.mjs        跨平台 npm run test:rust 入口
 │  ├─ install-rust.ps1          安装 Rust GNU 工具链（可选）
-│  ├─ rust-env.ps1              构建/测试共享环境初始化
+│  ├─ rust-env.ps1              Windows 构建/测试共享环境初始化
 │  └─ dlltool-shim.mjs          非 ASCII 路径下的 dlltool 兼容层
 ├─ test/
 │  ├─ rust-core.smoke.test.mjs  Rust 内核 + 隧道生命周期测试
 │  ├─ wrapper.smoke.test.mjs    Node 包装器 + 假 DSH 宿主测试
 │  └─ wrapper.compat.test.mjs   DSH 0.2.x / 0.3.x 票据通道与清单兼容测试
 ├─ examples/
-│  ├─ start-tunnel.ps1          可选的 SSH 反向隧道监督脚本
-│  ├─ start-cloudflare-tunnel.ps1 可选的 Cloudflare Tunnel 监督脚本
+│  ├─ start-tunnel.ps1          可选的 SSH 反向隧道监督脚本（Windows）
+│  ├─ start-cloudflare-tunnel.ps1 可选的 Cloudflare Tunnel 监督脚本（Windows）
+│  ├─ start-tunnel.sh           可选的 SSH 反向隧道监督脚本（Linux/macOS）
+│  ├─ start-cloudflare-tunnel.sh 可选的 Cloudflare Tunnel 监督脚本（Linux/macOS）
 │  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
 ├─ README.md
 └─ LICENSE

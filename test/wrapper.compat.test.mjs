@@ -91,7 +91,12 @@ function startMockUpstream(expectedToken) {
  * @param {'connection'|'entry-url'} style - which DSH ticket API this fake exposes.
  */
 async function runStyle(style, t) {
-  if (!fs.existsSync(path.join(pluginDir, 'bin', binaryName))) {
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
+  if (![
+    path.join(pluginDir, 'bin', `dsh-remote-core-${process.platform}-${arch}`),
+    path.join(pluginDir, 'bin', binaryName),
+    path.join(pluginDir, 'core', 'target', 'release', binaryName),
+  ].some((candidate) => fs.existsSync(candidate))) {
     t.skip(`bin/${binaryName} missing; run the build script first`);
     return;
   }

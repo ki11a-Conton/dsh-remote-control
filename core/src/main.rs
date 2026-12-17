@@ -857,7 +857,7 @@ fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.1.0",
+        "version": "3.2.0",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -1808,6 +1808,32 @@ async fn main() {
             tunnel.start();
         }
         tunnel::watch_parent(parent_pid, tunnel_managers.clone());
+        #[cfg(unix)]
+        {
+            // DSH / the Node wrapper stop the core with SIGTERM on Unix.
+            // Close every tunnel supervisor explicitly so nothing lingers.
+            let signal_tunnels = tunnel_managers.clone();
+            tokio::spawn(async move {
+                use tokio::signal::unix::{signal, SignalKind};
+                let mut term = match signal(SignalKind::terminate()) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let mut int = match signal(SignalKind::interrupt()) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                tokio::select! {
+                    _ = term.recv() => {}
+                    _ = int.recv() => {}
+                }
+                eprintln!("[core] shutdown signal received; closing tunnels");
+                for tunnel in &signal_tunnels {
+                    tunnel.kill_now();
+                }
+                std::process::exit(0);
+            });
+        }
     }
 
     // stdin EOF is a convenient shutdown signal for the Node wrapper, but the

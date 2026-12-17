@@ -37,7 +37,7 @@ export const name = 'phone-remote-control';
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.1.0';
+export const VERSION = '3.2.0';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -100,12 +100,17 @@ function readBody(req, limit = MAX_BODY_BYTES) {
 }
 
 function resolveCorePath() {
-  const binary = process.platform === 'win32' ? 'dsh-remote-core.exe' : 'dsh-remote-core';
+  const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
   const candidates = [
     process.env.DSH_PHONE_CORE,
-    path.join(__dirname, 'bin', binary),
-    path.join(__dirname, 'core', 'target', 'release', binary),
-    path.join(__dirname, 'core', 'target', 'debug', binary),
+    ...(process.platform === 'win32'
+      ? [path.join(__dirname, 'bin', 'dsh-remote-core.exe'),
+         path.join(__dirname, 'core', 'target', 'release', 'dsh-remote-core.exe'),
+         path.join(__dirname, 'core', 'target', 'debug', 'dsh-remote-core.exe')]
+      : [path.join(__dirname, 'bin', `dsh-remote-core-${process.platform}-${arch}`),
+         path.join(__dirname, 'bin', 'dsh-remote-core'),
+         path.join(__dirname, 'core', 'target', 'release', 'dsh-remote-core'),
+         path.join(__dirname, 'core', 'target', 'debug', 'dsh-remote-core')]),
   ].filter(Boolean);
   for (const candidate of candidates) {
     try { if (fs.existsSync(candidate)) return candidate; } catch { /* ignore */ }
@@ -322,6 +327,8 @@ export function apply(ctx, rawConfig) {
       try {
         child = spawn(corePath, [], {
           windowsHide: true,
+          // Unix: own process group so dispose can signal the whole tree.
+          detached: process.platform !== 'win32',
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
             ...process.env,
@@ -540,13 +547,27 @@ export function apply(ctx, rawConfig) {
     if (core && core.pid) {
       try {
         const pid = core.pid;
-        const result = process.platform === 'win32'
-          ? spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
-          : spawnSync('kill', ['-TERM', String(pid)], { stdio: 'ignore' });
-        if (result.error || result.status !== 0) {
-          logger.warn(`stopping rust-core pid=${pid} failed: ${result.error?.message ?? `exit ${result.status}`}`);
+        if (process.platform === 'win32') {
+          const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+          if (result.error || result.status !== 0) {
+            logger.warn(`stopping rust-core pid=${pid} failed: ${result.error?.message ?? `exit ${result.status}`}`);
+          } else {
+            logger.info?.(`stopped rust-core pid=${pid}`);
+          }
         } else {
-          logger.info?.(`stopped rust-core pid=${pid}`);
+          // The core runs in its own process group (detached spawn). Signal
+          // the group first, then the process itself as a fallback.
+          let stopped = false;
+          try {
+            process.kill(-pid, 'SIGTERM');
+            stopped = true;
+          } catch { /* group may already be gone */ }
+          try {
+            process.kill(pid, 'SIGTERM');
+            stopped = true;
+          } catch { /* already exited */ }
+          if (stopped) logger.info?.(`stopped rust-core pid=${pid}`);
+          else logger.warn(`stopping rust-core pid=${pid} failed: process already gone`);
         }
       } catch (err) {
         logger.warn(`stopping rust-core failed: ${err?.message ?? err}`);

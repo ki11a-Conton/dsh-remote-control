@@ -10,6 +10,21 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// On Unix a supervisor script is run directly when it is executable (or via
+/// /bin/bash when it is not). PowerShell is only used on Windows.
+#[cfg(unix)]
+fn unix_script_runner(script: &std::path::Path) -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::metadata(script) {
+        Ok(meta) if meta.permissions().mode() & 0o111 != 0 => None,
+        Ok(_) => {
+            let bash = std::path::Path::new("/bin/bash");
+            if bash.exists() { Some(bash.to_path_buf()) } else { Some(std::path::PathBuf::from("/bin/sh")) }
+        }
+        Err(_) => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 struct LastExit {
     code: Option<i32>,
@@ -20,6 +35,7 @@ struct Inner {
     name: String,
     script: PathBuf,
     pwsh: String,
+    direct: bool,
     child: Mutex<Option<Child>>,
     current_pid: AtomicU32,
     spawn_count: AtomicU64,
@@ -39,8 +55,21 @@ impl TunnelManager {
     pub fn new(name: impl Into<String>, script: String, pwsh: String) -> Self {
         let name = name.into();
         let name = if name.trim().is_empty() { "tunnel".to_string() } else { name.trim().to_string() };
-        let pwsh = if !pwsh.trim().is_empty() {
-            pwsh
+        let pwsh_trimmed = pwsh.trim().to_string();
+        // On Unix an explicit existing PowerShell means "run the script under
+        // PowerShell" (PowerShell 7 can be installed on Linux). Otherwise run
+        // the script directly so bash/sh tunnel supervisors need no PowerShell.
+        let direct = if cfg!(unix) {
+            if pwsh_trimmed.is_empty() {
+                true
+            } else {
+                !std::path::Path::new(&pwsh_trimmed).exists()
+            }
+        } else {
+            false
+        };
+        let pwsh = if !pwsh_trimmed.is_empty() {
+            pwsh_trimmed
         } else {
             std::env::var("DSH_PHONE_REMOTE_PWSH").unwrap_or_else(|_| "pwsh.exe".to_string())
         };
@@ -49,6 +78,7 @@ impl TunnelManager {
                 name,
                 script: PathBuf::from(script),
                 pwsh,
+                direct,
                 child: Mutex::new(None),
                 current_pid: AtomicU32::new(0),
                 spawn_count: AtomicU64::new(0),
@@ -120,21 +150,56 @@ impl TunnelManager {
         }
         self.inner.missing_logged.store(false, Ordering::SeqCst);
 
-        let mut cmd = Command::new(&self.inner.pwsh);
-        cmd.arg("-NoProfile")
-            .arg("-ExecutionPolicy")
-            .arg("Bypass")
-            .arg("-WindowStyle")
-            .arg("Hidden")
-            .arg("-File")
-            .arg(&self.inner.script)
-            .arg("-ParentPid")
-            .arg(std::process::id().to_string())
-            .stdin(Stdio::null())
+        let mut cmd = if self.inner.direct {
+            #[cfg(unix)]
+            {
+                match unix_script_runner(&self.inner.script) {
+                    Some(interpreter) => {
+                        let mut c = Command::new(interpreter);
+                        c.arg(&self.inner.script).arg("-ParentPid").arg(std::process::id().to_string());
+                        c
+                    }
+                    None => {
+                        let mut c = Command::new(&self.inner.script);
+                        c.arg("-ParentPid").arg(std::process::id().to_string());
+                        c
+                    }
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                Command::new(&self.inner.script)
+            }
+        } else {
+            let mut c = Command::new(&self.inner.pwsh);
+            c.arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-WindowStyle")
+                .arg("Hidden")
+                .arg("-File")
+                .arg(&self.inner.script)
+                .arg("-ParentPid")
+                .arg(std::process::id().to_string());
+            c
+        };
+        cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
+        // On Unix put the supervisor in its own process group so the whole
+        // tree (bash -> ssh / cloudflared) can be signalled together.
+        #[cfg(unix)]
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         match cmd.spawn() {
             Ok(child) => {
                 self.inner.current_pid.store(child.id(), Ordering::SeqCst);
@@ -189,18 +254,43 @@ impl TunnelManager {
     }
 }
 
+/// Kill the supervisor and its children. Windows uses taskkill /T; Unix
+/// signals the supervisor's process group (created with setpgid above), then
+/// falls back to plain signals if the group is gone.
 pub fn kill_pid_tree(pid: u32) {
-    let mut cmd = Command::new("taskkill");
-    cmd.arg("/PID")
-        .arg(pid.to_string())
-        .arg("/T")
-        .arg("/F")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
     #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.status();
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.arg("/PID")
+            .arg(pid.to_string())
+            .arg("/T")
+            .arg("/F")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.status();
+    }
+    #[cfg(unix)]
+    unsafe {
+        let target = -(pid as i32);
+        if libc::kill(target, libc::SIGTERM) != 0 {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        for _ in 0..20 {
+            if libc::kill(target, 0) != 0 && libc::kill(pid as i32, 0) != 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        if libc::kill(target, libc::SIGKILL) != 0 {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+    }
 }
 
 /// Watch the DSH/plugin parent process. If it disappears without disposing the
@@ -233,6 +323,40 @@ pub fn watch_parent(parent_pid: u32, tunnels: Vec<TunnelManager>) {
                 tunnel.kill_now();
             }
             std::process::exit(0);
+        }
+        #[cfg(unix)]
+        {
+            // On Unix the parent typically dies before we notice; poll and
+            // verify the pid still refers to our parent (avoid pid reuse).
+            let parent = parent_pid as i32;
+            let mut checks = 0u64;
+            loop {
+                std::thread::sleep(Duration::from_millis(500));
+                checks += 1;
+                let alive = unsafe { libc::kill(parent, 0) == 0 }
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+                if !alive {
+                    break;
+                }
+                // Linux: confirm /proc/<pid>/stat still exists (zombie counts as dead only after reaped;
+                // reparenting makes getppid() != parent anyway).
+                if checks >= 2 {
+                    let ppid = unsafe { libc::getppid() };
+                    if ppid != parent && parent != 1 {
+                        // We have been reparented: our original parent is gone.
+                        break;
+                    }
+                }
+            }
+            eprintln!("[core] parent process {parent_pid} exited; closing tunnels and shutting down");
+            for tunnel in &tunnels {
+                tunnel.kill_now();
+            }
+            std::process::exit(0);
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (parent_pid, tunnels);
         }
     });
 }
