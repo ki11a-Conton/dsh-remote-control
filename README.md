@@ -4,7 +4,7 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
-- 当前版本：`3.0.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 当前版本：`3.1.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
 - 适用平台：Windows 10/11 x64 + DSH Desktop（手机端只需要现代浏览器，不需要装 App）
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
 - 许可证：[MIT](LICENSE)
@@ -39,7 +39,7 @@
 - **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。票据来源同时兼容 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 的 `webserver/entry-url` 事件。
 - **跨 DSH 版本兼容**：插件不声明 `engines.dsh` 版本范围，也不写 `@deepseek-ai/dsh*` peer 依赖；宿主侧只硬依赖 `webServer`，其余 DSH 服务全部懒查找、缺失即降级。DSH 新增默认鉴权、改名或移除旧服务时，插件仍能加载而不会把整次启动拖垮。
 - **设备管理**：设置面板 / 管理页可查看已配对设备、刷新二维码、按设备撤销；撤销立即生效。
-- **可选隧道生命周期管理**：配置 `tunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。附 [SSH 反向隧道示例](examples/start-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
+- **可选隧道生命周期管理**：配置 `tunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。另可用 `tunnels` 同时托管多条独立通道（例如香港 SSH 隧道 + Cloudflare Tunnel），每条独立重启、统一回收。附 [SSH 反向隧道示例](examples/start-tunnel.ps1)、[Cloudflare Tunnel 监督脚本](examples/start-cloudflare-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
 - **无新增前端依赖**：设置面板、配对页、管理页都是内联 JS/CSS；二维码在本地用 `qrcode` 生成；页面不加载外部 CDN。
 - **无遥测**：插件不向任何服务器上报数据；除了你自己配置的隧道，不发起外部网络请求。
 
@@ -243,10 +243,52 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 **验证**：在手机浏览器打开 `https://remote.example.com`，应看到配对页（未配对时）。在电脑上也可以直接检查 `netstat -ano | findstr :18765` 或状态文件里的监听信息。
 
-### 方案 3：其它 HTTPS 隧道 / 反向代理
+### 方案 3：Cloudflare Tunnel（自有域名、固定 HTTPS，无需服务器）
+
+Cloudflare Tunnel 由电脑主动连出，不需要公网 IP、端口映射或 VPS；域名固定、证书自动，支持 WebSocket/SSE。适合“家里网络快但境外 VPS 慢”的情况。前提：域名 DNS 托管在 Cloudflare（免费套餐即可，需把 NS 改成 Cloudflare 分配的两个），且域名/后缀要在 Public Suffix List 里（否则 Cloudflare 不允许添加站点；例如 `xwx.me`、`de5.net`、`dpdns.org`、`us.kg` 可以，`net.fly` 等不行）。
+
+**一次性创建**（在电脑上，cloudflared 官方 CLI）：
+
+```powershell
+cloudflared tunnel login                        # 浏览器里授权，证书写到 ~/.cloudflared/cert.pem
+cloudflared tunnel create dsh-remote-control    # 记下 tunnel UUID 和凭据 json 路径
+cloudflared tunnel route dns dsh-remote-control dsh.example.com
+```
+
+然后写一个 `config.yml`（文件名自定，路径含空格/中文时要加引号）：
+
+```yaml
+tunnel: <tunnel-uuid>
+credentials-file: C:\Users\<you>\.cloudflared\<tunnel-uuid>.json
+ingress:
+  - hostname: dsh.example.com
+    service: http://127.0.0.1:18765
+  - service: http_status:404
+```
+
+**接入插件**：复制 [examples/start-cloudflare-tunnel.ps1](examples/start-cloudflare-tunnel.ps1) 到固定位置，并在 `remote-control-config.json` 里配置（`tunnels` 可和 `tunnelScript` 同时存在，各占一条独立通道）：
+
+```json
+"publicBaseUrls": ["https://dsh.example.com"],
+"publicLabels": { "dsh.example.com": "Cloudflare Tunnel" },
+"tunnels": [
+  {
+    "name": "cloudflare",
+    "script": "C:\\path\\to\\start-cloudflare-tunnel.ps1",
+    "pwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+  }
+]
+```
+
+- 脚本默认读取 `%USERPROFILE%\.cloudflared\config.yml`，也可显式传 `-ConfigPath`（插件只按 `-ParentPid` 调用；如需其他参数，复制脚本后改顶部设置）。
+- `publicLabels` 按主机名给二维码入口起显示名；不配则 `*.ts.net` 显示「Tailscale Funnel」、`*.sslip.io` 显示「自建服务器」，其它显示主机名。
+- 重启 DSH 后，设置 → 远程控制 面板会出现「外网入口 · Cloudflare Tunnel」二维码；`/status` 的 `tunnel` 仍为第一条通道（兼容旧字段），`tunnels` 数组列出全部通道状态。
+- 免费版 Cloudflare 单请求体上限约 100 MiB（以官方为准），超大文件上传会被 413；Cloudflare 在边缘终止 TLS，理论上可见明文流量（与 Tailscale Funnel 同类）。若需要额外一层门，可在 Zero Trust → Access 给该域名加策略。
+
+### 方案 4：其它 HTTPS 隧道 / 反向代理
 
 - Cloudflare Tunnel、frp、Caddy、nginx 等都可以，只要：公网入口使用 HTTPS、转发到 `127.0.0.1:18765`、支持 WebSocket 升级、关闭响应缓冲并放宽读取超时（否则 SSE/长轮询会卡住）。
-- 把最终的公网 origin 写入 `publicBaseUrls`（例如 `["https://dsh.example.com"]`），并保证反向代理保留 `Host` 头（`$host`）且附带 `X-Forwarded-For`（插件据此识别公网请求并禁用访问码）。
+- 把最终的公网 origin 写入 `publicBaseUrls`（例如 `["https://dsh.example.com"]`），并保证反向代理保留 `Host` 头（`$host`）且附带 `X-Forwarded-For`（插件据此识别公网请求并禁用访问码）。Cloudflare 会自动带上 `CF-Connecting-IP`，插件同样识别为公网请求。
 - 如果入口是 `/subpath` 形式，本插件不支持（管理页和配对路径都按根路径设计），请使用独立子域名。
 
 ## 配置说明
@@ -267,8 +309,10 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 | `upstream` | `""` | 上游 DSH 网页地址，一般留空，由插件自动探测。**目前只支持本机 `http://` 上游** |
 | `publicBaseUrl` | `""` | 单个公网入口 origin（旧字段，兼容用）；填了它会和 `publicBaseUrls` 合并 |
 | `publicBaseUrls` | `[]` | 公网入口 origin 列表（按顺序显示在面板/二维码里），例如 `["https://remote.example.com", "https://pc.tailxxxx.ts.net"]`。每一项会被归一化为 origin（`http://` 或 `https://` 均可；公网强烈建议 HTTPS） |
-| `tunnelScript` | `""` | 可选的隧道监督脚本绝对路径。非空时：内核启动后拉起并保持它运行；插件/DSH 退出时杀掉进程树。脚本必须以 `-ParentPid <内核 PID>` 形式接受参数并能自行重连（见示例）。旧版字段名 `hkTunnelScript` 仍兼容 |
+| `tunnelScript` | `""` | 可选的主隧道监督脚本绝对路径。非空时：内核启动后拉起并保持它运行；插件/DSH 退出时杀掉进程树。脚本必须以 `-ParentPid <内核 PID>` 形式接受参数并能自行重连（见示例）。旧版字段名 `hkTunnelScript` 仍兼容 |
 | `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`。旧版字段名 `hkTunnelPwsh` 仍兼容 |
+| `tunnels` | `[]` | 额外的独立隧道监督器列表，每项 `{name, script, pwsh}`，与主隧道同时运行、各自重启、插件退出时统一回收；`script` 为空的项忽略 |
+| `publicLabels` | `{}` | 可选，公网入口显示名映射，键为主机名（如 `"dsh.example.com"`），值为短标签；未命中时按 `*.ts.net` / `*.sslip.io` 自动命名 |
 
 **状态与生成文件**（与配置同目录）：
 
@@ -293,7 +337,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 | `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码；需要请求头 `x-dsh-remote-control: 1` |
 | `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要请求头 `x-dsh-remote-control: 1` |
 
-这些路由只注册在 DSH 自己的本机网页服务上，**不会**经手机反代暴露（手机代理对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 返回的 `tunnel` 对象可用于确认隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等）。
+这些路由只注册在 DSH 自己的本机网页服务上，**不会**经手机反代暴露（手机代理对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 返回的 `tunnel` 对象可用于确认主隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等），`tunnels` 数组按同样格式列出所有通道（含 `name`）。
 
 例如在电脑上查看状态：
 
@@ -364,7 +408,7 @@ npm test                                           # Node 集成/冒烟测试
 ## 测试
 
 ```powershell
-# Rust 单元测试（6 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容
+# Rust 单元测试（7 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容、多隧道与入口标签归一化
 pwsh -NoProfile -File scripts/test-rust.ps1
 
 # Node 冒烟/集成测试（6 个，使用 bin/dsh-remote-core.exe）
@@ -374,7 +418,7 @@ npm test
 测试覆盖：
 
 - **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
-- **隧道生命周期**：用 dummy PowerShell 监督器验证它是内核子进程、收到内核 PID，并在 `taskkill /T /F` 内核树时一起退出。
+- **隧道生命周期**：用两个 dummy PowerShell 监督器验证主隧道与 `tunnels` 附加通道都是内核子进程、都收到内核 PID，并在 `taskkill /T /F` 内核树时一起退出。
 - **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。
 - **DSH 版本兼容**（`test/wrapper.compat.test.mjs`）：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 DSH 0.3.x 无 `connection` 服务、仅通过 `webserver/entry-url` 发布票据的宿主；断言路由声明 `auth: 'anonymous'`、两种票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 
@@ -437,7 +481,8 @@ npm test
 - Rust 内核目前只支持 `http://` 上游（DSH 本机网页服务）；不支持把内核接到远程 HTTPS 上游。
 - 请求体在内存中完整缓冲（上限 128 MiB），响应体是流式透传；超大上传会占用较多内存。
 - 上游连接不做连接池，每个请求新建本机 TCP 连接；单用户场景足够，但不是高并发代理。
-- 插件本身不做 NAT 穿透，也不托管公网入口；公网访问依赖你自己的 Tailscale Funnel / VPS / 其它隧道。
+- 插件本身不做 NAT 穿透，也不托管公网入口；公网访问依赖你自己的 Tailscale Funnel / Cloudflare Tunnel / VPS / 其它隧道。
+- Cloudflare 免费版单请求体上限约 100 MiB（以官方为准），超大上传可能 413；Cloudflare 在边缘终止 TLS，能看到明文流量。免费二级域名所有权归平台，长期使用建议换成自己的付费域名。
 - 多个公网入口各自独立配对；切换域名/端口需要重新配对。
 - 旧版配置字段 `hkTunnelScript` / `hkTunnelPwsh` 仍作为兼容别名读取；新配置请使用 `tunnelScript` / `tunnelPwsh`。
 - 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core.exe` 有更新，先重新运行 `scripts/build.ps1` 或使用拉取到的新二进制）。
@@ -473,6 +518,7 @@ dsh-remote-control/
 │  └─ wrapper.compat.test.mjs   DSH 0.2.x / 0.3.x 票据通道与清单兼容测试
 ├─ examples/
 │  ├─ start-tunnel.ps1          可选的 SSH 反向隧道监督脚本
+│  ├─ start-cloudflare-tunnel.ps1 可选的 Cloudflare Tunnel 监督脚本
 │  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
 ├─ README.md
 └─ LICENSE

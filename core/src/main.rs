@@ -87,7 +87,7 @@ struct App {
     running: bool,
     errors: Vec<String>,
     warnings: Vec<String>,
-    tunnel: TunnelManager,
+    tunnels: Vec<TunnelManager>,
     config_root: Mutex<Value>,
 }
 
@@ -377,7 +377,9 @@ fn build_public_entries(config: &Config) -> Vec<PublicEntry> {
                 Some(port) => format!("{host}:{port}"),
                 None => host.clone(),
             };
-            let label = if host.ends_with(".ts.net") {
+            let label = if let Some(custom) = config.public_labels.get(&host.to_lowercase()) {
+                format!("外网入口 · {custom}")
+            } else if host.ends_with(".ts.net") {
                 "外网入口 · Tailscale Funnel".to_string()
             } else if host.ends_with(".sslip.io") {
                 "外网入口 · 自建服务器".to_string()
@@ -855,7 +857,7 @@ fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.0.0",
+        "version": "3.1.0",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -871,7 +873,11 @@ fn status_value(app: &App) -> Value {
         "statePath": app.state_path.to_string_lossy(),
         "adminPath": format!("{NS}/admin"),
         "qrDiagnostic": "",
-        "tunnel": app.tunnel.status(),
+        "tunnel": app.tunnels.first().map(|t| t.status()).unwrap_or(json!({
+            "configured": false, "managed": false, "active": false, "pid": 0,
+            "parentPid": std::process::id(), "spawnCount": 0, "lastExit": null, "lastError": ""
+        })),
+        "tunnels": app.tunnels.iter().map(|t| t.status()).collect::<Vec<_>>(),
     })
 }
 
@@ -1659,7 +1665,14 @@ async fn main() {
     let ticket_secret = std::env::var("DSH_REMOTE_TICKET_SECRET").unwrap_or_default();
     let admin_secret = std::env::var("DSH_REMOTE_ADMIN_SECRET").unwrap_or_default();
     let parent_pid: u32 = std::env::var("DSH_REMOTE_PARENT_PID").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let tunnel = TunnelManager::new(config.tunnel_script.clone(), config.tunnel_pwsh.clone());
+    let mut tunnel_managers: Vec<TunnelManager> = Vec::new();
+    let primary_script = config.tunnel_script.clone();
+    if !primary_script.trim().is_empty() {
+        tunnel_managers.push(TunnelManager::new("primary", primary_script, config.tunnel_pwsh.clone()));
+    }
+    for entry in &config.tunnels {
+        tunnel_managers.push(TunnelManager::new(entry.name.clone(), entry.script.clone(), entry.pwsh.clone()));
+    }
 
     let mut phone_listeners: Vec<TcpListener> = Vec::new();
     let mut bound_port: u16 = 0;
@@ -1786,13 +1799,15 @@ async fn main() {
         running,
         errors,
         warnings,
-        tunnel: tunnel.clone(),
+        tunnels: tunnel_managers.clone(),
         config_root: Mutex::new(config_root),
     });
 
     if app.config.enabled && running {
-        tunnel.start();
-        tunnel::watch_parent(parent_pid, tunnel.clone());
+        for tunnel in &tunnel_managers {
+            tunnel.start();
+        }
+        tunnel::watch_parent(parent_pid, tunnel_managers.clone());
     }
 
     // stdin EOF is a convenient shutdown signal for the Node wrapper, but the
@@ -1819,7 +1834,7 @@ async fn main() {
             "proxyPort": app.bound_port,
             "running": app.running,
             "upstream": app.upstream.origin,
-            "tunnelManaged": app.tunnel.status().get("managed").and_then(|v| v.as_bool()).unwrap_or(false),
+            "tunnelManaged": app.tunnels.iter().any(|t| t.status().get("managed").and_then(|v| v.as_bool()).unwrap_or(false)),
         })
     );
     use std::io::Write;

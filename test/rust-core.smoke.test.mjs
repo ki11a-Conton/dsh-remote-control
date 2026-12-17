@@ -208,6 +208,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
       logLevel: 'silent',
       publicBaseUrl: '',
       publicBaseUrls: ['https://pub.example.test'],
+      publicLabels: { 'pub.example.test': 'Cloudflare Tunnel' },
       allowPublicAccessCode: false,
       tunnelScript: '',
       tunnelPwsh: '',
@@ -273,6 +274,9 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(status.upstream, upstream.url);
     assert.equal(status.devices.length, 0);
     assert.equal(status.addresses.length, 1);
+    assert.equal(status.addresses[0].label, '外网入口 · Cloudflare Tunnel');
+    assert.ok(Array.isArray(status.tunnels), 'status.tunnels should be an array');
+    assert.equal(status.tunnels.length, 0);
     assert.match(status.addresses[0].url, /^https:\/\/pub\.example\.test\/__remote_control__\/pair#t=/);
     const token = new URL(status.addresses[0].url.replace('#', '?')).searchParams.get('t');
     assert.equal(token.length, 43);
@@ -472,10 +476,17 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
   }
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-tunnel-'));
   const pidFile = path.join(home, 'dummy-tunnel.pid');
+  const pidFile2 = path.join(home, 'dummy-tunnel2.pid');
   const dummy = path.join(home, 'dummy-tunnel.ps1');
+  const dummy2 = path.join(home, 'dummy-tunnel2.ps1');
   fs.writeFileSync(dummy, [
     'param([int]$ParentPid = 0)',
     `Set-Content -LiteralPath '${pidFile.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
+    'Start-Sleep -Seconds 120',
+  ].join('\r\n'), 'utf8');
+  fs.writeFileSync(dummy2, [
+    'param([int]$ParentPid = 0)',
+    `Set-Content -LiteralPath '${pidFile2.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
     'Start-Sleep -Seconds 120',
   ].join('\r\n'), 'utf8');
   fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
@@ -493,6 +504,7 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
       // files from older versions must keep working.
       hkTunnelScript: dummy,
       hkTunnelPwsh: pwsh,
+      tunnels: [{ name: 'cloudflare', script: dummy2, pwsh }],
     },
   }, null, 2));
   const child = spawn(bin, [], {
@@ -512,8 +524,10 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr += String(chunk); });
   let tunnelPid = 0;
+  let tunnelPid2 = 0;
+  let statusAdminPort = 0;
   try {
-    await new Promise((resolve, reject) => {
+    const ready = await new Promise((resolve, reject) => {
       let out = '';
       const timer = setTimeout(() => reject(new Error(`core not ready:\n${stderr}`)), 15000);
       child.stdout.on('data', (chunk) => {
@@ -521,39 +535,64 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
         if (out.includes('\n')) {
           clearTimeout(timer);
           try {
-            const ready = JSON.parse(out.slice(0, out.indexOf('\n')));
-            if (!ready.ready) reject(new Error('bad ready line'));
-            else resolve();
+            const line = JSON.parse(out.slice(0, out.indexOf('\n')));
+            if (!line.ready) reject(new Error('bad ready line'));
+            else resolve(line);
           } catch (err) { reject(err); }
         }
       });
       child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
     });
+    statusAdminPort = Number(ready.adminPort) || 0;
+    assert.ok(statusAdminPort > 0, 'ready line should include adminPort');
     let raw = '';
-    for (let i = 0; i < 100 && !raw; i++) {
+    let raw2 = '';
+    for (let i = 0; i < 100 && !(raw && raw2); i++) {
       await delay(100);
-      if (fs.existsSync(pidFile)) raw = fs.readFileSync(pidFile, 'utf8').trim();
+      if (!raw && fs.existsSync(pidFile)) raw = fs.readFileSync(pidFile, 'utf8').trim();
+      if (!raw2 && fs.existsSync(pidFile2)) raw2 = fs.readFileSync(pidFile2, 'utf8').trim();
     }
-    assert.ok(raw, `tunnel supervisor should be spawned. core stderr:\n${stderr}`);
+    assert.ok(raw, `primary tunnel supervisor should be spawned. core stderr:\n${stderr}`);
+    assert.ok(raw2, `additional tunnel supervisor should be spawned. core stderr:\n${stderr}`);
     const [pidPart, parentPart] = raw.split('|');
     tunnelPid = Number(pidPart);
+    tunnelPid2 = Number(raw2.split('|')[0]);
     assert.ok(tunnelPid > 0);
+    assert.ok(tunnelPid2 > 0);
     assert.equal(Number(parentPart), child.pid, 'tunnel supervisor must watch the Rust core process');
+    assert.equal(Number(raw2.split('|')[1]), child.pid, 'additional tunnel supervisor must watch the Rust core process');
     assert.equal(child.exitCode, null);
-    // Killing the core tree must also remove its tunnel supervisor child.
+    // Admin status exposes every tunnel channel with its name and pid.
+    const statusRes = await rawRequest(statusAdminPort, {
+      path: '/status',
+      headers: { 'x-dsh-core-secret': 'tunnel-test-admin' },
+    });
+    assert.equal(statusRes.status, 200);
+    const tunnelStatus = JSON.parse(statusRes.body);
+    assert.equal(tunnelStatus.tunnels.length, 2);
+    assert.deepEqual(tunnelStatus.tunnels.map((entry) => entry.name), ['primary', 'cloudflare']);
+    assert.equal(tunnelStatus.tunnels[0].active, true);
+    assert.equal(tunnelStatus.tunnels[1].active, true);
+    assert.equal(tunnelStatus.tunnel.name, 'primary');
+    // Killing the core tree must also remove every tunnel supervisor child.
     spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     let alive = true;
-    for (let i = 0; i < 80 && alive; i++) {
+    let alive2 = true;
+    for (let i = 0; i < 80 && (alive || alive2); i++) {
       await delay(100);
-      try { process.kill(tunnelPid, 0); alive = true; } catch { alive = false; }
+      if (alive) { try { process.kill(tunnelPid, 0); alive = true; } catch { alive = false; } }
+      if (alive2) { try { process.kill(tunnelPid2, 0); alive2 = true; } catch { alive2 = false; } }
     }
-    assert.equal(alive, false, 'tunnel supervisor should die with the core tree');
+    assert.equal(alive, false, 'primary tunnel supervisor should die with the core tree');
+    assert.equal(alive2, false, 'additional tunnel supervisor should die with the core tree');
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('TUNNEL TEST STDERR:\n' + stderr);
     try { child.kill(); } catch { /* ignore */ }
     if (child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-    if (tunnelPid > 0) {
-      try { process.kill(tunnelPid, 0); spawnSync('taskkill', ['/PID', String(tunnelPid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* ignore */ }
+    for (const pid of [tunnelPid, tunnelPid2]) {
+      if (pid > 0) {
+        try { process.kill(pid, 0); spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* ignore */ }
+      }
     }
     await delay(150);
     try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }

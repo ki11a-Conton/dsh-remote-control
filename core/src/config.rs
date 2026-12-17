@@ -30,6 +30,20 @@ pub struct Config {
     pub tunnel_script: String,
     #[serde(alias = "hkTunnelPwsh")]
     pub tunnel_pwsh: String,
+    /// Additional independent tunnel supervisors (for example Cloudflare
+    /// Tunnel) started alongside the primary one. Each entry is optional;
+    /// entries without a script are ignored.
+    pub tunnels: Vec<TunnelConfig>,
+    /// Optional display labels for public origins, keyed by hostname.
+    pub public_labels: std::collections::HashMap<String, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TunnelConfig {
+    pub name: String,
+    pub script: String,
+    pub pwsh: String,
 }
 
 impl Default for Config {
@@ -49,6 +63,8 @@ impl Default for Config {
             allow_public_access_code: false,
             tunnel_script: String::new(),
             tunnel_pwsh: String::new(),
+            tunnels: Vec::new(),
+            public_labels: std::collections::HashMap::new(),
         }
     }
 }
@@ -92,6 +108,37 @@ impl Config {
         self.public_base_urls = urls;
         self.tunnel_script = self.tunnel_script.trim().chars().take(1024).collect();
         self.tunnel_pwsh = self.tunnel_pwsh.trim().chars().take(1024).collect();
+        let mut tunnels: Vec<TunnelConfig> = Vec::new();
+        for entry in std::mem::take(&mut self.tunnels) {
+            let script: String = entry.script.trim().chars().take(1024).collect();
+            if script.is_empty() {
+                continue;
+            }
+            let name: String = entry.name.trim().chars().take(64).collect();
+            let pwsh: String = entry.pwsh.trim().chars().take(1024).collect();
+            tunnels.push(TunnelConfig {
+                name: if name.is_empty() { format!("tunnel-{}", tunnels.len() + 1) } else { name },
+                script,
+                pwsh,
+            });
+        }
+        self.tunnels = tunnels;
+        let mut labels = std::collections::HashMap::new();
+        for (key, value) in std::mem::take(&mut self.public_labels) {
+            let host = key
+                .trim()
+                .trim_start_matches("*.")
+                .trim_end_matches('.')
+                .to_lowercase()
+                .chars()
+                .take(253)
+                .collect::<String>();
+            let label: String = value.trim().chars().take(64).collect();
+            if !host.is_empty() && !label.is_empty() {
+                labels.insert(host, label);
+            }
+        }
+        self.public_labels = labels;
         self
     }
 }
@@ -283,6 +330,33 @@ mod tests {
         assert_eq!(saved["tunnelPwsh"], "pwsh.exe");
         assert!(saved.get("hkTunnelScript").is_none());
         assert!(saved.get("hkTunnelPwsh").is_none());
+    }
+
+    #[test]
+    fn additional_tunnels_and_public_labels_normalize() {
+        let c = serde_json::from_value::<Config>(serde_json::json!({
+            "tunnels": [
+                { "name": "cloudflare", "script": " C:\\scripts\\start-cf.ps1 ", "pwsh": " pwsh.exe " },
+                { "name": "", "script": "  ", "pwsh": "pwsh.exe" },
+                { "script": "C:\\scripts\\other.ps1" }
+            ],
+            "publicLabels": {
+                "DSH-Remote-Control.XWX.ME.": " Cloudflare Tunnel ",
+                "*.tail.example.test": "Tailnet",
+                " ": "ignored"
+            }
+        }))
+        .unwrap()
+        .normalize("");
+        assert_eq!(c.tunnels.len(), 2);
+        assert_eq!(c.tunnels[0].name, "cloudflare");
+        assert_eq!(c.tunnels[0].script, "C:\\scripts\\start-cf.ps1");
+        assert_eq!(c.tunnels[0].pwsh, "pwsh.exe");
+        assert_eq!(c.tunnels[1].name, "tunnel-2");
+        assert_eq!(c.tunnels[1].pwsh, "");
+        assert_eq!(c.public_labels.get("dsh-remote-control.xwx.me").map(String::as_str), Some("Cloudflare Tunnel"));
+        assert_eq!(c.public_labels.get("tail.example.test").map(String::as_str), Some("Tailnet"));
+        assert_eq!(c.public_labels.len(), 2);
     }
 
     #[test]

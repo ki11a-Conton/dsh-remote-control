@@ -17,6 +17,7 @@ struct LastExit {
 }
 
 struct Inner {
+    name: String,
     script: PathBuf,
     pwsh: String,
     child: Mutex<Option<Child>>,
@@ -35,7 +36,9 @@ pub struct TunnelManager {
 }
 
 impl TunnelManager {
-    pub fn new(script: String, pwsh: String) -> Self {
+    pub fn new(name: impl Into<String>, script: String, pwsh: String) -> Self {
+        let name = name.into();
+        let name = if name.trim().is_empty() { "tunnel".to_string() } else { name.trim().to_string() };
         let pwsh = if !pwsh.trim().is_empty() {
             pwsh
         } else {
@@ -43,6 +46,7 @@ impl TunnelManager {
         };
         Self {
             inner: Arc::new(Inner {
+                name,
                 script: PathBuf::from(script),
                 pwsh,
                 child: Mutex::new(None),
@@ -171,6 +175,7 @@ impl TunnelManager {
         let active = self.inner.current_pid.load(Ordering::SeqCst) != 0;
         let last_exit = self.inner.last_exit.lock().unwrap().clone();
         json!({
+            "name": self.inner.name,
             "configured": self.configured(),
             "script": self.inner.script.to_string_lossy(),
             "managed": self.inner.managed.load(Ordering::SeqCst),
@@ -199,9 +204,9 @@ pub fn kill_pid_tree(pid: u32) {
 }
 
 /// Watch the DSH/plugin parent process. If it disappears without disposing the
-/// core (crash/force quit), close the tunnel supervisor and exit so remote
+/// core (crash/force quit), close every tunnel supervisor and exit so remote
 /// access does not linger after DSH is gone.
-pub fn watch_parent(parent_pid: u32, tunnel: TunnelManager) {
+pub fn watch_parent(parent_pid: u32, tunnels: Vec<TunnelManager>) {
     if parent_pid == 0 {
         return;
     }
@@ -214,15 +219,19 @@ pub fn watch_parent(parent_pid: u32, tunnel: TunnelManager) {
             let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, parent_pid) };
             if handle.is_null() {
                 eprintln!("[core] parent process {parent_pid} not found; shutting down");
-                tunnel.kill_now();
+                for tunnel in &tunnels {
+                    tunnel.kill_now();
+                }
                 std::process::exit(0);
             }
             unsafe {
                 WaitForSingleObject(handle, u32::MAX);
                 CloseHandle(handle);
             }
-            eprintln!("[core] parent process {parent_pid} exited; closing tunnel and shutting down");
-            tunnel.kill_now();
+            eprintln!("[core] parent process {parent_pid} exited; closing tunnels and shutting down");
+            for tunnel in &tunnels {
+                tunnel.kill_now();
+            }
             std::process::exit(0);
         }
     });
