@@ -1,0 +1,559 @@
+/**
+ * Smoke test for the Rust core (bin/dsh-remote-core.exe) against a mock DSH
+ * upstream and a mock ticket callback. No DSH profile, plugin install or real
+ * DSH process is touched.
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const pluginDir = path.dirname(__dirname);
+const TICKET = 'rust-smoke-ticket';
+const ADMIN_SECRET = 'rust-smoke-admin-secret';
+const TICKET_SECRET = 'rust-smoke-ticket-secret';
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function findPwsh() {
+  if (process.env.DSH_TEST_PWSH) return process.env.DSH_TEST_PWSH;
+  const where = spawnSync('where.exe', ['pwsh'], { encoding: 'utf8', windowsHide: true });
+  const listed = String(where.stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  // Node cannot stat the WindowsApps execution alias, so probe by running it.
+  for (const candidate of [...listed, 'pwsh']) {
+    const probe = spawnSync(candidate, ['-NoProfile', '-Command', 'exit 0'], {
+      windowsHide: true,
+      stdio: 'ignore',
+      timeout: 10000,
+    });
+    if (!probe.error && probe.status === 0) return candidate;
+  }
+  return '';
+}
+
+function corePath() {
+  const candidates = [
+    process.env.DSH_PHONE_CORE,
+    path.join(pluginDir, 'bin', 'dsh-remote-core.exe'),
+  ].filter(Boolean);
+  return candidates.find((candidate) => fs.existsSync(candidate)) || '';
+}
+
+function rawRequest(port, { method = 'GET', path: requestPath = '/', host = '', headers = {}, body = '' } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method,
+      path: requestPath,
+      headers: { ...(host ? { host } : {}), ...headers },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (chunk) => chunks.push(chunk));
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        headers: res.headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }));
+    });
+    req.on('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function setCookies(res) {
+  const raw = res.headers['set-cookie'];
+  return Array.isArray(raw) ? raw : raw ? [raw] : [];
+}
+
+function cookieValue(res, name) {
+  for (const header of setCookies(res)) {
+    const first = header.split(';')[0];
+    if (name.endsWith('-')) {
+      if (first.startsWith(name)) return first;
+    } else if (first.startsWith(`${name}=`)) {
+      return first;
+    }
+  }
+  return '';
+}
+
+function startMockUpstream() {
+  const wss = new WebSocketServer({ noServer: true });
+  const cookieNameFor = (req) => `dsh-auth-${createHash('sha256').update(String(req.headers.host)).digest('base64url')}`;
+  const isAuthed = (req) => {
+    const prefix = `${cookieNameFor(req)}=1`;
+    return String(req.headers.cookie ?? '').split(';').map((s) => s.trim()).includes(prefix);
+  };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://mock.invalid');
+    const authed = isAuthed(req);
+    if (url.pathname === '/') {
+      if (!authed) {
+        if (url.searchParams.get('token') === TICKET) {
+          res.writeHead(303, {
+            'set-cookie': `${cookieNameFor(req)}=1; Path=/; HttpOnly; SameSite=Lax`,
+            location: './',
+            'cache-control': 'no-store',
+          });
+          res.end();
+          return;
+        }
+        res.writeHead(401, { 'content-type': 'text/plain' });
+        res.end('dsh web authentication required');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body><h1>Rust core mock DSH</h1></body></html>');
+      return;
+    }
+    if (!authed) {
+      res.writeHead(401, { 'content-type': 'text/plain' });
+      res.end('auth required');
+      return;
+    }
+    if (url.pathname === '/api/echo') {
+      const chunks = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          method: req.method,
+          host: req.headers.host,
+          origin: req.headers.origin ?? null,
+          cookie: req.headers.cookie ?? '',
+          tokenInQuery: url.searchParams.get('token'),
+          query: Object.fromEntries(url.searchParams.entries()),
+          body: Buffer.concat(chunks).toString('utf8'),
+        }));
+      });
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'text/plain' });
+    res.end('not found');
+  });
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url, 'http://mock.invalid');
+    const authed = isAuthed(req) || url.searchParams.get('token') === TICKET;
+    if (!authed) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      ws.on('message', (data) => ws.send(`echo:${data.toString()}`));
+    });
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      server,
+      wss,
+      url: `http://127.0.0.1:${server.address().port}`,
+      close: () => new Promise((done) => {
+        try { wss.close(); } catch { /* ignore */ }
+        server.close(() => done());
+      }),
+    }));
+  });
+}
+
+function startTicketServer() {
+  const server = http.createServer((req, res) => {
+    if (req.url !== '/ticket' || req.headers['x-dsh-core-secret'] !== TICKET_SECRET) {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end('{"error":"forbidden"}');
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ url: `http://127.0.0.1:1/?token=${TICKET}` }));
+  });
+  return new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve({
+      server,
+      url: `http://127.0.0.1:${server.address().port}/ticket`,
+      close: () => new Promise((done) => server.close(() => done())),
+    }));
+  });
+}
+
+test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guard', { timeout: 90000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip('bin/dsh-remote-core.exe missing; run scripts/build.ps1 first');
+    return;
+  }
+  const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-'));
+  const upstream = await startMockUpstream();
+  const ticket = await startTicketServer();
+  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+    version: 1,
+    updatedAt: new Date().toISOString(),
+    config: {
+      enabled: true,
+      port: 0,
+      bind: ['127.0.0.1'],
+      accessCodeEnabled: true,
+      accessCode: '123456',
+      pairTtlMinutes: 5,
+      deviceMaxAgeDays: 30,
+      logLevel: 'silent',
+      publicBaseUrl: '',
+      publicBaseUrls: ['https://pub.example.test'],
+      allowPublicAccessCode: false,
+      hkTunnelScript: '',
+      hkTunnelPwsh: '',
+    },
+  }, null, 2));
+  const child = spawn(bin, [], {
+    cwd: pluginDir,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      DSH_REMOTE_UPSTREAM: upstream.url,
+      DSH_REMOTE_TICKET_URL: ticket.url,
+      DSH_REMOTE_TICKET_SECRET: TICKET_SECRET,
+      DSH_REMOTE_ADMIN_SECRET: ADMIN_SECRET,
+      DSH_REMOTE_PARENT_PID: String(process.pid),
+    },
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  let stdout = '';
+  const ready = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`core did not become ready. stderr:\n${stderr}`)), 20000);
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+      const index = stdout.indexOf('\n');
+      if (index >= 0) {
+        clearTimeout(timer);
+        try { resolve(JSON.parse(stdout.slice(0, index))); }
+        catch (err) { reject(new Error(`bad ready line: ${stdout.slice(0, 200)} (${err.message})`)); }
+      }
+    });
+    child.once('exit', (code, signal) => {
+      clearTimeout(timer);
+      reject(new Error(`core exited early code=${code} signal=${signal}\n${stderr}`));
+    });
+  });
+  assert.equal(ready.ready, true);
+  assert.ok(ready.adminPort > 0);
+  assert.ok(ready.proxyPort > 0);
+  const proxyPort = ready.proxyPort;
+  const adminPort = ready.adminPort;
+  const publicHost = 'pub.example.test';
+  const admin = (method, requestPath, body = '') => rawRequest(adminPort, {
+    method,
+    path: requestPath,
+    headers: {
+      'x-dsh-core-secret': ADMIN_SECRET,
+      ...(body ? { 'content-type': 'application/json' } : {}),
+    },
+    body,
+  });
+
+  try {
+    // Admin API is secret protected.
+    let res = await rawRequest(adminPort, { path: '/status' });
+    assert.equal(res.status, 403);
+    res = await admin('GET', '/status');
+    assert.equal(res.status, 200);
+    let status = JSON.parse(res.body);
+    assert.equal(status.running, true);
+    assert.equal(status.upstream, upstream.url);
+    assert.equal(status.devices.length, 0);
+    assert.equal(status.addresses.length, 1);
+    assert.match(status.addresses[0].url, /^https:\/\/pub\.example\.test\/__remote_control__\/pair#t=/);
+    const token = new URL(status.addresses[0].url.replace('#', '?')).searchParams.get('t');
+    assert.equal(token.length, 43);
+
+    // Public pair page has no access-code form; local page does.
+    res = await rawRequest(proxyPort, { path: '/__remote_control__/pair', host: publicHost });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers['referrer-policy'], 'same-origin');
+    assert.equal(res.body.includes('name="code"'), false);
+    assert.match(res.body, /公网入口只接受一次性/);
+    assert.match(res.body, /location\.hash/);
+    res = await rawRequest(proxyPort, { path: '/__remote_control__/pair', host: `127.0.0.1:${proxyPort}` });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /name="code"/);
+
+    // Public access-code POST refused.
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: publicHost,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'code=123456',
+    });
+    assert.equal(res.status, 403);
+
+    // Chromium-style same-origin form POST with Origin: null pairs.
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: publicHost,
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: 'null',
+        'sec-fetch-site': 'same-origin',
+        'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+      },
+      body: `t=${encodeURIComponent(token)}`,
+    });
+    assert.equal(res.status, 303);
+    const deviceCookie = cookieValue(res, 'dsh_rc_device');
+    assert.ok(deviceCookie.startsWith('dsh_rc_device='));
+
+    // Same token without the device cookie is one-time only.
+    res = await rawRequest(proxyPort, { path: `/__remote_control__/pair?t=${encodeURIComponent(token)}`, host: publicHost });
+    assert.equal(res.status, 410);
+    res = await rawRequest(proxyPort, {
+      path: `/__remote_control__/pair?t=${encodeURIComponent(token)}`,
+      host: publicHost,
+      headers: { cookie: deviceCookie },
+    });
+    assert.equal(res.status, 303);
+    assert.equal(res.headers.location, '/');
+
+    // First navigation: no DSH cookie -> core asks ticket callback and appends
+    // ?token=...; mock DSH sets its authority-scoped cookie and redirects.
+    res = await rawRequest(proxyPort, {
+      path: '/',
+      host: publicHost,
+      headers: { accept: 'text/html', cookie: deviceCookie },
+    });
+    assert.equal(res.status, 303);
+    const dshCookie = cookieValue(res, 'dsh-auth-');
+    assert.ok(dshCookie.startsWith('dsh-auth-'));
+    const jar = `${deviceCookie}; ${dshCookie}`;
+
+    // Authenticated index: 200 HTML, device cookie refreshed (sliding expiry).
+    res = await rawRequest(proxyPort, {
+      path: '/',
+      host: publicHost,
+      headers: { accept: 'text/html', cookie: jar },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /Rust core mock DSH/);
+    assert.ok(setCookies(res).some((c) => c.startsWith('dsh_rc_device=') && c.includes('Max-Age=')));
+
+    // API proxy: Origin is rewritten to the upstream origin; Host too; ticket
+    // is not present when the DSH cookie is already valid.
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/api/echo?x=1',
+      host: publicHost,
+      headers: {
+        accept: 'application/json',
+        'content-type': 'application/json',
+        origin: `https://${publicHost}`,
+        cookie: jar,
+      },
+      body: '{"hello":"rust"}',
+    });
+    assert.equal(res.status, 200);
+    const echo = JSON.parse(res.body);
+    assert.equal(echo.method, 'POST');
+    assert.equal(echo.host, new URL(upstream.url).host);
+    assert.equal(echo.origin, upstream.url);
+    assert.equal(echo.tokenInQuery, null);
+    assert.equal(echo.query.x, '1');
+    assert.equal(echo.body, '{"hello":"rust"}');
+    assert.match(echo.cookie, /dsh_rc_device=/);
+    assert.match(echo.cookie, /dsh-auth-/);
+
+    // Cross-site authenticated request is refused.
+    res = await rawRequest(proxyPort, {
+      path: '/api/echo',
+      host: publicHost,
+      headers: { origin: 'https://evil.example', cookie: jar },
+    });
+    assert.equal(res.status, 403);
+
+    // SSE-ish stream is passed through incrementally.
+    // (WS test below covers the raw upgrade path.)
+    await new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${proxyPort}/api/remote.mux`, {
+        headers: { cookie: jar, origin: `http://127.0.0.1:${proxyPort}` },
+        handshakeTimeout: 8000,
+      });
+      let done = false;
+      const finish = (err) => {
+        if (done) return;
+        done = true;
+        try { ws.terminate(); } catch { /* ignore */ }
+        err ? reject(err) : resolve();
+      };
+      ws.on('open', () => ws.send('rust-ws-ping'));
+      ws.on('message', (data) => {
+        try {
+          assert.equal(data.toString(), 'echo:rust-ws-ping');
+          finish();
+        } catch (err) { finish(err); }
+      });
+      ws.on('unexpected-response', (_req, response) => finish(new Error(`ws HTTP ${response.statusCode}`)));
+      ws.on('error', (err) => finish(err));
+      setTimeout(() => finish(new Error('ws echo timeout')), 10000);
+    });
+
+    // Local access code still pairs (LAN/local path).
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: `127.0.0.1:${proxyPort}`,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'code=123456',
+    });
+    assert.equal(res.status, 303);
+    const secondCookie = cookieValue(res, 'dsh_rc_device');
+    assert.ok(secondCookie.startsWith('dsh_rc_device='));
+
+    // Admin refresh rotates the pairing token.
+    res = await admin('POST', '/refresh', '{}');
+    assert.equal(res.status, 200);
+    const refreshed = JSON.parse(res.body);
+    const newToken = new URL(refreshed.addresses[0].url.replace('#', '?')).searchParams.get('t');
+    assert.notEqual(newToken, token);
+    assert.equal(refreshed.devices.length, 2);
+
+    // Admin revoke invalidates that device.
+    const deviceId = refreshed.devices.find((d) => !d.createdAt.startsWith('20'))?.id
+      || refreshed.devices[refreshed.devices.length - 1].id;
+    res = await admin('POST', '/revoke', JSON.stringify({ id: deviceId }));
+    assert.equal(res.status, 200);
+    const afterRevoke = JSON.parse(res.body);
+    assert.equal(afterRevoke.devices.length, 1);
+
+    // No unpaired access to the app; unauthenticated navigation gets pair page.
+    res = await rawRequest(proxyPort, { path: '/', host: publicHost, headers: { accept: 'text/html' } });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /公网入口请使用一次性配对链接/);
+
+    // Backend config/state were updated in the temp DSH home.
+    const state = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-state.json'), 'utf8'));
+    assert.equal(state.version, 1);
+    assert.equal(state.devices.length, 1);
+    const savedConfig = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+    assert.equal(savedConfig.config.port, proxyPort, 'port 0 should be replaced with the bound port in config');
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('CORE STDERR:\n' + stderr);
+    try { child.kill(); } catch { /* ignore */ }
+    if (child.pid) {
+      spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    }
+    await upstream.close();
+    await ticket.close();
+    await delay(150);
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('Rust core: tunnel supervisor starts as a child and dies with the core tree', { timeout: 45000 }, async (t) => {
+  const bin = corePath();
+  const pwsh = findPwsh();
+  if (!bin) {
+    t.skip('bin/dsh-remote-core.exe missing; run scripts/build.ps1 first');
+    return;
+  }
+  if (!pwsh) {
+    t.skip('PowerShell 7 not found for the tunnel test (set DSH_TEST_PWSH)');
+    return;
+  }
+  const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-tunnel-'));
+  const pidFile = path.join(home, 'dummy-tunnel.pid');
+  const dummy = path.join(home, 'dummy-tunnel.ps1');
+  fs.writeFileSync(dummy, [
+    'param([int]$ParentPid = 0)',
+    `Set-Content -LiteralPath '${pidFile.replace(/'/g, "''")}' -Value ("$PID|$ParentPid") -Encoding ascii`,
+    'Start-Sleep -Seconds 120',
+  ].join('\r\n'), 'utf8');
+  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+    version: 1,
+    config: {
+      enabled: true,
+      port: 0,
+      bind: ['127.0.0.1'],
+      accessCodeEnabled: false,
+      pairTtlMinutes: 5,
+      deviceMaxAgeDays: 30,
+      logLevel: 'silent',
+      publicBaseUrls: [],
+      hkTunnelScript: dummy,
+      hkTunnelPwsh: pwsh,
+    },
+  }, null, 2));
+  const child = spawn(bin, [], {
+    cwd: pluginDir,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
+      DSH_REMOTE_TICKET_URL: '',
+      DSH_REMOTE_TICKET_SECRET: '',
+      DSH_REMOTE_ADMIN_SECRET: 'tunnel-test-admin',
+      DSH_REMOTE_PARENT_PID: String(process.pid),
+    },
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  let tunnelPid = 0;
+  try {
+    await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`core not ready:\n${stderr}`)), 15000);
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (out.includes('\n')) {
+          clearTimeout(timer);
+          try {
+            const ready = JSON.parse(out.slice(0, out.indexOf('\n')));
+            if (!ready.ready) reject(new Error('bad ready line'));
+            else resolve();
+          } catch (err) { reject(err); }
+        }
+      });
+      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
+    });
+    let raw = '';
+    for (let i = 0; i < 100 && !raw; i++) {
+      await delay(100);
+      if (fs.existsSync(pidFile)) raw = fs.readFileSync(pidFile, 'utf8').trim();
+    }
+    assert.ok(raw, `tunnel supervisor should be spawned. core stderr:\n${stderr}`);
+    const [pidPart, parentPart] = raw.split('|');
+    tunnelPid = Number(pidPart);
+    assert.ok(tunnelPid > 0);
+    assert.equal(Number(parentPart), child.pid, 'tunnel supervisor must watch the Rust core process');
+    assert.equal(child.exitCode, null);
+    // Killing the core tree must also remove its tunnel supervisor child.
+    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    let alive = true;
+    for (let i = 0; i < 80 && alive; i++) {
+      await delay(100);
+      try { process.kill(tunnelPid, 0); alive = true; } catch { alive = false; }
+    }
+    assert.equal(alive, false, 'tunnel supervisor should die with the core tree');
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('TUNNEL TEST STDERR:\n' + stderr);
+    try { child.kill(); } catch { /* ignore */ }
+    if (child.pid) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (tunnelPid > 0) {
+      try { process.kill(tunnelPid, 0); spawnSync('taskkill', ['/PID', String(tunnelPid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* ignore */ }
+    }
+    await delay(150);
+    try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});

@@ -1,0 +1,16 @@
+# Local build/runtime artifacts
+node_modules/
+core/target/
+tmp/
+.test-tmp*/
+*.log
+examples/logs/
+
+# Never commit runtime configuration, pairing state or tunnel keys
+remote-control-config.json
+remote-control-state.json
+remote-control-url.txt
+*.pem
+*.key
+.id_rsa
+.id_ed25519

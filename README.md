@@ -1,0 +1,460 @@
+# dsh-remote-control
+
+用手机浏览器远程使用 **DSH Desktop**：在你的 Windows 电脑上运行一个 Rust 反向代理（`dsh-remote-core.exe`），把 DSH 网页端原样带到手机浏览器。手机扫二维码或打开一次性配对链接后，就能看会话、发消息、点审批、看终端输出——**电脑自己就是服务器**。插件自身不使用任何云中继、不需要账号；跨网络时只经过你自己配置的入口（如 Tailscale Funnel 或自建 VPS）。
+
+> English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
+
+- 当前版本：`2.0.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 适用平台：Windows 10/11 x64 + DSH Desktop（手机端只需要现代浏览器，不需要装 App）
+- 许可证：[MIT](LICENSE)
+
+## 目录
+
+- [功能特性](#功能特性)
+- [工作原理](#工作原理)
+- [环境要求](#环境要求)
+- [安装](#安装)
+- [第一次使用](#第一次使用)
+- [公网访问](#公网访问)
+- [配置说明](#配置说明)
+- [本机管理接口与状态文件](#本机管理接口与状态文件)
+- [安全模型](#安全模型)
+- [可选：SSH 隧道监督脚本](#可选ssh-隧道监督脚本)
+- [从源码构建](#从源码构建)
+- [测试](#测试)
+- [常见问题排查](#常见问题排查)
+- [已知限制](#已知限制)
+- [目录结构](#目录结构)
+
+## 功能特性
+
+- **手机 = DSH 网页端**：不是屏幕串流，不是简化版页面，也不是自绘 App；手机浏览器拿到的就是 DSH Desktop 的网页端（`@deepseek-ai/dsh-web-app`），能力与电脑网页端一致。
+- **自托管、无云中继**：应用、配对、鉴权、代理都在电脑本地完成；跨网络时使用你自己的 HTTPS 入口（Tailscale Funnel 或自建 VPS + SSH 反向隧道 + nginx 等）。
+- **双入口**：同一 Wi-Fi 用局域网入口（访问码或扫码）；跨网络用公网 HTTPS 入口（默认只接受一次性二维码/链接）。
+- **安全配对层**：32 字节随机 token、一次有效、默认 30 分钟过期；token 放在 URL `#t=` fragment 中，不进入反向代理访问日志；设备 Cookie 默认 30 天且活跃时滑动续期。
+- **公网默认禁用访问码**：公网入口只能通过一次性二维码/链接配对，避免 6 位访问码在公网被暴力尝试（可按需开启 `allowPublicAccessCode`）。
+- **完整 HTTP + WebSocket 反代**：支持 DSH 网页端、SSE/流式响应、大请求体（最高 128 MiB）、跨站请求防护（含 Chromium 的 `Origin: null` 同源场景）。
+- **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。
+- **设备管理**：设置面板 / 管理页可查看已配对设备、刷新二维码、按设备撤销；撤销立即生效。
+- **可选隧道生命周期管理**：配置 `hkTunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。附 [SSH 反向隧道示例](examples/start-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
+- **无新增前端依赖**：设置面板、配对页、管理页都是内联 JS/CSS；二维码在本地用 `qrcode` 生成；页面不加载外部 CDN。
+- **无遥测**：插件不向任何服务器上报数据；除了你自己配置的隧道，不发起外部网络请求。
+
+## 工作原理
+
+```
+ 手机浏览器（同一 Wi-Fi / 公网 HTTPS 入口）
+        │
+        ▼
+ 反向代理 / 隧道（你自己提供）
+   · 局域网：直接访问 http://<电脑 IP>:18765
+   · 公网：Tailscale Funnel，或 VPS nginx + SSH 反向隧道，或其它 HTTPS 反代
+        │
+        ▼
+ ┌──────────────────────────── 你的 Windows 电脑 ────────────────────────────┐
+ │  Rust 内核 dsh-remote-core.exe（由插件拉起，监听 18765）                    │
+ │   · LAN / 隧道 HTTP + WebSocket 反向代理（可同时监听多个地址）              │
+ │   · 配对页、设备 Cookie、访问码、限速、公网访问策略                         │
+ │   · DSH 启动票据交换、401 重试、滑动 Cookie 续期                            │
+ │   · 管理 API（仅回环 + 随机 secret）                                        │
+ │   · 可选隧道监督脚本的子进程生命周期                                        │
+ │                    │ 本机回环 HTTP / WS                                   │
+ │                    ▼                                                       │
+ │  DSH Desktop 网页服务（端口每次启动自动探测）                              │
+ │                    ▲                                                       │
+ │  Node 薄包装 relay.js（DSH 宿主插件）                                       │
+ │   · 注册本机路由 /__remote_control__/{status,admin,refresh,revoke}          │
+ │   · 通过带 secret 的回环 HTTP 向内核提供 connection.authenticatedUrl()      │
+ │   · 用 qrcode 给状态里的入口地址补二维码 SVG                                │
+ └────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **电脑端**：Rust 内核负责所有网络、配对、鉴权与代理逻辑；`relay.js` 只是 DSH 宿主插件的外壳，负责把 DSH 网页端口与启动票据安全地交给内核，并注册设置面板使用的本机接口。
+- **手机端**：成功后直接操作 DSH 网页端。所有权限与电脑网页端相同，请只在自己的可信设备上配对。
+- **配对流程**：未配对访问 → 配对页（局域网可输入访问码；公网只接受一次性 token）→ 配对成功 → 颁发设备 Cookie（`dsh_rc_device`）→ 进入 DSH 网页端。首次进入时内核用启动票据换取 DSH 自己的网页 Cookie，手机端不会看到任何 DSH 票据。
+
+## 环境要求
+
+**必需**
+
+- Windows 10 / 11（x64）。目前只支持 Windows：内核是 `.exe`，并使用 Windows 进程管理；Linux/macOS 未实现。
+- DSH Desktop（带插件管理器和网页端）。本插件通过 DSH 插件机制加载，需要 DSH 的 `webServer` / `connection` 服务。
+- Node.js ≥ 22（DSH Desktop 自带或已安装即可；仅 `relay.js` 需要）。
+- 电脑已登录 Windows，且 DSH Desktop 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。
+- 手机与电脑在同一 Wi-Fi（局域网使用）；跨网络需要自备公网入口，见[公网访问](#公网访问)。
+
+**正常使用不需要**
+
+- 不需要安装 Rust 工具链：仓库已包含预编译的 `bin/dsh-remote-core.exe`。
+- 不需要手机安装任何 App；不需要 Tailscale 账号（除非你用 Funnel 方案）；不需要公网 IP（用 Tailscale 或自建 VPS 均可）。
+
+## 安装
+
+> 本仓库尚未发布到 npm，请从 GitHub 克隆后按本地插件安装。仓库包名是 `dsh-plugin-phone-remote`；如果之前装过同名旧版（Node 版或其它来源），请先移除，二者不能同时启用。
+
+### 1. 获取代码
+
+```powershell
+git clone https://github.com/ki11a-Conton/dsh-remote-control.git
+cd dsh-remote-control
+```
+
+建议放在固定目录（例如 `C:\src\dsh-remote-control` 或 `D:\apps\dsh-remote-control`），安装后不要移动或删除目录：DSH 插件以本地链接方式引用它。
+
+### 2. 安装运行时依赖
+
+```powershell
+npm install --omit=dev
+```
+
+运行时只需要 `qrcode`。运行测试还需要 `ws`（见[测试](#测试)），可以 `npm install` 安装全部依赖。
+
+### 3. 把插件装进 DSH
+
+任选其一：
+
+- **图形界面**：打开 DSH Desktop → 设置 → 插件 → 安装本地包 / 从本地目录安装（不同版本措辞略有差异），选择**本仓库根目录**（包含 `package.json` 的那一层）。
+- **让 DSH 的 Agent 安装**：在 DSH 里让 Agent 调用：
+  ```text
+  plugin_manager install_bundle target=<本仓库的绝对路径>
+  ```
+
+注意：
+
+- 安装的是仓库根目录，不是 `core/`，也不是 `bin/`。
+- 如果插件页里已有同名 `dsh-plugin-phone-remote`，先移除，再安装本仓库。
+- 安装完成后，**完全退出并重启 DSH Desktop**（即使宿主支持热重载，也建议重启一次以确保 Rust 内核重新拉起）。
+
+### 4. 允许局域网入站（仅局域网使用需要）
+
+Windows 防火墙首次可能会弹窗，选择允许**专用网络**入站 TCP 18765；若没有弹窗，手动添加入站规则（TCP 18765，专用网络）。如果只用公网隧道，电脑不需要开放任何入站端口（SSH / Tailscale 都是电脑主动外连）。
+
+### 5. 打开设置面板
+
+DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口、访问码和已配对设备。
+
+- 如果看不到这个设置项：确认插件已启用，并完全重启 DSH Desktop；若仍没有，检查 DSH 日志里 `dsh-plugin-phone-remote` 的加载错误。
+- 首次启动会自动生成 `%USERPROFILE%\.dsh\remote-control-config.json` 与 `remote-control-state.json`，并随机生成 6 位访问码。
+- 默认按 `bind: ["auto"]` 发现并监听本机私有 IPv4 地址（同时绑定回环地址），端口 `18765`；端口被占用时会自动换一个空闲端口并写回配置。
+
+## 第一次使用
+
+### 方式 A：同一 Wi-Fi（最简单）
+
+1. 确认手机与电脑连接同一个 Wi-Fi。
+2. 手机浏览器打开 `http://<电脑局域网 IP>:18765`（设置面板的「局域网」入口会显示实际地址），或直接扫设置面板里的「局域网」二维码。
+3. 若打开的是首页，会看到配对页：输入设置面板显示的 6 位访问码；或点二维码/一次性链接自动配对。
+4. 配对成功后自动进入 DSH 网页端。之后手机浏览器保存设备 Cookie，默认 30 天内无需再次输入访问码（活跃使用会滑动续期）。
+
+### 方式 B：公网入口（电脑不在身边时）
+
+1. 先按[公网访问](#公网访问)配好一条 HTTPS 入口，并把 URL 填进 `publicBaseUrls`。
+2. 重启 DSH 后，设置面板会出现「外网入口」二维码/一次性链接。
+3. 用手机相机或浏览器扫码；或把完整的一次性链接发到手机浏览器打开（链接形如 `https://<入口>/__remote_control__/pair#t=<token>`，注意 `#t=` 后面整段都要保留，聊天软件若吞掉 fragment 请改用二维码）。
+4. 公网入口默认**不接受访问码**，只接受一次性二维码/链接；token 配对成功后立即轮换，旧链接失效。
+
+### 配对后的使用要点
+
+- 配对成功后，手机浏览器的地址就是普通 DSH 网页地址；从侧边栏选工作区/会话即可。
+- 多个手机可分别配对，面板里会列出每台设备（浏览器标识 + 时间）；点「移除」后该设备下一次请求即被拒绝，需要重新配对。
+- **每个入口（每个主机名）使用独立的 Cookie**：手机用 `http://192.168.x.x:18765` 配对后，换成 `https://remote.example.com` 不会自动登录，需要在对应入口重新配对一次；同样，换域名/换端口后旧 Cookie 不再适用。
+- 想让某台手机失效：在设置面板移除对应设备即可（服务端只保存设备 secret 的哈希，不需要改访问码）。
+
+## 公网访问
+
+插件本身**不提供公网中继，也不做 NAT 穿透**：公网入口是你自己掌控的 HTTPS 反向代理 / 隧道，只要能把请求转发到电脑的 `127.0.0.1:18765`（或你配置的端口），并支持 WebSocket 与流式响应即可。推荐把公网 HTTPS 入口的 origin 加到 `publicBaseUrls`：这样它才会显示二维码，并按公网规则限制访问码。
+
+> **不要把 18765 以明文 HTTP 直接映射到公网。** 请使用 HTTPS 终止（Tailscale Funnel 或 nginx/Caddy 等）。公网 URL 本身可能被扫描到；本插件的第一道防线是一次性高熵 token + 设备 Cookie。
+
+### 方案 1：Tailscale Funnel（最省事，无需服务器）
+
+1. 在电脑上安装并登录 Tailscale（需要能运行 `tailscale` CLI 的安装方式；官方 Windows 客户端即可）。
+2. 在 Tailscale 管理后台为 tailnet 启用 HTTPS，并给节点开启 Funnel 权限（不同时期界面可能不同，按 Tailscale 文档操作）。
+3. 把本机 18765 端口公开到 Funnel（命令以你的 Tailscale 版本为准）：
+   ```powershell
+   tailscale funnel 18765
+   tailscale funnel status
+   ```
+4. 得到一个 `https://<机器名>.<tailnet>.ts.net` 地址；在 `remote-control-config.json` 中设置：
+   ```json
+   "publicBaseUrls": ["https://<机器名>.<tailnet>.ts.net"]
+   ```
+5. 重启 DSH Desktop，设置面板会出现「外网入口 · Tailscale Funnel」二维码。
+6. Funnel 由 Tailscale 自己常驻，不需要本插件托管；确保电脑不睡眠、`tailscaled` 在运行。若你希望 Funnel 也随 DSH 启停，可以自己写一个监督脚本并通过 `hkTunnelScript` 配置。
+
+### 方案 2：自建 VPS + SSH 反向隧道 + nginx（完全自控）
+
+适合有云服务器和域名的用户。请求路径：
+
+```
+手机 → https://remote.example.com（VPS nginx，TLS 终止）
+     → VPS 127.0.0.1:18766（sshd 反向转发）
+     → SSH 隧道 → 电脑 127.0.0.1:18765 → DSH 网页端
+```
+
+**服务器端**
+
+1. 把域名解析到 VPS，安装 nginx 和 certbot，签发证书（`certbot certonly --webroot -w /var/www/certbot -d remote.example.com`）。
+2. 参考 [examples/nginx-dsh-remote.conf](examples/nginx-dsh-remote.conf) 配置站点：`proxy_pass http://127.0.0.1:18766`，并保留 WebSocket 升级、`proxy_buffering off`、长超时等设置（DSH 的流式响应依赖它们）。修改示例里的域名、证书路径后 reload nginx。
+3. 云服务器安全组只开放 80/443（以及 SSH 管理端口），不要对外暴露 18766。
+
+**电脑端**
+
+1. 配置 SSH 免密别名（`%USERPROFILE%\.ssh\config`），例如：
+   ```sshconfig
+   Host my-vps
+       HostName <服务器 IP 或域名>
+       User <用户名>
+       IdentityFile ~/.ssh/id_ed25519
+   ```
+   测试 `ssh -N -T my-vps` 能建立连接且无需输入密码。
+2. 复制 [examples/start-tunnel.ps1](examples/start-tunnel.ps1) 到固定位置，按文件顶部说明修改 `$SshTarget`（改成 `my-vps`）、`$RemotePort`（默认 18766）等变量。该脚本会保持隧道存活、断线重连、跟随 `remote-control-config.json` 里的端口变化，并看护父进程（DSH / Rust 内核）退出。
+3. 在 `remote-control-config.json` 里设置（路径用绝对路径，反斜杠需 JSON 转义）：
+   ```json
+   "publicBaseUrls": ["https://remote.example.com"],
+   "hkTunnelScript": "C:\\path\\to\\start-tunnel.ps1",
+   "hkTunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+   ```
+   `hkTunnelPwsh` 可省略（会回退到环境变量 `DSH_PHONE_REMOTE_PWSH` 或 PATH 里的 `pwsh.exe`），但建议写明 PowerShell 7 的绝对路径以避免 PATH 解析到不合适的版本。示例脚本要求 PowerShell 7。
+4. 重启 DSH Desktop。查看设置面板 / 状态接口中的 `tunnel.active`（以及 `tunnel.pid`）；关闭 DSH 后，监督脚本与它的 `ssh.exe` 子进程应当随之退出（`tunnel.active` 变为 `false`）。
+
+> `hkTunnelScript` / `hkTunnelPwsh` 这两个配置名是沿用早期版本的历史命名（`hk` 前缀），实际与地理位置无关，也不限于 SSH：任何遵守「接收 `-ParentPid`、常驻、自行重连」契约的监督脚本都可以用。你也可以完全不配置它们，自己用计划任务/服务维护隧道。
+
+**验证**：在手机浏览器打开 `https://remote.example.com`，应看到配对页（未配对时）。在电脑上也可以直接检查 `netstat -ano | findstr :18765` 或状态文件里的监听信息。
+
+### 方案 3：其它 HTTPS 隧道 / 反向代理
+
+- Cloudflare Tunnel、frp、Caddy、nginx 等都可以，只要：公网入口使用 HTTPS、转发到 `127.0.0.1:18765`、支持 WebSocket 升级、关闭响应缓冲并放宽读取超时（否则 SSE/长轮询会卡住）。
+- 把最终的公网 origin 写入 `publicBaseUrls`（例如 `["https://dsh.example.com"]`），并保证反向代理保留 `Host` 头（`$host`）且附带 `X-Forwarded-For`（插件据此识别公网请求并禁用访问码）。
+- 如果入口是 `/subpath` 形式，本插件不支持（管理页和配对路径都按根路径设计），请使用独立子域名。
+
+## 配置说明
+
+配置文件位置：`%USERPROFILE%\.dsh\remote-control-config.json`（若设置了 `DSH_HOME`，则是 `%DSH_HOME%\remote-control-config.json`）。首次启动自动生成；修改保存后**重启 DSH Desktop** 生效（隧道脚本读取端口变化是实时的，但其余配置需要重启内核）。
+
+| 字段 | 默认值 | 说明 |
+|---|---|---|
+| `enabled` | `true` | `false` 时插件仍加载，但不监听端口 |
+| `port` | `18765` | 手机入口端口。被占用时自动选空闲端口并写回配置；修改后重启生效 |
+| `bind` | `["auto"]` | 监听地址。`auto` 自动发现本机私有 IPv4（10/8、172.16/12、192.168/16、100.64/10 Tailscale），并忽略回环。也可写具体 IP（如 `"192.168.1.10"`）；`0.0.0.0` 表示所有 IPv4 接口（慎用，配好防火墙）。可写多个 |
+| `accessCodeEnabled` | `true` | 是否启用访问码配对（仅局域网/本机入口有效） |
+| `accessCode` | 空 → 自动生成 6 位数字 | 访问码。留空并重启会重新生成；想手动更换可直接改这里 |
+| `allowPublicAccessCode` | `false` | 是否允许公网入口也用访问码。默认关闭，公网只接受一次性 token |
+| `pairTtlMinutes` | `30` | 二维码/一次性配对 token 有效期（分钟） |
+| `deviceMaxAgeDays` | `30` | 设备 Cookie 最长有效期（天）；期间持续使用会滑动续期 |
+| `logLevel` | `"info"` | 日志级别：`silent` / `error` / `warn` / `info` / `debug` |
+| `upstream` | `""` | 上游 DSH 网页地址，一般留空，由插件自动探测。**目前只支持本机 `http://` 上游** |
+| `publicBaseUrl` | `""` | 单个公网入口 origin（旧字段，兼容用）；填了它会和 `publicBaseUrls` 合并 |
+| `publicBaseUrls` | `[]` | 公网入口 origin 列表（按顺序显示在面板/二维码里），例如 `["https://remote.example.com", "https://pc.tailxxxx.ts.net"]`。每一项会被归一化为 origin（`http://` 或 `https://` 均可；公网强烈建议 HTTPS） |
+| `hkTunnelScript` | `""` | 可选的隧道监督脚本绝对路径。非空时：内核启动后拉起并保持它运行；插件/DSH 退出时杀掉进程树。脚本必须以 `-ParentPid <内核 PID>` 形式接受参数并能自行重连（见示例） |
+| `hkTunnelPwsh` | `""` | 运行 `hkTunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe` |
+
+**状态与生成文件**（与配置同目录）：
+
+- `remote-control-state.json`：当前配对 token、过期时间、已配对设备列表（设备只存 secret 的 SHA-256 哈希、名称、User-Agent、时间戳）。**不要外传**；删除它会让所有手机需要重新配对。
+- `remote-control-url.txt`：启动时写入的人读状态（管理页地址、手机入口、配置文件路径、诊断信息）。不含访问码与配对 token，但仍包含你的入口地址，谨慎分享。
+- 配置文件里包含访问码和隧道脚本路径，请同样视为敏感文件（已在 `.gitignore` 中排除）。
+
+**重置**：
+
+- 只重置已配对设备：停止 DSH，删除 `remote-control-state.json`，重新启动 DSH 并重新配对。
+- 只改访问码：修改 `accessCode` 后重启 DSH（或清空让插件重新生成）。
+- 完全重置：停止 DSH，删除上述两个 JSON 文件及 `remote-control-url.txt`，重启 DSH 后会生成全新的配置、访问码与 token。
+
+## 本机管理接口与状态文件
+
+设置面板不是唯一入口。DSH 本机网页服务上注册了以下路由（通常通过 `http://127.0.0.1:<DSH 端口>/...` 访问；DSH 端口每次启动可能变化，可从 `remote-control-url.txt` 或设置面板看到）：
+
+| 路径 | 方法 | 说明 |
+|---|---|---|
+| `/__remote_control__/admin` | GET | 本机管理页：入口、二维码、访问码、设备列表、刷新/移除 |
+| `/__remote_control__/status` | GET | 机器可读状态（JSON）：运行状态、端口、地址、设备、隧道状态 |
+| `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码；需要请求头 `x-dsh-remote-control: 1` |
+| `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要请求头 `x-dsh-remote-control: 1` |
+
+这些路由只注册在 DSH 自己的本机网页服务上，**不会**经手机反代暴露（手机代理对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 返回的 `tunnel` 对象可用于确认隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等）。
+
+例如在电脑上查看状态：
+
+```powershell
+$port = 5433  # 换成当前 DSH 网页端口
+Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo-Json -Depth 6
+```
+
+> 不要尝试通过公网入口访问 `/__remote_control__/status` 等路径——那不是设计用途，也拿不到数据。
+
+## 安全模型
+
+- **无云中继、无账号**：没有 `z.ai` 或其它外部账号；应用逻辑、配对状态、设备 Cookie 都在本机。数据是否离开电脑只取决于你配置的隧道（SSH / Tailscale 等）。
+- **DSH 启动票据不出本机**：`connection.authenticatedUrl()` 只通过带随机 secret 的回环 HTTP 交给 Rust 内核；手机端仅持有设备 Cookie，拿不到 DSH 票据。
+- **配对 token**：32 字节随机值（base64url，43 字符），一次有效、默认 30 分钟；配对成功后立即轮换。链接使用 `/pair#t=<token>` fragment，浏览器不会把 fragment 发给服务器，配对页 JS 读取后以 POST 提交，因此不会落入 nginx/隧道访问日志或 Referer。旧式 `?t=` 链接仍兼容，但会进入访问日志，不建议分享。
+- **公网仅二维码**：默认 `allowPublicAccessCode: false`；公网页面不显示访问码表单，公网 POST 访问码会被拒绝（403）。公网入口的安全边界因此是高熵一次性 token + 30 天设备 Cookie。
+- **访问码**：6 位数字，只在本机/局域网入口可用；同一客户端 IP 10 分钟内连续错 5 次会锁定 10 分钟（使用 `X-Forwarded-For` 的最后一跳作为客户端 IP，避免共用出口 NAT 时误伤）。管理页/设置面板会显示当前访问码；如怀疑泄露，修改 `accessCode` 并重启。
+- **设备 Cookie**：`dsh_rc_device`（HttpOnly、SameSite=Lax），服务端只存哈希；支持滑动续期。移除设备后服务端立即拒绝其 Cookie。
+- **同源检查**：代理拒绝 `Origin` 与当前 Host 不一致、或 `Sec-Fetch-Site: cross-site` 的请求，防止别的网页借手机 Cookie 发起 CSRF；WebSocket 同样检查。Chromium 在 no-referrer 页面上做同源表单 POST 时发送的 `Origin: null`，仅在 `Sec-Fetch-Site: same-origin` 时放行。
+- **手机权限 = 电脑网页端权限**：配对后手机可以做网页端能做的一切（读会话、发消息、审批、终端等）。只应配对自己的设备；不要把一次性链接或二维码截图转发给别人。手机丢失时，在设置面板移除该设备。
+- **HTTPS**：公网必须由你的隧道/反代提供 HTTPS。插件只监听本机/局域网，不要用明文 HTTP 直接映射公网。
+- **依赖与供应链**：Rust 依赖锁定在 `core/Cargo.lock`；Node 运行时依赖只有 `qrcode`（`ws` 仅测试用）。克隆后建议检查 `npm audit` 与 `cargo audit`。
+- **漏洞报告**：发现安全问题请通过仓库的 GitHub Security Advisory 私下报告，不要直接公开利用细节。
+
+## 可选：SSH 隧道监督脚本
+
+`examples/start-tunnel.ps1` 是一份可直接修改使用的监督脚本，职责：
+
+1. 以 `-ParentPid <Rust 内核 PID>` 启动（由插件自动传入）。
+2. 读取 `remote-control-config.json` 的当前 `port`，用 `ssh -N -T -R 127.0.0.1:<RemotePort>:127.0.0.1:<port> <SshTarget>` 建立反向隧道。
+3. SSH 退出后延迟重连；配置文件中的端口变化时自动用新端口重连。
+4. 父进程（Rust 内核 / DSH）退出时关闭 `ssh.exe`；即使 DSH 异常退出，脚本也会在约 5 秒内自行结束。
+
+使用时复制脚本到任意固定位置并编辑顶部设置；日志默认写入脚本同目录的 `logs/tunnel.log`。如果不想用 SSH，也可以写自己的监督脚本（例如维护 Tailscale Funnel）并同样填进 `hkTunnelScript`。
+
+## 从源码构建
+
+预编译的 `bin/dsh-remote-core.exe` 已随仓库提供。普通用户可以跳过本节；只有修改 Rust 代码或想自行验证构建时才需要。
+
+**工具链要求**
+
+- Windows 10/11 x64
+- Node.js ≥ 22
+- PowerShell 7（构建/测试脚本需要）
+- Rust：stable `x86_64-pc-windows-gnu` 工具链
+- MinGW-w64（提供 `x86_64-w64-mingw32-gcc.exe`、`dlltool.exe`；例如 WinLibs）在 `PATH` 中
+- 第一次构建需要联网下载 Cargo 依赖；也可使用 `scripts/install-rust.ps1` 安装 Rust（仍需自行安装 MinGW-w64）
+
+**构建与测试命令**
+
+```powershell
+npm install                                        # 安装 ws（qrcode 也会装上）
+
+# 若 cargo 不在 PATH：指向 rustup home（默认 %USERPROFILE%\.rustup）
+# $env:DSH_RUST_HOME = "$env:USERPROFILE\.rustup"
+
+pwsh -NoProfile -File scripts/build.ps1            # release 构建 → bin/dsh-remote-core.exe
+pwsh -NoProfile -File scripts/test-rust.ps1        # Rust 单元测试
+npm test                                           # Node 集成/冒烟测试
+```
+
+- `scripts/build.ps1` 支持 `-Debug`（构建 debug 版）以及 `-RustupHome` / `-DlltoolShimDir` 参数（或环境变量 `DSH_RUST_HOME` / `DSH_DLLTOOL_SHIM_DIR`）。
+- `scripts/test-rust.ps1` 接受相同参数。
+- 构建产物在 `core/target/`（已忽略）；Cargo 临时文件放在仓库根的 `tmp/`（已忽略）；若仓库根存在 `.cargo/` 缓存会优先使用它。
+- 检查放仓库的路径如含中文/非 ASCII 字符，MinGW 的 `dlltool` 可能无法处理。请优先把仓库放在纯 ASCII 路径（例如 `C:\src\dsh-remote-control`）。如果无法避免，构建脚本会切换到 `rust-lld` + `scripts/dlltool-shim.mjs`，并在编译时重映射本地路径；此时需要同时提供 `-RustupHome <ASCII 的 rustup home>` 与 `-DlltoolShimDir <ASCII 可写目录>`。
+- Rust 核心的环境契约（由 `relay.js` 设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`。正常使用无需手动设置。
+
+## 测试
+
+```powershell
+# Rust 单元测试（5 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单
+pwsh -NoProfile -File scripts/test-rust.ps1
+
+# Node 冒烟/集成测试（3 个，使用 bin/dsh-remote-core.exe）
+npm test
+```
+
+测试覆盖：
+
+- **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
+- **隧道生命周期**：用 dummy PowerShell 监督器验证它是内核子进程、收到内核 PID，并在 `taskkill /T /F` 内核树时一起退出。
+- **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。
+
+测试不需要真实 DSH profile、不会安装插件，也不会改动你的 live 配置。`npm test` 的隧道用例会用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动一个 dummy 脚本。
+
+## 常见问题排查
+
+**设置里没有「远程控制」**
+- 确认插件已安装并启用；安装的是仓库根目录；没有同时安装同名旧版；安装后完全重启了 DSH Desktop。
+
+**同一 Wi-Fi 手机打不开入口**
+- 手机和电脑是否在同一 Wi-Fi（访客网络/AP 隔离可能禁止互访）？
+- 地址是否是电脑当前的局域网 IP、端口是否是配置里的 `port`？看 `remote-control-url.txt` 或设置面板。
+- Windows 防火墙是否允许专用网络入站 TCP 18765？
+- 手机是否手动输入了 `https://`？局域网入口是 `http://`。
+
+**公网入口 502 / 打不开**
+- 先确认 DSH Desktop 正在运行、电脑没有睡眠/休眠；Rust 内核由插件拉起，DSH 关闭后入口就会停止。
+- 自建 VPS 方案：检查 SSH 隧道是否在线（`tunnel.active`）、VPS 上 nginx 是否指向 `127.0.0.1:<RemotePort>`、SSH 是否免密成功、云安全组是否放行 443。看脚本同目录 `logs/tunnel.log`。
+- Tailscale Funnel：`tailscale funnel status` 是否正常、节点是否在线；Funnel 需要由你自己保持运行。
+- DSH 重启后本机端口会变化，插件会自动探测；你的外部反代/隧道应指向插件固定的监听端口（默认 18765），而不是 DSH 的网页端口。
+
+**公网提示「只接受一次性配对链接」/看不到访问码输入框**
+- 这是默认安全策略：公网入口不接受访问码。请扫最新二维码，或使用完整的一次性链接（`#t=` 后内容必须保留）。要强制启用访问码可设 `allowPublicAccessCode: true`，但不推荐。
+
+**扫码/打开链接后 token 无效或过期**
+- 二维码默认 30 分钟有效且一次有效；配对成功后旧码立即作废。在设置面板点「刷新二维码」重新扫描。
+- 如果通过聊天软件转发链接时被吞掉 `#t=...`，请改用二维码，或确认链接完整。
+
+**手机反复要求配对 / 刚配对又回到配对页**
+- 浏览器是否禁用了 Cookie、使用了无痕模式，或清理了站点数据？iOS 的「阻止跨站点跟踪」一般不影响，但需允许站点 Cookie。
+- 是否换了入口地址（IP ↔ 域名、端口、http ↔ https）？设备 Cookie 按 origin 隔离，每个入口都要单独配对。
+- 设备是否超过了 30 天未使用，或已在面板被移除？重新配对即可。
+
+**忘记访问码 / 访问码被锁**
+- 访问码可在电脑设置面板/管理页查看；连续输错 5 次会锁定该 IP 10 分钟，等待或换一条入口即可。怀疑泄露时直接改配置里的 `accessCode` 并重启 DSH。
+
+**公网 HTTPS 能用但页面不刷新 / 流式输出卡住 / WebSocket 失败**
+- 反向代理需支持 WebSocket 升级，并关闭响应缓冲、放宽读超时；参考 [examples/nginx-dsh-remote.conf](examples/nginx-dsh-remote.conf)（`Upgrade`/`Connection`、`proxy_buffering off`、`proxy_read_timeout`）。
+- 检查中间是否还有 CDN/代理缓冲；Cloudflare 等默认可能缓冲 SSE，需要相应配置。
+
+**上传大文件报 413 / 失败**
+- Rust 内核请求体上限 128 MiB；如果经过 nginx，同时检查 `client_max_body_size`（示例为 64m，可按需调大）。
+
+**隧道没有启动**
+- 检查配置里 `hkTunnelScript` 路径是否存在、`hkTunnelPwsh` 是否为有效的 PowerShell 7 路径或 `pwsh.exe` 是否在 PATH。
+- 看设置面板/状态接口里的 `tunnel.active`、`tunnel.lastError`，或状态文件；看隧道脚本的日志（示例为 `examples/logs/tunnel.log`）。
+- 脚本需接受 `-ParentPid`，并自行处理断线重连；示例脚本可直接对照。
+
+**端口 18765 被占用**
+- 插件会自动选择空闲端口并写回配置。若你用了自定义隧道脚本/反向代理，请让它们读取配置里的 `port`（示例脚本已支持），或把固定端口让出来。
+
+**手机端能看到 DSH 但部分操作无响应**
+- 手机拿到的是与电脑相同的网页端；部分浏览器后台标签会被系统挂起 WebSocket，切回前台后刷新即可。若仍有问题，试着在同一 Wi-Fi 入口复现，并在电脑浏览器打开 DSH 对比。
+
+## 已知限制
+
+- 仅支持 Windows x64 + DSH Desktop 桌面版；Linux/macOS 未实现。
+- 没有原生 App，也不做屏幕串流；手机端就是手机浏览器里的 DSH 网页端。
+- Rust 内核目前只支持 `http://` 上游（DSH 本机网页服务）；不支持把内核接到远程 HTTPS 上游。
+- 请求体在内存中完整缓冲（上限 128 MiB），响应体是流式透传；超大上传会占用较多内存。
+- 上游连接不做连接池，每个请求新建本机 TCP 连接；单用户场景足够，但不是高并发代理。
+- 插件本身不做 NAT 穿透，也不托管公网入口；公网访问依赖你自己的 Tailscale Funnel / VPS / 其它隧道。
+- 多个公网入口各自独立配对；切换域名/端口需要重新配对。
+- `hkTunnelScript` / `hkTunnelPwsh` 字段名沿用历史命名，与具体服务器位置无关。
+- 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重新构建/重启 DSH。
+- 仅验证过 DSH Desktop 0.2.x 的插件接口（`webServer`、`connection.authenticatedUrl`、`plugin_manager`）；DSH 更新后接口若变化可能需要适配。
+
+## 目录结构
+
+```text
+dsh-remote-control/
+├─ relay.js                     Node 宿主薄包装（DSH 集成、ticket 回调、QR、子进程生命周期）
+├─ client.js                    设置 → 远程控制 面板（浏览器端）
+├─ lib/pages.js                 配对页、错误页、本机管理页模板
+├─ cordis.patch.yml             DSH bundle patch（插入宿主插件）
+├─ package.json                 插件与包信息（dsh.bundle / dsh.client）
+├─ bin/
+│  └─ dsh-remote-core.exe       预编译 Rust 内核（release，Windows x64）
+├─ core/
+│  ├─ Cargo.toml / Cargo.lock   依赖锁定
+│  └─ src/
+│     ├─ main.rs                HTTP/WS 反代、配对鉴权、票据、管理 API、状态
+│     ├─ config.rs              配置/状态序列化与归一化
+│     ├─ pages.rs               配对页/错误页渲染
+│     └─ tunnel.rs              隧道监督脚本子进程与父进程看护
+├─ scripts/
+│  ├─ build.ps1                 release/debug 构建 → bin/
+│  ├─ test-rust.ps1             cargo test
+│  ├─ install-rust.ps1          安装 Rust GNU 工具链（可选）
+│  ├─ rust-env.ps1              构建/测试共享环境初始化
+│  └─ dlltool-shim.mjs          非 ASCII 路径下的 dlltool 兼容层
+├─ test/
+│  ├─ rust-core.smoke.test.mjs  Rust 内核 + 隧道生命周期测试
+│  └─ wrapper.smoke.test.mjs    Node 包装器 + 假 DSH 宿主测试
+├─ examples/
+│  ├─ start-tunnel.ps1          可选的 SSH 反向隧道监督脚本
+│  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
+├─ README.md
+└─ LICENSE
+```
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。欢迎 Issue / PR；安全问题请走 GitHub Security Advisory 私下报告。

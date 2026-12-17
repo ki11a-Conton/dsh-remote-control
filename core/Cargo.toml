@@ -1,0 +1,24 @@
+[package]
+name = "dsh-remote-core"
+version = "2.0.0"
+edition = "2021"
+description = "Rust core for the DSH phone remote-control plugin"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+if-addrs = "0.16"
+url = "2"
+# 0.60+ links Windows APIs via raw-dylib; 0.59 pulls windows-targets, whose
+# GNU import-lib generator (dlltool) cannot write under a Unicode workspace path.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
