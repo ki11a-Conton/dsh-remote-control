@@ -367,7 +367,7 @@ npm test                                           # Node 集成/冒烟测试
 # Rust 单元测试（6 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容
 pwsh -NoProfile -File scripts/test-rust.ps1
 
-# Node 冒烟/集成测试（3 个，使用 bin/dsh-remote-core.exe）
+# Node 冒烟/集成测试（6 个，使用 bin/dsh-remote-core.exe）
 npm test
 ```
 
