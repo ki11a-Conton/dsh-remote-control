@@ -64,8 +64,8 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
       logLevel: 'silent',
       publicBaseUrls: ['https://pub.example.test'],
       allowPublicAccessCode: false,
-      hkTunnelScript: '',
-      hkTunnelPwsh: '',
+      tunnelScript: '',
+      tunnelPwsh: '',
     },
   }, null, 2));
   const oldHome = process.env.DSH_HOME;

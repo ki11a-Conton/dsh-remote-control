@@ -4,7 +4,7 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
-- 当前版本：`2.0.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 当前版本：`2.0.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
 - 适用平台：Windows 10/11 x64 + DSH Desktop（手机端只需要现代浏览器，不需要装 App）
 - 许可证：[MIT](LICENSE)
 
@@ -36,7 +36,7 @@
 - **完整 HTTP + WebSocket 反代**：支持 DSH 网页端、SSE/流式响应、大请求体（最高 128 MiB）、跨站请求防护（含 Chromium 的 `Origin: null` 同源场景）。
 - **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。
 - **设备管理**：设置面板 / 管理页可查看已配对设备、刷新二维码、按设备撤销；撤销立即生效。
-- **可选隧道生命周期管理**：配置 `hkTunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。附 [SSH 反向隧道示例](examples/start-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
+- **可选隧道生命周期管理**：配置 `tunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。附 [SSH 反向隧道示例](examples/start-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
 - **无新增前端依赖**：设置面板、配对页、管理页都是内联 JS/CSS；二维码在本地用 `qrcode` 生成；页面不加载外部 CDN。
 - **无遥测**：插件不向任何服务器上报数据；除了你自己配置的隧道，不发起外部网络请求。
 
@@ -164,6 +164,8 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 插件本身**不提供公网中继，也不做 NAT 穿透**：公网入口是你自己掌控的 HTTPS 反向代理 / 隧道，只要能把请求转发到电脑的 `127.0.0.1:18765`（或你配置的端口），并支持 WebSocket 与流式响应即可。推荐把公网 HTTPS 入口的 origin 加到 `publicBaseUrls`：这样它才会显示二维码，并按公网规则限制访问码。
 
+**你的 VPS 可以是你自己的任意服务器。** 本插件不假设服务器的所在地区、云厂商、操作系统、域名或端口，也不包含任何具体服务器的地址或配置。下面的 `remote.example.com`、`my-vps`、端口 `18766` 等都是**占位示例**：换成你自己的域名、SSH 别名和端口即可，无论 VPS 在哪个地区、用哪家服务商，配置方式完全相同。唯一要求是：该 HTTPS 入口能访问到你的反向代理，并支持 WebSocket 和流式响应。
+
 > **不要把 18765 以明文 HTTP 直接映射到公网。** 请使用 HTTPS 终止（Tailscale Funnel 或 nginx/Caddy 等）。公网 URL 本身可能被扫描到；本插件的第一道防线是一次性高熵 token + 设备 Cookie。
 
 ### 方案 1：Tailscale Funnel（最省事，无需服务器）
@@ -180,11 +182,11 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
    "publicBaseUrls": ["https://<机器名>.<tailnet>.ts.net"]
    ```
 5. 重启 DSH Desktop，设置面板会出现「外网入口 · Tailscale Funnel」二维码。
-6. Funnel 由 Tailscale 自己常驻，不需要本插件托管；确保电脑不睡眠、`tailscaled` 在运行。若你希望 Funnel 也随 DSH 启停，可以自己写一个监督脚本并通过 `hkTunnelScript` 配置。
+6. Funnel 由 Tailscale 自己常驻，不需要本插件托管；确保电脑不睡眠、`tailscaled` 在运行。若你希望 Funnel 也随 DSH 启停，可以自己写一个监督脚本并通过 `tunnelScript` 配置。
 
 ### 方案 2：自建 VPS + SSH 反向隧道 + nginx（完全自控）
 
-适合有云服务器和域名的用户。请求路径：
+适合有任意一台云服务器和域名的用户（不限定服务商、地区或发行版；下面的域名、SSH 别名和端口都是示例）。请求路径：
 
 ```
 手机 → https://remote.example.com（VPS nginx，TLS 终止）
@@ -212,13 +214,15 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 3. 在 `remote-control-config.json` 里设置（路径用绝对路径，反斜杠需 JSON 转义）：
    ```json
    "publicBaseUrls": ["https://remote.example.com"],
-   "hkTunnelScript": "C:\\path\\to\\start-tunnel.ps1",
-   "hkTunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
+   "tunnelScript": "C:\\path\\to\\start-tunnel.ps1",
+   "tunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe"
    ```
-   `hkTunnelPwsh` 可省略（会回退到环境变量 `DSH_PHONE_REMOTE_PWSH` 或 PATH 里的 `pwsh.exe`），但建议写明 PowerShell 7 的绝对路径以避免 PATH 解析到不合适的版本。示例脚本要求 PowerShell 7。
+   `tunnelPwsh` 可省略（会回退到环境变量 `DSH_PHONE_REMOTE_PWSH` 或 PATH 里的 `pwsh.exe`），但建议写明 PowerShell 7 的绝对路径以避免 PATH 解析到不合适的版本。示例脚本要求 PowerShell 7。
 4. 重启 DSH Desktop。查看设置面板 / 状态接口中的 `tunnel.active`（以及 `tunnel.pid`）；关闭 DSH 后，监督脚本与它的 `ssh.exe` 子进程应当随之退出（`tunnel.active` 变为 `false`）。
 
-> `hkTunnelScript` / `hkTunnelPwsh` 这两个配置名是沿用早期版本的历史命名（`hk` 前缀），实际与地理位置无关，也不限于 SSH：任何遵守「接收 `-ParentPid`、常驻、自行重连」契约的监督脚本都可以用。你也可以完全不配置它们，自己用计划任务/服务维护隧道。
+> `tunnelScript` / `tunnelPwsh` 不限于 SSH，也不绑定任何服务器：任何遵守「接收 `-ParentPid`、常驻、自行重连」契约的监督脚本都可以用（例如维护 Tailscale Funnel 的脚本）。你也可以完全不配置它们，自己用计划任务/服务维护隧道。
+>
+> 旧配置兼容：2.0.0 及更早版本使用 `hkTunnelScript` / `hkTunnelPwsh`；2.0.1 起统一为上面的通用字段，但仍会识别旧字段（旧配置文件无需手动修改，写回配置时会自动迁移为新字段名）。
 
 **验证**：在手机浏览器打开 `https://remote.example.com`，应看到配对页（未配对时）。在电脑上也可以直接检查 `netstat -ano | findstr :18765` 或状态文件里的监听信息。
 
@@ -246,8 +250,8 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 | `upstream` | `""` | 上游 DSH 网页地址，一般留空，由插件自动探测。**目前只支持本机 `http://` 上游** |
 | `publicBaseUrl` | `""` | 单个公网入口 origin（旧字段，兼容用）；填了它会和 `publicBaseUrls` 合并 |
 | `publicBaseUrls` | `[]` | 公网入口 origin 列表（按顺序显示在面板/二维码里），例如 `["https://remote.example.com", "https://pc.tailxxxx.ts.net"]`。每一项会被归一化为 origin（`http://` 或 `https://` 均可；公网强烈建议 HTTPS） |
-| `hkTunnelScript` | `""` | 可选的隧道监督脚本绝对路径。非空时：内核启动后拉起并保持它运行；插件/DSH 退出时杀掉进程树。脚本必须以 `-ParentPid <内核 PID>` 形式接受参数并能自行重连（见示例） |
-| `hkTunnelPwsh` | `""` | 运行 `hkTunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe` |
+| `tunnelScript` | `""` | 可选的隧道监督脚本绝对路径。非空时：内核启动后拉起并保持它运行；插件/DSH 退出时杀掉进程树。脚本必须以 `-ParentPid <内核 PID>` 形式接受参数并能自行重连（见示例）。旧版字段名 `hkTunnelScript` 仍兼容 |
+| `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`。旧版字段名 `hkTunnelPwsh` 仍兼容 |
 
 **状态与生成文件**（与配置同目录）：
 
@@ -277,7 +281,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 例如在电脑上查看状态：
 
 ```powershell
-$port = 5433  # 换成当前 DSH 网页端口
+$port = 5173  # 示例：换成当前 DSH 网页端口（见 remote-control-url.txt）
 Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo-Json -Depth 6
 ```
 
@@ -306,7 +310,7 @@ Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo
 3. SSH 退出后延迟重连；配置文件中的端口变化时自动用新端口重连。
 4. 父进程（Rust 内核 / DSH）退出时关闭 `ssh.exe`；即使 DSH 异常退出，脚本也会在约 5 秒内自行结束。
 
-使用时复制脚本到任意固定位置并编辑顶部设置；日志默认写入脚本同目录的 `logs/tunnel.log`。如果不想用 SSH，也可以写自己的监督脚本（例如维护 Tailscale Funnel）并同样填进 `hkTunnelScript`。
+使用时复制脚本到任意固定位置并编辑顶部设置；日志默认写入脚本同目录的 `logs/tunnel.log`。示例默认的 SSH 别名、远端端口和域名都是占位值，可按你的 VPS 实际情况修改；更换 `$RemotePort` 时记得同步修改 nginx 的 `proxy_pass`。如果不想用 SSH，也可以写自己的监督脚本（例如维护 Tailscale Funnel）并同样填进 `tunnelScript`。
 
 ## 从源码构建
 
@@ -343,7 +347,7 @@ npm test                                           # Node 集成/冒烟测试
 ## 测试
 
 ```powershell
-# Rust 单元测试（5 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单
+# Rust 单元测试（6 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容
 pwsh -NoProfile -File scripts/test-rust.ps1
 
 # Node 冒烟/集成测试（3 个，使用 bin/dsh-remote-core.exe）
@@ -398,7 +402,7 @@ npm test
 - Rust 内核请求体上限 128 MiB；如果经过 nginx，同时检查 `client_max_body_size`（示例为 64m，可按需调大）。
 
 **隧道没有启动**
-- 检查配置里 `hkTunnelScript` 路径是否存在、`hkTunnelPwsh` 是否为有效的 PowerShell 7 路径或 `pwsh.exe` 是否在 PATH。
+- 检查配置里 `tunnelScript` 路径是否存在、`tunnelPwsh` 是否为有效的 PowerShell 7 路径或 `pwsh.exe` 是否在 PATH；旧版配置的 `hkTunnelScript` / `hkTunnelPwsh` 也会被识别。
 - 看设置面板/状态接口里的 `tunnel.active`、`tunnel.lastError`，或状态文件；看隧道脚本的日志（示例为 `examples/logs/tunnel.log`）。
 - 脚本需接受 `-ParentPid`，并自行处理断线重连；示例脚本可直接对照。
 
@@ -417,8 +421,8 @@ npm test
 - 上游连接不做连接池，每个请求新建本机 TCP 连接；单用户场景足够，但不是高并发代理。
 - 插件本身不做 NAT 穿透，也不托管公网入口；公网访问依赖你自己的 Tailscale Funnel / VPS / 其它隧道。
 - 多个公网入口各自独立配对；切换域名/端口需要重新配对。
-- `hkTunnelScript` / `hkTunnelPwsh` 字段名沿用历史命名，与具体服务器位置无关。
-- 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重新构建/重启 DSH。
+- 旧版配置字段 `hkTunnelScript` / `hkTunnelPwsh` 仍作为兼容别名读取；新配置请使用 `tunnelScript` / `tunnelPwsh`。
+- 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core.exe` 有更新，先重新运行 `scripts/build.ps1` 或使用拉取到的新二进制）。
 - 仅验证过 DSH Desktop 0.2.x 的插件接口（`webServer`、`connection.authenticatedUrl`、`plugin_manager`）；DSH 更新后接口若变化可能需要适配。
 
 ## 目录结构

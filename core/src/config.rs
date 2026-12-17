@@ -26,8 +26,10 @@ pub struct Config {
     pub public_base_url: String,
     pub public_base_urls: Vec<String>,
     pub allow_public_access_code: bool,
-    pub hk_tunnel_script: String,
-    pub hk_tunnel_pwsh: String,
+    #[serde(alias = "hkTunnelScript")]
+    pub tunnel_script: String,
+    #[serde(alias = "hkTunnelPwsh")]
+    pub tunnel_pwsh: String,
 }
 
 impl Default for Config {
@@ -45,8 +47,8 @@ impl Default for Config {
             public_base_url: String::new(),
             public_base_urls: Vec::new(),
             allow_public_access_code: false,
-            hk_tunnel_script: String::new(),
-            hk_tunnel_pwsh: String::new(),
+            tunnel_script: String::new(),
+            tunnel_pwsh: String::new(),
         }
     }
 }
@@ -88,8 +90,8 @@ impl Config {
             }
         }
         self.public_base_urls = urls;
-        self.hk_tunnel_script = self.hk_tunnel_script.trim().chars().take(1024).collect();
-        self.hk_tunnel_pwsh = self.hk_tunnel_pwsh.trim().chars().take(1024).collect();
+        self.tunnel_script = self.tunnel_script.trim().chars().take(1024).collect();
+        self.tunnel_pwsh = self.tunnel_pwsh.trim().chars().take(1024).collect();
         self
     }
 }
@@ -221,8 +223,8 @@ mod tests {
     #[test]
     fn public_base_url_is_normalized_to_origin() {
         assert_eq!(
-            normalize_public_base_url(" https://hk.example.test/path?x=1#y ").as_deref(),
-            Some("https://hk.example.test")
+            normalize_public_base_url(" https://remote.example.test/path?x=1#y ").as_deref(),
+            Some("https://remote.example.test")
         );
         assert_eq!(normalize_public_base_url("not a url"), None);
         assert_eq!(normalize_public_base_url("javascript:alert(1)"), None);
@@ -235,20 +237,52 @@ mod tests {
             device_max_age_days: 99999,
             public_base_url: " https://dsh.example.test/some/path ".into(),
             public_base_urls: vec![
-                "https://hk.example.test/a".into(),
-                "https://hk.example.test/b".into(),
+                "https://remote.example.test/a".into(),
+                "https://remote.example.test/b".into(),
                 "bad".into(),
             ],
             access_code: " 123456 ".into(),
+            tunnel_script: "  C:\\scripts\\start-tunnel.ps1  ".into(),
+            tunnel_pwsh: "  C:\\Program Files\\PowerShell\\7\\pwsh.exe  ".into(),
             ..Config::default()
         }
-        .normalize("http://127.0.0.1:5433");
+        .normalize("http://127.0.0.1:5173");
         assert_eq!(c.pair_ttl_minutes, 30);
         assert_eq!(c.device_max_age_days, 30);
         assert_eq!(c.public_base_url, "https://dsh.example.test");
-        assert_eq!(c.public_base_urls, vec!["https://hk.example.test".to_string()]);
-        assert_eq!(c.upstream, "http://127.0.0.1:5433");
+        assert_eq!(c.public_base_urls, vec!["https://remote.example.test".to_string()]);
+        assert_eq!(c.upstream, "http://127.0.0.1:5173");
         assert_eq!(c.access_code, "123456");
+        assert_eq!(c.tunnel_script, "C:\\scripts\\start-tunnel.ps1");
+        assert_eq!(c.tunnel_pwsh, "C:\\Program Files\\PowerShell\\7\\pwsh.exe");
+    }
+
+    #[test]
+    fn tunnel_config_accepts_legacy_aliases_and_serializes_new_names() {
+        // Old config files used hk-prefixed keys. They must keep working.
+        let legacy = serde_json::from_value::<Config>(serde_json::json!({
+            "hkTunnelScript": " C:\\old\\start-tunnel.ps1 ",
+            "hkTunnelPwsh": " C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe ",
+        }))
+        .unwrap()
+        .normalize("");
+        assert_eq!(legacy.tunnel_script, "C:\\old\\start-tunnel.ps1");
+        assert_eq!(legacy.tunnel_pwsh, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+
+        // New config files use the generic names; serialization writes only
+        // those generic names (so a rewritten config migrates automatically).
+        let current = serde_json::from_value::<Config>(serde_json::json!({
+            "tunnelScript": "C:\\new\\start-tunnel.ps1",
+            "tunnelPwsh": "pwsh.exe",
+        }))
+        .unwrap();
+        assert_eq!(current.tunnel_script, "C:\\new\\start-tunnel.ps1");
+        assert_eq!(current.tunnel_pwsh, "pwsh.exe");
+        let saved = serde_json::to_value(&current).unwrap();
+        assert_eq!(saved["tunnelScript"], "C:\\new\\start-tunnel.ps1");
+        assert_eq!(saved["tunnelPwsh"], "pwsh.exe");
+        assert!(saved.get("hkTunnelScript").is_none());
+        assert!(saved.get("hkTunnelPwsh").is_none());
     }
 
     #[test]

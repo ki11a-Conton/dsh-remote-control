@@ -199,8 +199,8 @@ pub fn kill_pid_tree(pid: u32) {
 }
 
 /// Watch the DSH/plugin parent process. If it disappears without disposing the
-/// core (crash/force quit), close the HK tunnel and exit so remote access does
-/// not linger after DSH is gone.
+/// core (crash/force quit), close the tunnel supervisor and exit so remote
+/// access does not linger after DSH is gone.
 pub fn watch_parent(parent_pid: u32, tunnel: TunnelManager) {
     if parent_pid == 0 {
         return;

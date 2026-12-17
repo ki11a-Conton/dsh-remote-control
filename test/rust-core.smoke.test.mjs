@@ -209,8 +209,8 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
       publicBaseUrl: '',
       publicBaseUrls: ['https://pub.example.test'],
       allowPublicAccessCode: false,
-      hkTunnelScript: '',
-      hkTunnelPwsh: '',
+      tunnelScript: '',
+      tunnelPwsh: '',
     },
   }, null, 2));
   const child = spawn(bin, [], {
@@ -489,6 +489,8 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
       deviceMaxAgeDays: 30,
       logLevel: 'silent',
       publicBaseUrls: [],
+      // Deliberately use the legacy hk-prefixed keys here: existing config
+      // files from older versions must keep working.
       hkTunnelScript: dummy,
       hkTunnelPwsh: pwsh,
     },

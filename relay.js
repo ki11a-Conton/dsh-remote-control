@@ -2,8 +2,9 @@
  * dsh-plugin-phone-remote — thin DSH host wrapper for the Rust core.
  *
  * The Rust core (bin/dsh-remote-core.exe) listens on the LAN/Tailscale port,
- * authenticates phones, proxies HTTP/WebSocket to DSH and manages the HK
- * tunnel. This file only bridges the two DSH-only pieces the core cannot own:
+ * authenticates phones, proxies HTTP/WebSocket to DSH and manages the
+ * optional tunnel supervisor. This file only bridges the two DSH-only pieces
+ * the core cannot own:
  *   1. ticketProvider: connection.authenticatedUrl(origin) — exposed to the
  *      core through a short-lived loopback HTTP callback protected by a secret.
  *   2. host routes registered on the DSH loopback web server: /status, /admin,
@@ -26,7 +27,7 @@ import { adminPageHtml } from './lib/pages.js';
 
 export const name = 'phone-remote-control';
 export const inject = ['connection', 'webServer'];
-export const VERSION = '2.0.0';
+export const VERSION = '2.0.1';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));

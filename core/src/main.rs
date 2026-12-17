@@ -855,7 +855,7 @@ fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "2.0.0",
+        "version": "2.0.1",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -1659,7 +1659,7 @@ async fn main() {
     let ticket_secret = std::env::var("DSH_REMOTE_TICKET_SECRET").unwrap_or_default();
     let admin_secret = std::env::var("DSH_REMOTE_ADMIN_SECRET").unwrap_or_default();
     let parent_pid: u32 = std::env::var("DSH_REMOTE_PARENT_PID").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let tunnel = TunnelManager::new(config.hk_tunnel_script.clone(), config.hk_tunnel_pwsh.clone());
+    let tunnel = TunnelManager::new(config.tunnel_script.clone(), config.tunnel_pwsh.clone());
 
     let mut phone_listeners: Vec<TcpListener> = Vec::new();
     let mut bound_port: u16 = 0;

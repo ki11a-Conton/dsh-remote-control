@@ -7,6 +7,10 @@
 
      127.0.0.1:<RemotePort> on the server  ->  127.0.0.1:<phone-remote port> here
 
+  Any server works: this script only needs an SSH target with key-based login.
+  The defaults below (my-vps, port 18766, remote.example.com) are placeholders;
+  your VPS provider, region, Linux distribution, domain and ports are up to you.
+
   The plugin starts this script as a child process with
       -ParentPid <Rust core pid>
   and kills the whole process tree when the plugin/DSH shuts down. This script
@@ -16,13 +20,13 @@
   Before using it:
     1. Set up key-based SSH for $SshTarget (for example an alias in
        %USERPROFILE%\.ssh\config). Verify with:  ssh -N -T my-vps
-    2. Edit the settings block below.
+    2. Edit the settings block below ($SshTarget, $RemotePort, ...).
     3. In remote-control-config.json (in %USERPROFILE%\.dsh or $env:DSH_HOME):
-         "hkTunnelScript": "C:\\path\\to\\examples\\start-tunnel.ps1",
-         "hkTunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+         "tunnelScript": "C:\\path\\to\\examples\\start-tunnel.ps1",
+         "tunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
          "publicBaseUrls": ["https://remote.example.com"]
-       The config field names (hkTunnelScript / hkTunnelPwsh) are kept for
-       compatibility; the hk prefix is historical and works with any SSH tunnel.
+       Older config files that use "hkTunnelScript" / "hkTunnelPwsh" keep
+       working; those names are compatibility aliases for the fields above.
     4. Restart DSH Desktop and check tunnel status in the remote control panel.
 #>
 param(
