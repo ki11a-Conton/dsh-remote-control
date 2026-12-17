@@ -314,7 +314,7 @@ window.__ModuleLoader__.load({
             name: 'settings.section',
             id: 'phone-remote-control',
             order: 110,
-            label: LABEL,
+            label: () => LABEL,
           }, Panel));
         } catch (err) {
           try { console.warn('[phone-remote] register settings section failed', err); } catch { /* ignore */ }

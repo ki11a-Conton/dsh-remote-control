@@ -5,10 +5,17 @@
  * authenticates phones, proxies HTTP/WebSocket to DSH and manages the
  * optional tunnel supervisor. This file only bridges the two DSH-only pieces
  * the core cannot own:
- *   1. ticketProvider: connection.authenticatedUrl(origin) — exposed to the
- *      core through a short-lived loopback HTTP callback protected by a secret.
+ *   1. ticketProvider: an authenticated DSH entry URL, obtained through
+ *      connection.authenticatedUrl(origin) on older DSH builds or through the
+ *      webserver/entry-url event on newer ones. It is exposed to the core via
+ *      a short-lived loopback HTTP callback protected by a secret.
  *   2. host routes registered on the DSH loopback web server: /status, /admin,
  *      /refresh, /revoke. Status responses get QR SVGs added here (qrcode).
+ *
+ * Version tolerance: the plugin deliberately declares no engines.dsh range,
+ * requires only the webServer service and looks up every other service
+ * lazily. Host routes ask for anonymous admission; old DSH ignores the extra
+ * field, new DSH otherwise defaults routes to authenticated-only.
  *
  * Lifecycle: the core is a child of the DSH process. On plugin dispose it is
  * killed together with its process tree (tunnel supervisor + ssh); the core
@@ -26,8 +33,11 @@ import { createRequire } from 'node:module';
 import { adminPageHtml } from './lib/pages.js';
 
 export const name = 'phone-remote-control';
-export const inject = ['connection', 'webServer'];
-export const VERSION = '2.0.1';
+// webServer is the only unavoidable dependency (every host feature is served
+// through it). connection is resolved lazily: DSH 0.3 no longer exposes
+// authenticatedUrl there, and a future release may remove or rename it.
+export const inject = ['webServer'];
+export const VERSION = '3.0.0';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,11 +100,12 @@ function readBody(req, limit = MAX_BODY_BYTES) {
 }
 
 function resolveCorePath() {
+  const binary = process.platform === 'win32' ? 'dsh-remote-core.exe' : 'dsh-remote-core';
   const candidates = [
     process.env.DSH_PHONE_CORE,
-    path.join(__dirname, 'bin', 'dsh-remote-core.exe'),
-    path.join(__dirname, 'core', 'target', 'release', 'dsh-remote-core.exe'),
-    path.join(__dirname, 'core', 'target', 'debug', 'dsh-remote-core.exe'),
+    path.join(__dirname, 'bin', binary),
+    path.join(__dirname, 'core', 'target', 'release', binary),
+    path.join(__dirname, 'core', 'target', 'debug', binary),
   ].filter(Boolean);
   for (const candidate of candidates) {
     try { if (fs.existsSync(candidate)) return candidate; } catch { /* ignore */ }
@@ -102,12 +113,41 @@ function resolveCorePath() {
   return '';
 }
 
+function parseTokenFromUrl(value) {
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    return new URL(value, 'http://dsh.invalid').searchParams.get('token') || '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * Cordis host plugin entry.
+ *
+ * Only `webServer` is injected: every other service is looked up defensively
+ * because names and shapes change between DSH releases. A missing optional
+ * service must never prevent the plugin (and DSH) from starting.
  */
 export function apply(ctx, rawConfig) {
-  const webServer = ctx.webServer || ctx.get?.('webServer');
-  const connection = ctx.connection || ctx.get?.('connection');
+  function readService(serviceName) {
+    try {
+      const direct = ctx[serviceName];
+      if (direct) return direct;
+    } catch {
+      /* reading a non-injected service throws on newer Cordis */
+    }
+    try {
+      return typeof ctx.get === 'function' ? ctx.get(serviceName) : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  const webServer = (() => {
+    try { return ctx.webServer; } catch { /* fall through */ }
+    return readService('webServer');
+  })();
   if (!webServer || typeof webServer.getOrigin !== 'function') {
     throw new Error('phone-remote-control: webServer service is unavailable');
   }
@@ -136,9 +176,71 @@ export function apply(ctx, rawConfig) {
   let adminPort = 0;
   let disposed = false;
   let ticketUrl = '';
+  let eventTicketUrl = '';
+  let disposeEntryUrl = null;
   let qrLib = null;
   const qrCache = new Map();
   const hostDisposers = [];
+
+  // DSH 0.3+ publishes authenticated entry URLs through this event; older
+  // builds never emit it and keep using connection.authenticatedUrl below.
+  try {
+    if (typeof ctx.on === 'function') {
+      disposeEntryUrl = ctx.on('webserver/entry-url', (baseUrl, entries) => {
+        const scan = () => {
+          let found = '';
+          if (Array.isArray(entries)) {
+            for (const entry of entries) {
+              const url = typeof entry === 'string' ? entry : entry?.url;
+              if (parseTokenFromUrl(url)) { found = url; break; }
+            }
+          }
+          if (!found && parseTokenFromUrl(baseUrl)) found = baseUrl;
+          if (found) eventTicketUrl = found;
+        };
+        try { scan(); } catch { /* ignore malformed payloads */ }
+        if (!eventTicketUrl) {
+          // Auth-token's own listener may be registered after ours; observe the
+          // final entries array once every listener has run.
+          const timer = setTimeout(() => { try { scan(); } catch { /* ignore */ } }, 0);
+          if (typeof timer.unref === 'function') timer.unref();
+        }
+      }, { global: true });
+    }
+  } catch (err) {
+    logger.debug?.(`webserver/entry-url listener unavailable: ${err?.message ?? err}`);
+  }
+
+  /** Resolve the authenticated entry URL supported by the running DSH build. */
+  function resolveTicketUrlNow() {
+    const conn = readService('connection');
+    if (conn && typeof conn.authenticatedUrl === 'function') {
+      try {
+        const url = conn.authenticatedUrl(origin);
+        if (parseTokenFromUrl(url)) return url;
+      } catch (err) {
+        logger.debug?.(`connection.authenticatedUrl failed: ${err?.message ?? err}`);
+      }
+    }
+    return eventTicketUrl;
+  }
+
+  async function resolveTicketUrl() {
+    // Stay below the core's 3 s ticket-callback read timeout so a slow first
+    // navigation still gets a clean JSON answer instead of a dead socket.
+    const deadline = Date.now() + 1800;
+    for (;;) {
+      const url = resolveTicketUrlNow();
+      if (url) return url;
+      if (disposed || Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const conn = readService('connection');
+    if (conn && typeof conn.authenticatedUrl === 'function') {
+      throw new Error('connection.authenticatedUrl returned no token');
+    }
+    throw new Error('this DSH build exposes neither connection.authenticatedUrl nor a webserver/entry-url ticket');
+  }
 
   const ticketServer = http.createServer((req, res) => {
     if (req.method !== 'GET' || req.url !== '/ticket') {
@@ -151,20 +253,23 @@ export function apply(ctx, rawConfig) {
       res.end('{"error":"forbidden"}');
       return;
     }
-    try {
-      const authenticated = connection && typeof connection.authenticatedUrl === 'function'
-        ? connection.authenticatedUrl(origin)
-        : '';
-      if (!authenticated) throw new Error('connection.authenticatedUrl returned no URL');
-      const payload = JSON.stringify({ url: authenticated });
-      res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(payload) });
-      res.end(payload);
-    } catch (err) {
-      logger.warn(`ticket provider failed: ${err?.message ?? err}`);
-      const payload = JSON.stringify({ error: String(err?.message ?? err) });
-      res.writeHead(500, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) });
-      res.end(payload);
-    }
+    (async () => {
+      let status = 200;
+      let payload;
+      try {
+        const authenticated = await resolveTicketUrl();
+        payload = JSON.stringify({ url: authenticated });
+      } catch (err) {
+        logger.warn(`ticket provider failed: ${err?.message ?? err}`);
+        status = 500;
+        payload = JSON.stringify({ error: String(err?.message ?? err) });
+      }
+      if (res.writableEnded || res.destroyed) return;
+      try {
+        res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(payload) });
+        res.end(payload);
+      } catch { /* caller already closed the loopback socket */ }
+    })();
   });
 
   async function loadQr() {
@@ -369,6 +474,11 @@ export function apply(ctx, rawConfig) {
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/status`,
+    // DSH 0.3+ defaults unnamed routes to authenticated-only and additionally
+    // fences anonymous routes with its Host/Origin trust check. Older DSH
+    // ignores this unknown field. Our own gate is the loopback/cookie/CSRF
+    // checks below.
+    auth: 'anonymous',
     handler: guard(async (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendJson(res, 405, { error: 'method-not-allowed' }, { allow: 'GET, HEAD' });
@@ -381,6 +491,7 @@ export function apply(ctx, rawConfig) {
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/admin`,
+    auth: 'anonymous',
     handler: guard(async (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         sendText(res, 405, 'Method Not Allowed\n', { allow: 'GET, HEAD' });
@@ -395,6 +506,7 @@ export function apply(ctx, rawConfig) {
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/refresh`,
+    auth: 'anonymous',
     handler: requirePost(async (req, res) => {
       await waitForCore();
       const status = await coreJson('POST', '/refresh', '{}');
@@ -404,6 +516,7 @@ export function apply(ctx, rawConfig) {
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/revoke`,
+    auth: 'anonymous',
     handler: requirePost(async (req, res) => {
       let body;
       try { body = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8') || '{}'); }
@@ -422,18 +535,21 @@ export function apply(ctx, rawConfig) {
     for (const disposeRoute of hostDisposers) {
       try { disposeRoute(); } catch { /* ignore */ }
     }
+    try { disposeEntryUrl?.(); } catch { /* ignore */ }
     try { ticketServer.close(); } catch { /* ignore */ }
     if (core && core.pid) {
       try {
         const pid = core.pid;
-        const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        const result = process.platform === 'win32'
+          ? spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+          : spawnSync('kill', ['-TERM', String(pid)], { stdio: 'ignore' });
         if (result.error || result.status !== 0) {
-          logger.warn(`taskkill rust-core pid=${pid} failed: ${result.error?.message ?? `exit ${result.status}`}`);
+          logger.warn(`stopping rust-core pid=${pid} failed: ${result.error?.message ?? `exit ${result.status}`}`);
         } else {
-          logger.info?.(`stopped rust-core pid=${pid} (tree)`);
+          logger.info?.(`stopped rust-core pid=${pid}`);
         }
       } catch (err) {
-        logger.warn(`taskkill rust-core failed: ${err?.message ?? err}`);
+        logger.warn(`stopping rust-core failed: ${err?.message ?? err}`);
       }
     }
     core = null;

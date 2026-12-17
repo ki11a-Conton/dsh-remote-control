@@ -4,8 +4,9 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
-- 当前版本：`2.0.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
+- 当前版本：`3.0.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
 - 适用平台：Windows 10/11 x64 + DSH Desktop（手机端只需要现代浏览器，不需要装 App）
+- DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
 - 许可证：[MIT](LICENSE)
 
 ## 目录
@@ -13,6 +14,7 @@
 - [功能特性](#功能特性)
 - [工作原理](#工作原理)
 - [环境要求](#环境要求)
+- [DSH 版本兼容性](#dsh-版本兼容性)
 - [安装](#安装)
 - [第一次使用](#第一次使用)
 - [公网访问](#公网访问)
@@ -34,7 +36,8 @@
 - **安全配对层**：32 字节随机 token、一次有效、默认 30 分钟过期；token 放在 URL `#t=` fragment 中，不进入反向代理访问日志；设备 Cookie 默认 30 天且活跃时滑动续期。
 - **公网默认禁用访问码**：公网入口只能通过一次性二维码/链接配对，避免 6 位访问码在公网被暴力尝试（可按需开启 `allowPublicAccessCode`）。
 - **完整 HTTP + WebSocket 反代**：支持 DSH 网页端、SSE/流式响应、大请求体（最高 128 MiB）、跨站请求防护（含 Chromium 的 `Origin: null` 同源场景）。
-- **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。
+- **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。票据来源同时兼容 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 的 `webserver/entry-url` 事件。
+- **跨 DSH 版本兼容**：插件不声明 `engines.dsh` 版本范围，也不写 `@deepseek-ai/dsh*` peer 依赖；宿主侧只硬依赖 `webServer`，其余 DSH 服务全部懒查找、缺失即降级。DSH 新增默认鉴权、改名或移除旧服务时，插件仍能加载而不会把整次启动拖垮。
 - **设备管理**：设置面板 / 管理页可查看已配对设备、刷新二维码、按设备撤销；撤销立即生效。
 - **可选隧道生命周期管理**：配置 `tunnelScript` 后，Rust 内核启动时拉起隧道监督脚本，DSH/插件退出时杀掉整个进程树；脚本带父进程看护，DSH 异常退出时隧道也会在数秒内关闭。附 [SSH 反向隧道示例](examples/start-tunnel.ps1) 与 [nginx 配置示例](examples/nginx-dsh-remote.conf)。
 - **无新增前端依赖**：设置面板、配对页、管理页都是内联 JS/CSS；二维码在本地用 `qrcode` 生成；页面不加载外部 CDN。
@@ -64,7 +67,8 @@
  │                    ▲                                                       │
  │  Node 薄包装 relay.js（DSH 宿主插件）                                       │
  │   · 注册本机路由 /__remote_control__/{status,admin,refresh,revoke}          │
- │   · 通过带 secret 的回环 HTTP 向内核提供 connection.authenticatedUrl()      │
+ │   · 通过带 secret 的回环 HTTP 向内核提供已鉴权入口 URL                     │
+ │     （0.2.x: connection.authenticatedUrl；0.3.x: webserver/entry-url）      │
  │   · 用 qrcode 给状态里的入口地址补二维码 SVG                                │
  └────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -73,12 +77,25 @@
 - **手机端**：成功后直接操作 DSH 网页端。所有权限与电脑网页端相同，请只在自己的可信设备上配对。
 - **配对流程**：未配对访问 → 配对页（局域网可输入访问码；公网只接受一次性 token）→ 配对成功 → 颁发设备 Cookie（`dsh_rc_device`）→ 进入 DSH 网页端。首次进入时内核用启动票据换取 DSH 自己的网页 Cookie，手机端不会看到任何 DSH 票据。
 
+## DSH 版本兼容性
+
+本插件不绑定某一个 DSH 版本，也不因 DSH 升级到新接口而直接报错拒绝加载。实测通过：DSH `0.2.2-rc.1`（桌面当前版本系）与 `0.3.0-rc.3`。核心做法：
+
+- **无版本硬约束**：`package.json` 不写 `engines.dsh`，也不写任何 `@deepseek-ai/dsh*` peer 依赖。DSH 0.3 的插件兼容性检查只读这两处，因此不会因 DSH 版本变化把插件判为不兼容而跳过。
+- **宿主只强依赖 `webServer`**：`inject = ['webServer']`。其他服务（`connection`、`logger`、`ctx.on` 等）都在运行时按存在与否懒读取；读不到就降级，不抛异常。
+- **票据来源双通道**：优先用旧版 `connection.authenticatedUrl(origin)`（DSH 0.2.x）；新版本不存在该方法时，监听 `webserver/entry-url` 事件，从 DSH 自己发布的入口列表里取带 `token` 的鉴权 URL（DSH 0.3.x）。
+- **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke}` 显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明时默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段。
+- **客户端清单**：`dsh.client` 声明 `platform: "web"`、`immediately: true`，并显式声明依赖 `external: ["react"]`（0.3 用模块表提供；0.2.x 静态表里已有 `react`，多余声明会被忽略）。设置面板用 `slots.inject`/`register`，标签用函数型 thunk，两版均支持。
+- **失败不拖垮 DSH**：插件内部的启动失败只记录到 `coreError`/`/status`，不会让 DSH 启动失败；设置面板与 `/status` 仍可打开查看原因。
+
+> 如果未来 DSH 彻底移除 `webServer` 或公开的 `register` 形式，本插件的宿主侧就需要更新（属于 DSH 破坏性变更）；除此之外，DSH 小版本/次版本更新不应再让插件直接报错或拒绝加载。
+
 ## 环境要求
 
 **必需**
 
 - Windows 10 / 11（x64）。目前只支持 Windows：内核是 `.exe`，并使用 Windows 进程管理；Linux/macOS 未实现。
-- DSH Desktop（带插件管理器和网页端）。本插件通过 DSH 插件机制加载，需要 DSH 的 `webServer` / `connection` 服务。
+- DSH（带插件管理器和网页端）。插件通过 DSH 插件机制加载，硬依赖只有 `webServer` 服务；见下节兼容性说明。
 - Node.js ≥ 22（DSH Desktop 自带或已安装即可；仅 `relay.js` 需要）。
 - 电脑已登录 Windows，且 DSH Desktop 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。
 - 手机与电脑在同一 Wi-Fi（局域网使用）；跨网络需要自备公网入口，见[公网访问](#公网访问)。
@@ -290,7 +307,7 @@ Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo
 ## 安全模型
 
 - **无云中继、无账号**：没有 `z.ai` 或其它外部账号；应用逻辑、配对状态、设备 Cookie 都在本机。数据是否离开电脑只取决于你配置的隧道（SSH / Tailscale 等）。
-- **DSH 启动票据不出本机**：`connection.authenticatedUrl()` 只通过带随机 secret 的回环 HTTP 交给 Rust 内核；手机端仅持有设备 Cookie，拿不到 DSH 票据。
+- **DSH 启动票据不出本机**：`connection.authenticatedUrl()`（DSH 0.2.x）或 `webserver/entry-url`（DSH 0.3.x）拿到的鉴权 URL 只通过带随机 secret 的回环 HTTP 交给 Rust 内核；手机端仅持有设备 Cookie，拿不到 DSH 票据。
 - **配对 token**：32 字节随机值（base64url，43 字符），一次有效、默认 30 分钟；配对成功后立即轮换。链接使用 `/pair#t=<token>` fragment，浏览器不会把 fragment 发给服务器，配对页 JS 读取后以 POST 提交，因此不会落入 nginx/隧道访问日志或 Referer。旧式 `?t=` 链接仍兼容，但会进入访问日志，不建议分享。
 - **公网仅二维码**：默认 `allowPublicAccessCode: false`；公网页面不显示访问码表单，公网 POST 访问码会被拒绝（403）。公网入口的安全边界因此是高熵一次性 token + 30 天设备 Cookie。
 - **访问码**：6 位数字，只在本机/局域网入口可用；同一客户端 IP 10 分钟内连续错 5 次会锁定 10 分钟（使用 `X-Forwarded-For` 的最后一跳作为客户端 IP，避免共用出口 NAT 时误伤）。管理页/设置面板会显示当前访问码；如怀疑泄露，修改 `accessCode` 并重启。
@@ -359,6 +376,7 @@ npm test
 - **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
 - **隧道生命周期**：用 dummy PowerShell 监督器验证它是内核子进程、收到内核 PID，并在 `taskkill /T /F` 内核树时一起退出。
 - **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。
+- **DSH 版本兼容**（`test/wrapper.compat.test.mjs`）：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 DSH 0.3.x 无 `connection` 服务、仅通过 `webserver/entry-url` 发布票据的宿主；断言路由声明 `auth: 'anonymous'`、两种票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 
 测试不需要真实 DSH profile、不会安装插件，也不会改动你的 live 配置。`npm test` 的隧道用例会用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动一个 dummy 脚本。
 
@@ -423,7 +441,7 @@ npm test
 - 多个公网入口各自独立配对；切换域名/端口需要重新配对。
 - 旧版配置字段 `hkTunnelScript` / `hkTunnelPwsh` 仍作为兼容别名读取；新配置请使用 `tunnelScript` / `tunnelPwsh`。
 - 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core.exe` 有更新，先重新运行 `scripts/build.ps1` 或使用拉取到的新二进制）。
-- 仅验证过 DSH Desktop 0.2.x 的插件接口（`webServer`、`connection.authenticatedUrl`、`plugin_manager`）；DSH 更新后接口若变化可能需要适配。
+- 已实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3` 的插件接口（`webServer`、`connection.authenticatedUrl`、`webserver/entry-url`、`plugin_manager`）；见[DSH 版本兼容性](#dsh-版本兼容性)。若 DSH 未来彻底改变插件注册/路由机制，仍需跟进适配。
 
 ## 目录结构
 
@@ -451,7 +469,8 @@ dsh-remote-control/
 │  └─ dlltool-shim.mjs          非 ASCII 路径下的 dlltool 兼容层
 ├─ test/
 │  ├─ rust-core.smoke.test.mjs  Rust 内核 + 隧道生命周期测试
-│  └─ wrapper.smoke.test.mjs    Node 包装器 + 假 DSH 宿主测试
+│  ├─ wrapper.smoke.test.mjs    Node 包装器 + 假 DSH 宿主测试
+│  └─ wrapper.compat.test.mjs   DSH 0.2.x / 0.3.x 票据通道与清单兼容测试
 ├─ examples/
 │  ├─ start-tunnel.ps1          可选的 SSH 反向隧道监督脚本
 │  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
