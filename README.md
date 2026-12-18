@@ -444,13 +444,14 @@ npm test                                           # Node 集成/冒烟测试（
 # Rust 单元测试（7 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容、多隧道与入口标签归一化
 pwsh -NoProfile -File scripts/test-rust.ps1
 
-# Node 冒烟/集成测试（7 个，使用 bin/dsh-remote-core.exe / bin/dsh-remote-core-linux-x64）
+# Node 冒烟/集成测试（8 个，使用 bin/dsh-remote-core.exe / bin/dsh-remote-core-linux-x64）
 npm test
 ```
 
 测试覆盖：
 
 - **Rust 内核**（mock DSH + mock ticket 回调）：本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、DSH 票据交换与 401 重试、滑动续期、API 代理的 Host/Origin 重写、跨站请求拒绝、WebSocket echo、刷新/撤销设备、端口写回。
+- **管理页脚本**：内联脚本在 `<head>` 执行时 `#root` 尚不存在；模拟 DOM 就绪后断言页面能渲染（防止 `getElementById('root')` 提前求值导致页面永远停在「读取中…」）。
 - **隧道生命周期**：主隧道与 `tunnels` 附加通道都由内核拉起、都是内核子进程并收到内核 PID，在内核退出/信号时一起退出。Windows 用两个 dummy PowerShell 监督器 + `taskkill /T /F`；Linux 用两个可执行的 bash 监督器 + 进程组信号（SIGTERM → 清理 → 退出）。
 - **配对兼容与状态持久化**：模拟 WebKit 的 `Origin: null`（无 Sec-Fetch-Site）配对 POST 不再 403；跨站顶层导航可正常换票，`dsh-auth-*` Cookie 的 `SameSite=Strict` 会被改写为 `Lax`；DSH home 不可写时状态自动落到 `DSH_PHONE_DATA_DIR/.runtime` 并成功落盘。
 - **Node 包装器**（假 DSH 宿主）：Rust 内核启动、host 状态路由与二维码 SVG、管理页、refresh CSRF 守卫、revoke 校验，以及插件 dispose 后手机监听关闭。

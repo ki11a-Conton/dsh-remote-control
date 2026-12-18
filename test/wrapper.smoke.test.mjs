@@ -12,6 +12,8 @@ import path from 'node:path';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { apply } from '../relay.js';
+import { adminPageHtml } from '../lib/pages.js';
+import vm from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const pluginDir = path.dirname(__dirname);
@@ -194,4 +196,68 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     await delay(200);
     try { fs.rmSync(home, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+});
+
+test('admin page script: renders after the body (and #root) exists', async () => {
+  const html = adminPageHtml();
+  const scriptMatch = /<script>([\s\S]*?)<\/script>/.exec(html);
+  assert.ok(scriptMatch, 'admin page should include an inline script');
+  const scriptPos = html.indexOf('<script>');
+  const rootPos = html.indexOf('id="root"');
+  assert.ok(scriptPos >= 0 && rootPos > scriptPos, 'admin script is injected in <head>, before #root is parsed');
+
+  class FakeNode {
+    constructor(tag) {
+      this.tag = tag;
+      this.children = [];
+      this.className = '';
+      this.style = {};
+      this.hidden = false;
+      this.disabled = false;
+      this._text = '';
+      this.onclick = null;
+      this.innerHTML = '';
+    }
+    appendChild(child) { this.children.push(child); return child; }
+    set textContent(value) { this._text = String(value); this.children = []; }
+    get textContent() { return this._text + this.children.map((child) => child.textContent || '').join(' '); }
+  }
+
+  let domReady = false;
+  const root = new FakeNode('div');
+  const document = {
+    getElementById(id) { return domReady && id === 'root' ? root : null; },
+    createElement(tag) { return new FakeNode(tag); },
+    createTextNode(text) { return { textContent: String(text) }; },
+    body: new FakeNode('body'),
+  };
+  const status = {
+    running: true,
+    upstream: 'http://127.0.0.1:9',
+    addresses: [{ label: '测试入口', address: 'test.example', url: 'https://test.example/__remote_control__/pair#t=x', qrSvg: '<svg></svg>' }],
+    devices: [],
+    pairExpiresAt: Date.now() + 60_000,
+    accessCodeEnabled: false,
+    configPath: 'C:/config.json',
+    statePath: 'C:/state.json',
+  };
+  const sandbox = {
+    document,
+    navigator: {},
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve(status) }),
+    alert() {},
+    confirm() { return false; },
+    setTimeout: (fn, ms) => setTimeout(fn, ms).unref?.(),
+    clearTimeout,
+    Date,
+    JSON,
+    console,
+  };
+  vm.runInContext(scriptMatch[1], vm.createContext(sandbox), { filename: 'admin-page.js' });
+  assert.equal(root.children.length, 0, 'head script must not render before <body> is parsed');
+  domReady = true;
+  await delay(50);
+  assert.match(root.textContent, /DSH 手机远程控制/);
+  assert.match(root.textContent, /运行中/);
+  assert.doesNotMatch(root.textContent, /读取中/);
 });
