@@ -1,4 +1,4 @@
-#requires -Version 7.6
+#requires -Version 7.0
 <#
   Optional Cloudflare Tunnel supervisor for dsh-remote-control.
 
@@ -43,8 +43,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-if ($PSVersionTable.PSVersion.ToString() -ne '7.6.5') {
-    throw "This script must run on PowerShell 7.6.5 (found $($PSVersionTable.PSVersion))."
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    throw "This script requires PowerShell 7 or newer (found $($PSVersionTable.PSVersion))."
 }
 
 # ----------------------------- settings ------------------------------------

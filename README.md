@@ -4,6 +4,14 @@
 
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
+> **第一次安装、或者装好却不知道怎么连手机？** 直接看 **[四种入口详细部署手册（docs/README.md）](docs/README.md)**：
+> - [局域网（同一 Wi-Fi，最简单，先配这个）](docs/01-lan-wifi.md)
+> - [Tailscale Funnel（免服务器的外出入口，朋友说的“t 什么鬼”就是它）](docs/02-tailscale-funnel.md)
+> - [自建 VPS + SSH 反向隧道 + nginx（完全自控）](docs/03-vps-ssh-nginx.md)
+> - [Cloudflare Tunnel（有域名时的固定 HTTPS 入口）](docs/04-cloudflare-tunnel.md)
+>
+> 每本手册都包含从零开始的步骤、手机配对、验证、排查，以及**给 AI Agent 的执行清单**；把链接丢给另一个 Agent 也能照着部署。
+
 - 当前版本：`3.2.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
 - 适用平台：Windows 10/11 x64、Linux x64（含 macOS 理论可用；手机端只需要现代浏览器，不需要装 App）
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
@@ -11,6 +19,7 @@
 
 ## 目录
 
+- [四种入口详细部署手册（docs/）](docs/README.md)
 - [功能特性](#功能特性)
 - [工作原理](#工作原理)
 - [环境要求](#环境要求)
@@ -170,6 +179,8 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 ## 第一次使用
 
+> 第一次使用/帮别人部署，建议直接看分入口的详细手册：[局域网](docs/01-lan-wifi.md) ｜ [Tailscale Funnel](docs/02-tailscale-funnel.md) ｜ [自建服务器](docs/03-vps-ssh-nginx.md) ｜ [Cloudflare Tunnel](docs/04-cloudflare-tunnel.md)。下面是简要版。
+
 ### 方式 A：同一 Wi-Fi（最简单）
 
 1. 确认手机与电脑连接同一个 Wi-Fi。
@@ -192,6 +203,8 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 - 想让某台手机失效：在设置面板移除对应设备即可（服务端只保存设备 secret 的哈希，不需要改访问码）。
 
 ## 公网访问
+
+**详细手把手教程：** [Tailscale Funnel](docs/02-tailscale-funnel.md) ｜ [自建 VPS + SSH 反向隧道 + nginx](docs/03-vps-ssh-nginx.md) ｜ [Cloudflare Tunnel](docs/04-cloudflare-tunnel.md) ｜ [局域网](docs/01-lan-wifi.md)
 
 插件本身**不提供公网中继，也不做 NAT 穿透**：公网入口是你自己掌控的 HTTPS 反向代理 / 隧道，只要能把请求转发到电脑的 `127.0.0.1:18765`（或你配置的端口），并支持 WebSocket 与流式响应即可。推荐把公网 HTTPS 入口的 origin 加到 `publicBaseUrls`：这样它才会显示二维码，并按公网规则限制访问码。
 
@@ -259,7 +272,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 ### 方案 3：Cloudflare Tunnel（自有域名、固定 HTTPS，无需服务器）
 
-Cloudflare Tunnel 由电脑主动连出，不需要公网 IP、端口映射或 VPS；域名固定、证书自动，支持 WebSocket/SSE。适合“家里网络快但境外 VPS 慢”的情况。前提：域名 DNS 托管在 Cloudflare（免费套餐即可，需把 NS 改成 Cloudflare 分配的两个），且域名/后缀要在 Public Suffix List 里（否则 Cloudflare 不允许添加站点；例如 `xwx.me`、`de5.net`、`dpdns.org`、`us.kg` 可以，`net.fly` 等不行）。
+Cloudflare Tunnel 由电脑主动连出，不需要公网 IP、端口映射或 VPS；域名固定、证书自动，支持 WebSocket/SSE。适合“家里网络快但境外 VPS 慢”的情况。前提：域名 DNS 托管在 Cloudflare（免费套餐即可，需把 NS 改成 Cloudflare 分配的两个），且域名/后缀要在 Public Suffix List 里（否则 Cloudflare 不允许添加站点；例如 `dpdns.org`、`us.kg` 等免费后缀通常可用，具体以 Cloudflare 是否接受为准）。
 
 **一次性创建**（在电脑上，cloudflared 官方 CLI）：
 
@@ -548,6 +561,12 @@ dsh-remote-control/
 │  ├─ start-tunnel.sh           可选的 SSH 反向隧道监督脚本（Linux/macOS）
 │  ├─ start-cloudflare-tunnel.sh 可选的 Cloudflare Tunnel 监督脚本（Linux/macOS）
 │  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
+├─ docs/
+│  ├─ README.md                 四种入口总览 + 通用安装/配对 + 给 AI Agent 的部署规范
+│  ├─ 01-lan-wifi.md            局域网手册
+│  ├─ 02-tailscale-funnel.md    Tailscale Funnel 手册
+│  ├─ 03-vps-ssh-nginx.md       自建 VPS + SSH 隧道 + nginx 手册
+│  └─ 04-cloudflare-tunnel.md   Cloudflare Tunnel 手册
 ├─ README.md
 └─ LICENSE
 ```
