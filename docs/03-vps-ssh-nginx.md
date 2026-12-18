@@ -34,14 +34,14 @@ VPS 上的 sshd  ←────────── SSH 反向隧道（由你电�
 ### 你需要准备
 
 - [ ] 一台 Linux VPS（任意云厂商；示例用 Debian 12 / Ubuntu 22.04+；有 root 或 sudo）
-- [ ] 一个域名（或见下面的 sslip.io 备选），能改 DNS 的 A 记录
+- [ ] 一个域名（或见下面的 sslip.io 备选，不需要自己配置 DNS 记录），能改 DNS 的 A 记录
 - [ ] 电脑与 VPS 的 SSH 密钥登录可用（推荐 ed25519 密钥；需要 SSH 客户端）
 - [ ] VPS 安全组/防火墙允许入站 **22 / 80 / 443**（SSH 端口如果是自定义的，用你的端口）；**不要开放 18766**
 - [ ] 电脑已安装 **v3.2.1** 插件（见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)），且局域网入口已能用
 - [ ] Windows 电脑有 **PowerShell 7**（`pwsh.exe`；本机验证 7.6.5）；Linux 电脑用 bash 即可（v3.2.0+ 支持）
 - [ ] 建议先完成 [01 · 局域网](01-lan-wifi.md)，出问题时可以先在家里验证手机和插件本身是好的
 
-> **没有域名？** 可以用 `你的VPS公网IP把点换成横线.sslip.io`，例如 `203-0-113-10.sslip.io`。把 A 记录指向该 IP 后同样可以用 Let's Encrypt 签证书；优点是零成本，缺点是这个域名不属于你、可能受第三方 DNS 可用性影响。长期使用还是建议自己的域名。
+> **没有域名？** 可以直接使用 `203-0-113-10.sslip.io`（把 VPS 公网 IPv4 的点换成横线）作为主机名。sslip.io 会根据主机名里的 IP **自动解析**，你**不需要也不能**给它添加 A 记录；只要 `dig +short 203-0-113-10.sslip.io` 能返回你的 VPS IP 即可。签发 Let's Encrypt 证书与使用普通域名一样（把 `server_name`、证书路径、scp/Nginx 配置里的域名都换成这个主机名）。注意：sslip.io 不归你所有，第三方 DNS 可用性或限流可能影响访问（尤其频繁重签证书），长期使用还是建议自己的域名。
 
 ---
 
@@ -80,10 +80,10 @@ sudo mkdir -p /var/www/certbot
 
 ### 2.3 先用 HTTP 配置签下证书
 
-证书签发走 `webroot` 方式。先把下面临时配置写到 `/etc/nginx/sites-available/dsh-remote.conf`（把域名换成你的）：
+证书签发走 `webroot` 方式。为了避免覆盖已有站点，临时配置使用独立文件名 `/etc/nginx/sites-available/dsh-remote-acme.conf`（把域名换成你的；若该文件名也已存在，换一个更独特的名字并同步改下面的软链）：
 
 ```bash
-sudo tee /etc/nginx/sites-available/dsh-remote.conf >/dev/null <<'EOF'
+sudo tee /etc/nginx/sites-available/dsh-remote-acme.conf >/dev/null <<'EOF'
 server {
     listen 80;
     listen [::]:80;
@@ -97,9 +97,11 @@ server {
     }
 }
 EOF
-sudo ln -sf /etc/nginx/sites-available/dsh-remote.conf /etc/nginx/sites-enabled/dsh-remote.conf
+sudo ln -sf /etc/nginx/sites-available/dsh-remote-acme.conf /etc/nginx/sites-enabled/dsh-remote-acme.conf
 sudo nginx -t && sudo systemctl reload nginx
 ```
+
+> 如果已有站点使用 80 且 `server_name` 相同，先和用户确认/停用冲突站点；不要直接覆盖别人的配置。
 
 然后申请证书（会写入 `/etc/letsencrypt/live/remote.example.com/`）：
 
@@ -109,10 +111,11 @@ sudo certbot certonly --webroot -w /var/www/certbot \
   --agree-tos -m you@example.com --no-eff-email
 ```
 
-检查证书文件确实存在：
+检查证书文件确实存在，然后移除刚才的临时 HTTP 站点（它只用于 ACME 验证）：
 
 ```bash
 sudo ls -l /etc/letsencrypt/live/remote.example.com/
+sudo rm /etc/nginx/sites-enabled/dsh-remote-acme.conf /etc/nginx/sites-available/dsh-remote-acme.conf
 ```
 
 > 如果 `certbot` 提示无法验证域名：确认 DNS 已生效、VPS 安全组/防火墙放行 80、没有别的服务占用 80。查看 `/var/log/letsencrypt/letsencrypt.log`。
@@ -131,11 +134,21 @@ scp /path/to/dsh-remote-control/examples/nginx-dsh-remote.conf my-vps:/tmp/nginx
 然后在 VPS 上安装并编辑：
 
 ```bash
+# 先检查目标文件名是否已存在：若已存在，说明可能有别的站点在用。
+# 先备份，或者换一个唯一文件名（如 dsh-remote-<子域名>.conf，并同步修改下面的命令）：
+sudo ls -l /etc/nginx/sites-available/dsh-remote.conf 2>/dev/null || true
+if [ -e /etc/nginx/sites-available/dsh-remote.conf ]; then
+  sudo cp -a /etc/nginx/sites-available/dsh-remote.conf \
+    /etc/nginx/sites-available/dsh-remote.conf.bak-$(date +%F-%H%M%S)
+fi
+
 sudo cp /tmp/nginx-dsh-remote.conf /etc/nginx/sites-available/dsh-remote.conf
 sudo nano /etc/nginx/sites-available/dsh-remote.conf
 ```
 
 （不想用 scp 也可以直接在 VPS 上 `sudo nano /etc/nginx/sites-available/dsh-remote.conf`，把仓库里的配置内容粘贴进去，再替换域名。）
+
+> 同一个 `sites-enabled/dsh-remote.conf` 软链也可能已被其它站点占用；不要覆盖或删除不属于本次部署的文件。若发现冲突，换一个唯一的站点文件名即可。
 
 需要改的地方：
 
@@ -263,8 +276,18 @@ $LocalHost = '127.0.0.1'    # 一般不改
 sudo mkdir -p /opt/dsh-remote
 sudo cp ~/dsh-remote-control/examples/start-tunnel.sh /opt/dsh-remote/start-tunnel.sh
 sudo chmod +x /opt/dsh-remote/start-tunnel.sh
-sudo nano /opt/dsh-remote/start-tunnel.sh
+
+# 重要：脚本是由「运行 DSH 的普通用户」启动的（不是 root）。
+# 它必须在自己的目录里创建 logs/ 并写日志；否则 SSH 隧道可能根本无法启动。
+# 把目录交给运行 DSH 的用户（下面的 $USER 是当前登录用户；若 DSH 以别的用户运行，换成那个用户）：
+sudo chown -R "$USER:$USER" /opt/dsh-remote
+mkdir -p /opt/dsh-remote/logs
+touch /opt/dsh-remote/logs/.write-test && rm /opt/dsh-remote/logs/.write-test && echo "logs writable"
+
+nano /opt/dsh-remote/start-tunnel.sh
 ```
+
+如果不想用 `/opt`，也可以把脚本放到运行 DSH 的用户自己的目录（如 `~/.local/share/dsh-remote/`），并把配置里的 `tunnelScript` 改成对应绝对路径；关键是**该用户对脚本所在目录及其 `logs/` 有写权限**。
 
 改文件开头的：
 
@@ -273,7 +296,7 @@ SSH_TARGET="${DSH_TUNNEL_SSH_TARGET:-my-vps}"    # 你的 SSH Host 别名，或 
 REMOTE_PORT="${DSH_TUNNEL_REMOTE_PORT:-18766}"  # 与 nginx 的 proxy_pass 一致
 ```
 
-也可以不改脚本、用环境变量覆盖（`DSH_TUNNEL_SSH_TARGET` 等）；最省事是直接改默认值。日志位于脚本旁的 `logs/tunnel-linux.log` 和 `logs/hk-ssh-*.err.log`。
+也可以不改脚本、用环境变量覆盖（`DSH_TUNNEL_SSH_TARGET` 等）；最省事是直接改默认值。日志位于脚本旁的 `logs/tunnel-linux.log`、`logs/hk-ssh-*.out.log`、`logs/hk-ssh-*.err.log`；**如果 `logs/` 不存在或为空，先检查目录权限/属主**（见排查表）。脚本需要 `bash` 和 `node`（用于读取插件端口；没有 node 时回退 18765）。
 
 ### 3.3 修改插件配置
 
@@ -332,6 +355,8 @@ Linux 配置 `$DSH_HOME/remote-control-config.json`：
    - `running: true`
    - `tunnel.active: true`（及 `tunnel.pid`；如果用了 `tunnels`，看对应项的 `active`）
    - `addresses` 含 `https://remote.example.com`
+
+   > **注意：`tunnel.active` 只代表监督脚本进程存活，不代表 SSH 隧道已连通**。必须同时看电脑端日志里是否有 `connecting:`/SSH 连接记录，以及 VPS 上 `127.0.0.1:18766` 是否真的在监听。Linux 上如果 `/opt/dsh-remote` 归 root、DSH 用户写不了 `logs/`，可能出现 `active: true` 但日志为空、公网 502 的情况。
 3. **VPS 上**：
    ```bash
    sudo ss -lntp | grep 18766
@@ -364,11 +389,12 @@ Linux 配置 `$DSH_HOME/remote-control-config.json`：
 - **端口变化**：
   - 电脑插件端口 `port` 变了（18765 被占用会自动换）：`start-tunnel.ps1` / `start-tunnel.sh` 会自动读取新端口重连；nginx 不用改（它连 18766）。
   - 改了脚本的 `$RemotePort`：nginx 的 `proxy_pass` 要同步改，重启 nginx 和 DSH。
-- **DSH 更新/插件更新**：重启 DSH，确认新内核重新拉起隧道；看面板 `tunnel.active`。更新前备份配置和自定义脚本（它们在插件目录之外或在 `examples` 副本里，插件更新不会覆盖你的副本）。
+- **DSH 更新/插件更新**：重启 DSH，确认新内核重新拉起隧道；看面板 `tunnel.active`，**并**看 `logs/` 是否有新的连接日志、VPS 上 `18766` 是否恢复监听。更新前备份配置和自定义脚本（它们在插件目录之外或在 `examples` 副本里，插件更新不会覆盖你的副本）。
 - **证书续期**：`certbot renew --dry-run` 验证；证书过期会导致手机 HTTPS 打不开。
-- **关闭入口**：在 DSH 面板把设备移除（可选）；电脑端关闭 DSH 即停止隧道；服务器端可停用站点 `sudo rm /etc/nginx/sites-enabled/dsh-remote.conf && sudo systemctl reload nginx`，需要时再恢复；安全组可关闭 80/443。
+- **关闭入口**：在 DSH 面板把设备移除（可选）；电脑端关闭 DSH 即停止隧道；服务器端可停用**本次部署创建的**站点软链（`sudo rm /etc/nginx/sites-enabled/<你创建的站点名> && sudo systemctl reload nginx`），需要时再恢复。**只有确认这台 VPS 没有其它站点/服务在用 80/443、也没有其它证书/DNS 依赖时**，才关闭安全组 80/443、删除证书或 DNS 记录；否则会影响其它网站。停用前可用 `sudo nginx -T`、`sudo certbot certificates` 检查依赖。
 - **日志**：
-  - 电脑：`C:\dsh-remote\logs\tunnel.log` / `/opt/dsh-remote/logs/tunnel-linux.log`、`hk-ssh-*.err.log`
+  - Windows 电脑：`C:\dsh-remote\logs\tunnel.log`、`ssh-*.out.log`、`ssh-*.err.log`
+  - Linux 电脑：`/opt/dsh-remote/logs/tunnel-linux.log`、`hk-ssh-*.out.log`、`hk-ssh-*.err.log`
   - VPS：`sudo tail -f /var/log/nginx/access.log /var/log/nginx/error.log`
   - 插件状态/日志：面板、`remote-control-url.txt`、DSH 进程输出（取决于启动方式）
 
@@ -398,6 +424,7 @@ Linux 配置 `$DSH_HOME/remote-control-config.json`：
 | Windows 手动跑脚本报“禁止运行脚本” | 执行策略或不是 pwsh 7 | 用 PowerShell 7 运行；插件会自己用 `-ExecutionPolicy Bypass -File` 拉起，不会依赖你终端策略；不要用 powershell.exe 5.1 |
 | Linux 脚本报 `\r`/bad interpreter/权限不足 | Windows 换行符、没 chmod、没有 bash/node | 重新从 git 复制脚本（保持 LF）；`chmod +x`；确保 `bash` 和 `node` 可用（用于读取配置端口）；`sudo apt install -y nodejs` 或使用 DSH Node |
 | 改了插件端口后隧道断 | 脚本会自动读取新端口重连，但 nginx 仍指向 18766（不变）；需等待重连 | 等 5–10 秒看 `tunnel.log`；如果手动脚本没配这个逻辑，用仓库最新 `start-tunnel`；确认电脑端配置 `port` 与实际监听一致 |
+| 状态 `active: true` 但日志为空/公网 502（Linux） | 脚本目录归 root，运行 DSH 的用户不能创建 `logs/` 或写日志，ssh 未真正启动 | 用 `sudo chown -R "$USER:$USER" /opt/dsh-remote`（换成运行 DSH 的用户；或把脚本放到用户自己的目录），确认 `logs/` 可写后重启 DSH；查看 `logs/tunnel-linux.log` 与 `hk-ssh-*.err.log`；不要只看 `tunnel.active` |
 | 昨天能用今天不行 | 电脑睡眠/重启后 DSH 没启动；VPS 重启后 nginx 没自启；网络/IP 变化；证书到期 | 检查 DSH 是否运行；面板/状态；VPS `systemctl status nginx`；`certbot certificates`；看日志与 `tunnel.active` |
 
 > 排查时先把链路拆成三段：**手机 → nginx（公网 HTTPS）**、**nginx → 18766（SSH 隧道）**、**SSH → 电脑 18765（插件/DSH）**。每段分别用 `curl`、`ss`、日志验证，不要同时改多处。
@@ -423,11 +450,14 @@ Linux 配置 `$DSH_HOME/remote-control-config.json`：
 
 1. 收集参数：域名、VPS SSH 别名（或 `user@host`）、服务器系统、端口（默认 18766）、是否已有 nginx 站点/证书；**不要索要 VPS 密码或私钥内容**；让用户自己把 SSH 密钥配好，或把用户电脑上 `ssh my-vps "echo ok"` 验证通过作为前置。
 2. 确认域名 A 记录指向 VPS，`dig +short` 能解析；确认安全组允许 80/443/SSH，**不要**允许 18766。若 DNS 未生效，停下等用户/域名生效，不要盲目签发证书。
-3. 服务器端：安装 nginx/certbot（若未装）；**先备份/检查现有 nginx 配置**；创建独立站点文件（不要覆盖现有站点）；用临时 HTTP 配置或既有方式拿到证书；替换为 `examples/nginx-dsh-remote.conf`（替换域名/证书路径/端口）；`nginx -t` 通过后再 reload；不要对不熟悉的现状直接 `rm -rf` 或覆盖整个 nginx 配置。
-4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1` / `.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`；Windows 找到 `pwsh.exe` 绝对路径；Linux `chmod +x`；先完全退出 DSH，备份配置，合并 `publicBaseUrls`、`publicLabels`、`tunnelScript`、`tunnelPwsh`（保留其它字段），校验 JSON。
-5. 重启 DSH；等待；读取 `remote-control-url.txt`/状态接口（`running:true`、`tunnel.active:true`、`addresses` 含域名）；在 VPS 上 `ss -lntp | grep 18766` 应只见回环监听。
+3. 服务器端：安装 nginx/certbot（若未装）；**先检查 `sudo nginx -T`、现有站点与证书**；为本次入口使用独立站点文件，不覆盖已有同名文件（已存在则备份或换唯一名称）；用临时 HTTP 配置或既有方式拿到证书；替换为 `examples/nginx-dsh-remote.conf`（替换域名/证书路径/端口）；`nginx -t` 通过后再 reload；不要对不熟悉的现状直接 `rm -rf` 或覆盖整个 nginx 配置。
+4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1` / `.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`；Windows 找到 `pwsh.exe` 绝对路径并检查 `tunnelPwsh`；Linux `chmod +x`，并把脚本目录 **chown 给运行 DSH 的用户**、确认 `logs/` 可写（DSH 用户不能写日志时 ssh 不会真正启动）；先完全退出 DSH，备份配置，合并 `publicBaseUrls`、`publicLabels`：
+   - 若配置里**已有** `tunnelScript`（已有别的入口在用），不要覆盖它，把本次 VPS 隧道作为 `tunnels` 数组的新项追加（`{name:"vps", script:"...", pwsh:"..."}`）；
+   - 若还没有主隧道，可以设置 `tunnelScript` + `tunnelPwsh`（或同样用 `tunnels` 项）；
+   - 保留其它字段，校验 JSON。
+5. 重启 DSH；等待；读取 `remote-control-url.txt`/状态接口（`running:true`、`addresses` 含域名）。若用插件管理的隧道，确认 `tunnel.active`/`tunnels[]` 对应项为 `true` **并且**看日志确认 SSH 实际连接、VPS 上 `sudo ss -lntp | grep 18766` 只见回环监听。`active: true` 本身不代表连通。
 6. 验证 `curl -I https://<域名>/` 返回配对页（2xx）；WebSocket 不是仅靠 `curl` 能证明，需让用户在手机上实际打开会话并观察实时输出，或至少确认 nginx 配置包含 Upgrade/SSE/关闭 buffering 的设置。
-7. 让用户刷新面板二维码，用手机关闭 Wi-Fi 的蜂窝数据扫码；确认设备数增加；只撤销测试设备。
-8. 汇报：域名、扫码方式、`tunnel.active`、日志位置、备份路径、如何关闭/回退；若任何一步失败，给出卡住的分段（DNS/nginx/证书/SSH/插件/DSH）和实际错误日志，不要虚报成功。不要在公开回复中输出访问码、token、私钥或完整服务器配置中的敏感值。
+7. 让用户刷新面板二维码，用手机关闭 Wi-Fi 的蜂窝数据扫码；首次在该域名配对时确认设备数增加；只撤销测试设备。
+8. 汇报：域名、扫码方式、隧道状态与日志证据、备份路径、如何关闭/回退；若任何一步失败，给出卡住的分段（DNS/nginx/证书/SSH/插件/DSH）和实际错误日志，不要虚报成功。不要在公开回复中输出访问码、token、私钥或完整服务器配置中的敏感值；向用户本人汇报域名可以，但不要写入公开文档/示例。
 
-**回退/卸载**：完全退出 DSH → 从配置移除 `publicBaseUrls` 中该域名、`publicLabels` 及 `tunnelScript`/`tunnelPwsh`（或仅删除对应 `tunnels` 项），恢复备份（如果有）→ 重启 DSH；VPS 上移除站点软链并 `nginx -t && systemctl reload nginx`（保留其它站点）；可选 `certbot delete --cert-name <域名>`、关闭安全组 80/443、删除 DNS 记录。不要动 DSH 的设备/状态数据，除非用户明确要求。
+**回退/卸载**：完全退出 DSH → 从配置移除 `publicBaseUrls` 中该域名、`publicLabels` 及本次新增的 `tunnelScript`/`tunnelPwsh`（或仅删除对应 `tunnels` 项），恢复备份（如果有）→ 重启 DSH；VPS 上只移除**本次创建的**站点软链并 `nginx -t && systemctl reload nginx`，保留其它站点；`certbot delete --cert-name <域名>`、关闭安全组 80/443、删除 DNS 记录都仅在确认**没有其它服务/站点/证书共用**时执行（先看 `sudo nginx -T`、`sudo certbot certificates`）；不要动 DSH 的设备/状态数据，除非用户明确要求。

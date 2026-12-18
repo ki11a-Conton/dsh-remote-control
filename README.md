@@ -5,7 +5,7 @@
 > English: A self-hosted mobile web remote for DSH Desktop. A Rust core reverse-proxies the DSH web UI over HTTP and WebSocket, with pairing tokens, device cookies and an optional SSH tunnel supervisor; your phone browser is the only client. No cloud relay or account required. The documentation below is in Chinese.
 
 > **第一次安装、或者装好却不知道怎么连手机？** 直接看 **[四种入口详细部署手册（docs/README.md）](docs/README.md)**：
-> - [局域网（同一 Wi-Fi，最简单，先配这个）](docs/01-lan-wifi.md)
+> - [局域网（同一 Wi-Fi / 同一路由器，最简单，先配这个）](docs/01-lan-wifi.md)
 > - [Tailscale Funnel（免服务器的外出入口，朋友说的“t 什么鬼”就是它）](docs/02-tailscale-funnel.md)
 > - [自建 VPS + SSH 反向隧道 + nginx（完全自控）](docs/03-vps-ssh-nginx.md)
 > - [Cloudflare Tunnel（有域名时的固定 HTTPS 入口）](docs/04-cloudflare-tunnel.md)
@@ -41,7 +41,7 @@
 
 - **手机 = DSH 网页端**：不是屏幕串流，不是简化版页面，也不是自绘 App；手机浏览器拿到的就是 DSH Desktop 的网页端（`@deepseek-ai/dsh-web-app`），能力与电脑网页端一致。
 - **自托管、无云中继**：应用、配对、鉴权、代理都在电脑本地完成；跨网络时使用你自己的 HTTPS 入口（Tailscale Funnel 或自建 VPS + SSH 反向隧道 + nginx 等）。
-- **双入口**：同一 Wi-Fi 用局域网入口（访问码或扫码）；跨网络用公网 HTTPS 入口（默认只接受一次性二维码/链接）。
+- **双入口**：同一局域网（通常同一 Wi-Fi）用局域网入口（访问码或扫码）；跨网络用公网 HTTPS 入口（默认只接受一次性二维码/链接）。
 - **安全配对层**：32 字节随机 token、一次有效、默认 30 分钟过期；token 放在 URL `#t=` fragment 中，不进入反向代理访问日志；设备 Cookie 默认 30 天且活跃时滑动续期。兼容 iOS Safari/Chrome（WebKit）在 no-referrer 表单下发送 `Origin: null`、缺少 Sec-Fetch 元数据的配对方式；从聊天 App/扫码器跳转进入站点时不会被误判为跨站攻击，DSH 会话 Cookie 会从 `SameSite=Strict` 放宽为 `SameSite=Lax`，避免换票重定向循环。
 - **状态持久化兜底**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）。如果该目录对内核进程不可写（例如 DSH 以受限令牌启动插件子进程），内核会自动改用插件目录下的 `.runtime/` 保存状态与配对设备，并在下次启动时合并两处状态，避免“刚配对好、重启后又失效”。
 - **公网默认禁用访问码**：公网入口只能通过一次性二维码/链接配对，避免 6 位访问码在公网被暴力尝试（可按需开启 `allowPublicAccessCode`）。
@@ -56,7 +56,7 @@
 ## 工作原理
 
 ```
- 手机浏览器（同一 Wi-Fi / 公网 HTTPS 入口）
+ 手机浏览器（同一局域网 / 公网 HTTPS 入口）
         │
         ▼
  反向代理 / 隧道（你自己提供）
@@ -108,7 +108,7 @@
 - DSH（带插件管理器和网页端）。插件通过 DSH 插件机制加载，硬依赖只有 `webServer` 服务；见下节兼容性说明。
 - Node.js ≥ 22（Windows 用 DSH Desktop 自带即可；Linux 用 `dsh` CLI 运行需要 Node 24.22.3+，并安装 pnpm / corepack）。
 - DSH 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。Linux 上可直接用 `dsh web --no-open --host 127.0.0.1 --port <端口>` 运行（无需桌面环境或 GUI）。
-- 手机与电脑在同一 Wi-Fi（局域网使用）；跨网络需要自备公网入口，见[公网访问](#公网访问)。
+- 手机与电脑在同一局域网（通常同一 Wi-Fi；局域网使用）；跨网络需要自备公网入口，见[公网访问](#公网访问)。
 
 **正常使用不需要**
 
@@ -181,7 +181,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 > 第一次使用/帮别人部署，建议直接看分入口的详细手册：[局域网](docs/01-lan-wifi.md) ｜ [Tailscale Funnel](docs/02-tailscale-funnel.md) ｜ [自建服务器](docs/03-vps-ssh-nginx.md) ｜ [Cloudflare Tunnel](docs/04-cloudflare-tunnel.md)。下面是简要版。
 
-### 方式 A：同一 Wi-Fi（最简单）
+### 方式 A：同一局域网（通常同一 Wi-Fi；最简单）
 
 1. 确认手机与电脑连接同一个 Wi-Fi。
 2. 手机浏览器打开 `http://<电脑局域网 IP>:18765`（设置面板的「局域网」入口会显示实际地址），或直接扫设置面板里的「局域网」二维码。
@@ -199,7 +199,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
 
 - 配对成功后，手机浏览器的地址就是普通 DSH 网页地址；从侧边栏选工作区/会话即可。
 - 多个手机可分别配对，面板里会列出每台设备（浏览器标识 + 时间）；点「移除」后该设备下一次请求即被拒绝，需要重新配对。
-- **每个入口（每个主机名）使用独立的 Cookie**：手机用 `http://192.168.x.x:18765` 配对后，换成 `https://remote.example.com` 不会自动登录，需要在对应入口重新配对一次；同样，换域名/换端口后旧 Cookie 不再适用。
+- **每个入口（每个主机名）使用独立的 Cookie**：手机用 `http://192.168.x.x:18765` 配对后，换成 `https://remote.example.com` 不会自动登录，需要在对应入口重新配对一次；换域名或换 IP 后旧 Cookie 不再适用。**Cookie 不按端口隔离**：仅更换端口时通常不需要重新配对（更新书签和防火墙即可，前提是设备未被移除、Cookie 未被清）。
 - 想让某台手机失效：在设置面板移除对应设备即可（服务端只保存设备 secret 的哈希，不需要改访问码）。
 
 ## 公网访问
@@ -263,6 +263,7 @@ DSH Desktop → 设置 → 远程控制。应能看到二维码、手机入口�
    ```
    `tunnelPwsh` 可省略（会回退到环境变量 `DSH_PHONE_REMOTE_PWSH` 或 PATH 里的 `pwsh.exe`），但建议写明 PowerShell 7 的绝对路径以避免 PATH 解析到不合适的版本。示例脚本要求 PowerShell 7。
 4. 重启 DSH Desktop。查看设置面板 / 状态接口中的 `tunnel.active`（以及 `tunnel.pid`）；关闭 DSH 后，监督脚本与它的 `ssh.exe` 子进程应当随之退出（`tunnel.active` 变为 `false`）。
+   - **注意**：`tunnel.active` 只适用于由 `tunnelScript`/`tunnels` 管理的隧道；Tailscale Funnel 或 Cloudflare 控制台 Token 模式不由插件管理，`tunnel.active` 为 `false` 属正常。并且 `active: true` 只表示监督脚本进程存活，不代表 SSH/cloudflared 已连通，要结合脚本日志、VPS 上 `18766` 监听或 Cloudflare 后台状态判断。
 
 > `tunnelScript` / `tunnelPwsh` 不限于 SSH，也不绑定任何服务器：任何遵守「接收 `-ParentPid`、常驻、自行重连」契约的监督脚本都可以用（例如维护 Tailscale Funnel 的脚本）。你也可以完全不配置它们，自己用计划任务/服务维护隧道。
 >
@@ -349,9 +350,9 @@ ingress:
 
 **重置**：
 
-- 只重置已配对设备：停止 DSH，删除 `remote-control-state.json`，重新启动 DSH 并重新配对。
+- 只重置全部已配对设备：先完全退出 DSH，再删除实际状态文件（以状态接口 `statePath` 为准：默认是 `%USERPROFILE%\.dsh\remote-control-state.json`；若 `.dsh` 对内核不可写，则可能在插件目录的 `.runtime\remote-control-state.json`）。**如果两处文件都存在，建议两处都删**，否则只删主目录可能删不到 `.runtime` 里的设备；重启 DSH 后重新配对。只移除某台手机请在设置面板「已配对设备」里操作，不需要删文件。
 - 只改访问码：修改 `accessCode` 后重启 DSH（或清空让插件重新生成）。
-- 完全重置：停止 DSH，删除上述两个 JSON 文件及 `remote-control-url.txt`，重启 DSH 后会生成全新的配置、访问码与 token。
+- 完全重置：停止 DSH，删除上述两个 JSON 文件及 `remote-control-url.txt`（含 `.runtime` 下的副本，如有），重启 DSH 后会生成全新的配置、访问码与 token。
 
 ## 本机管理接口与状态文件
 
@@ -462,15 +463,15 @@ npm test
 **设置里没有「远程控制」**
 - 确认插件已安装并启用；安装的是仓库根目录；没有同时安装同名旧版；安装后完全重启了 DSH Desktop。
 
-**同一 Wi-Fi 手机打不开入口**
-- 手机和电脑是否在同一 Wi-Fi（访客网络/AP 隔离可能禁止互访）？
+**同一局域网手机打不开入口**
+- 手机和电脑是否在同一局域网（通常同一 Wi-Fi；访客网络/AP 隔离可能禁止互访）？
 - 地址是否是电脑当前的局域网 IP、端口是否是配置里的 `port`？看 `remote-control-url.txt` 或设置面板。
 - Windows 防火墙是否允许专用网络入站 TCP 18765？
 - 手机是否手动输入了 `https://`？局域网入口是 `http://`。
 
 **公网入口 502 / 打不开**
 - 先确认 DSH Desktop 正在运行、电脑没有睡眠/休眠；Rust 内核由插件拉起，DSH 关闭后入口就会停止。
-- 自建 VPS 方案：检查 SSH 隧道是否在线（`tunnel.active`）、VPS 上 nginx 是否指向 `127.0.0.1:<RemotePort>`、SSH 是否免密成功、云安全组是否放行 443。看脚本同目录 `logs/tunnel.log`。
+- 自建 VPS 方案：检查 SSH 隧道是否在线（`tunnel.active` 且日志有连接记录、VPS 上 `127.0.0.1:<RemotePort>` 在监听）、VPS 上 nginx 是否指向 `127.0.0.1:<RemotePort>`、SSH 是否免密成功、云安全组是否放行 443。看脚本同目录 `logs/tunnel.log`。
 - Tailscale Funnel：`tailscale funnel status` 是否正常、节点是否在线；Funnel 需要由你自己保持运行。
 - DSH 重启后本机端口会变化，插件会自动探测；你的外部反代/隧道应指向插件固定的监听端口（默认 18765），而不是 DSH 的网页端口。
 
@@ -483,7 +484,7 @@ npm test
 
 **手机反复要求配对 / 刚配对又回到配对页**
 - 浏览器是否禁用了 Cookie、使用了无痕模式，或清理了站点数据？iOS 的「阻止跨站点跟踪」一般不影响，但需允许站点 Cookie。
-- 是否换了入口地址（IP ↔ 域名、端口、http ↔ https）？设备 Cookie 按 origin 隔离，每个入口都要单独配对。
+- 是否换了入口地址（IP ↔ 域名、http ↔ https）？设备 Cookie 按主机名隔离（**不按端口**），换域名/IP 都要重新配对；仅换端口通常不需要，前提是 Cookie/设备都还在。
 - 设备是否超过了 30 天未使用，或已在面板被移除？重新配对即可。
 
 **忘记访问码 / 访问码被锁**
@@ -505,7 +506,7 @@ npm test
 - 插件会自动选择空闲端口并写回配置。若你用了自定义隧道脚本/反向代理，请让它们读取配置里的 `port`（示例脚本已支持），或把固定端口让出来。
 
 **手机端能看到 DSH 但部分操作无响应**
-- 手机拿到的是与电脑相同的网页端；部分浏览器后台标签会被系统挂起 WebSocket，切回前台后刷新即可。若仍有问题，试着在同一 Wi-Fi 入口复现，并在电脑浏览器打开 DSH 对比。
+- 手机拿到的是与电脑相同的网页端；部分浏览器后台标签会被系统挂起 WebSocket，切回前台后刷新即可。若仍有问题，试着在同一局域网入口复现，并在电脑浏览器打开 DSH 对比。
 
 ## 已知限制
 
@@ -516,7 +517,7 @@ npm test
 - 上游连接不做连接池，每个请求新建本机 TCP 连接；单用户场景足够，但不是高并发代理。
 - 插件本身不做 NAT 穿透，也不托管公网入口；公网访问依赖你自己的 Tailscale Funnel / Cloudflare Tunnel / VPS / 其它隧道。
 - Cloudflare 免费版单请求体上限约 100 MiB（以官方为准），超大上传可能 413；Cloudflare 在边缘终止 TLS，能看到明文流量。免费二级域名所有权归平台，长期使用建议换成自己的付费域名。
-- 多个公网入口各自独立配对；切换域名/端口需要重新配对。
+- 多个公网入口各自独立配对；切换域名/IP 需要重新配对，仅换端口通常不需要。Tailscale Funnel 或 Cloudflare Token 服务不由插件的隧道管理器托管，`tunnel.active: false` 属正常。
 - 旧版配置字段 `hkTunnelScript` / `hkTunnelPwsh` 仍作为兼容别名读取；新配置请使用 `tunnelScript` / `tunnelPwsh`。
 - 目前未发布 npm 包，也没有自动更新机制；升级请 `git pull` 后重启 DSH（若 `core/` 或 `bin/dsh-remote-core*` 有更新，先重新运行 `scripts/build.ps1` / `scripts/build.sh` 或使用拉取到的新二进制）。
 - 已实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3` 的插件接口（`webServer`、`connection.authenticatedUrl`、`webserver/entry-url`、`plugin_manager`）；见[DSH 版本兼容性](#dsh-版本兼容性)。若 DSH 未来彻底改变插件注册/路由机制，仍需跟进适配。

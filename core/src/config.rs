@@ -341,7 +341,7 @@ mod tests {
                 { "script": "C:\\scripts\\other.ps1" }
             ],
             "publicLabels": {
-                "DSH-Remote-Control.XWX.ME.": " Cloudflare Tunnel ",
+                "DSH-Remote-Control.Example.TEST.": " Cloudflare Tunnel ",
                 "*.tail.example.test": "Tailnet",
                 " ": "ignored"
             }
@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(c.tunnels[0].pwsh, "pwsh.exe");
         assert_eq!(c.tunnels[1].name, "tunnel-2");
         assert_eq!(c.tunnels[1].pwsh, "");
-        assert_eq!(c.public_labels.get("dsh-remote-control.xwx.me").map(String::as_str), Some("Cloudflare Tunnel"));
+        assert_eq!(c.public_labels.get("dsh-remote-control.example.test").map(String::as_str), Some("Cloudflare Tunnel"));
         assert_eq!(c.public_labels.get("tail.example.test").map(String::as_str), Some("Tailnet"));
         assert_eq!(c.public_labels.len(), 2);
     }
