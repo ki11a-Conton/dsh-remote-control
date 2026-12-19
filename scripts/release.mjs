@@ -45,6 +45,18 @@ const sh = (cmd, argv, net = false) => {
   }
 };
 const fail = (m) => { console.error('ERROR: ' + m); process.exit(1); };
+// GitHub over this network fails intermittently (schannel resets, resets);
+// a release must not die on the first hiccup, so network calls retry.
+const retry = (fn, tries = 6) => {
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    last = fn();
+    if (last.status === 0) return last;
+    process.stderr.write(`  attempt ${i}/${tries} failed, retrying...\n`);
+    spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 3000)']);
+  }
+  return last;
+};
 const sha256 = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 
 // ---- 1. the tree is clean and the version is consistent -------------------
@@ -58,7 +70,9 @@ if (pkg.version !== version || cargo !== version) {
 const head = sh('git', ['rev-parse', 'HEAD']);
 const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
 if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
-const remoteHead = sh('git', ['ls-remote', 'origin', 'refs/heads/main'], true).split(/\s+/)[0];
+const ls = retry(() => spawnSync('git', [...NET, 'ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }));
+if (ls.status !== 0) fail('ls-remote failed after retries: ' + ls.stderr);
+const remoteHead = ls.stdout.trim().split(/\s+/)[0];
 if (remoteHead !== head) fail(`HEAD ${head.slice(0, 7)} is not pushed (origin/main is ${remoteHead.slice(0, 7)})`);
 
 // ---- 2. both platform cores exist and are committed at HEAD ---------------
@@ -134,7 +148,7 @@ if (dryRun) {
 // ---- 5. tag, create the release, upload -----------------------------------
 if (sh('git', ['tag', '-l', tag])) fail(`tag ${tag} already exists`);
 sh('git', ['tag', '-a', tag, '-m', `${tag}`]);
-const r = spawnSync('git', [...NET, 'push', 'origin', tag], { encoding: 'utf8' });
+const r = retry(() => spawnSync('git', [...NET, 'push', 'origin', tag], { encoding: 'utf8' }));
 if (r.status !== 0) { sh('git', ['tag', '-d', tag]); fail('could not push tag: ' + r.stderr); }
 const bodyFile = path.join(tmp, 'body.md');
 fs.writeFileSync(bodyFile, body);
