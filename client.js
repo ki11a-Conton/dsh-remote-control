@@ -7,6 +7,681 @@
  * the proxy) the section is not registered: the phone does not need the admin
  * surface.
  */
+
+/*
+ * Legacy-browser compatibility for DSH's file previews.
+ *
+ * Two gaps in older WebViews (for example HarmonyOS ArkWeb) break previews
+ * that work fine in current Chromium:
+ *
+ *  1. `new URL('dsh-resource://file/...')` does not parse the authority, so
+ *     `hostname` is '' and DSH's resource registry cannot pick a provider.
+ *     Text, image and Markdown previews then report the file resource service
+ *     as unavailable.
+ *  2. DSH's PDF viewer (pdf.js 6.x) runs in a module Worker and calls ES2025 /
+ *     ES2026 built-ins that these engines do not ship yet. The first missing
+ *     one throws inside the Worker and shows up as
+ *     "Cannot display PDF: ... getOrInsertComputed is not a function".
+ *
+ * Everything here is installed from this plugin's own browser module, only
+ * when feature detection finds a gap, and never replaces a native
+ * implementation. Current browsers execute the checks and change nothing.
+ * The API polyfills follow the standard algorithms so they can be dropped as
+ * soon as the WebView catches up; nothing in DSH is patched or modified.
+ *
+ * `installDshLegacyApis` is deliberately self-contained: its source text is
+ * also prepended to module Workers on affected engines, because the PDF
+ * viewer's code runs off the main thread where page-level globals cannot
+ * reach it. `installDshWorkerCompat` does that wrapping, and only on engines
+ * that were missing at least one API above.
+ */
+(function installDshPhoneRemoteBrowserCompat() {
+  'use strict';
+
+  /**
+   * Install the missing ECMAScript built-ins used by DSH's PDF viewer (and a
+   * few nearby standard ones other preview code may reach for). Runs on the
+   * main thread and, through its own source text, inside module Workers.
+   * Returns true when at least one API was installed.
+   */
+  function installDshLegacyApis(g) {
+    'use strict';
+    var installed = 0;
+    function define(target, name, value) {
+      try {
+        if (typeof target[name] === 'function') return false;
+        Object.defineProperty(target, name, {
+          value: value,
+          writable: true,
+          enumerable: false,
+          configurable: true,
+        });
+        return true;
+      } catch (err) {
+        return false;
+      }
+    }
+    function typeError(message) {
+      return new TypeError(message);
+    }
+    function syntaxError(message) {
+      return new SyntaxError(message || 'Invalid character');
+    }
+
+    // --- Map / WeakMap: getOrInsert / getOrInsertComputed (upsert) ---------
+    function installUpsert(Ctor, label) {
+      if (typeof Ctor !== 'function' || !Ctor.prototype) return;
+      var proto = Ctor.prototype;
+      var has = proto.has;
+      var get = proto.get;
+      var set = proto.set;
+      if (define(proto, 'getOrInsert', function getOrInsert(key, value) {
+        if (has.call(this, key)) return get.call(this, key);
+        set.call(this, key, value);
+        return value;
+      })) installed++;
+      if (define(proto, 'getOrInsertComputed', function getOrInsertComputed(key, callbackfn) {
+        // Standard order: brand check, then the callback must be callable,
+        // then lookup; an existing key returns without calling it, and a
+        // throwing callback inserts nothing.
+        has.call(this, key);
+        if (typeof callbackfn !== 'function') throw typeError(label + '.prototype.getOrInsertComputed: callbackfn is not a function');
+        // Canonicalize -0 to +0 before lookup and callback.
+        if (key === 0) key = 0;
+        if (has.call(this, key)) return get.call(this, key);
+        var value = callbackfn(key);
+        set.call(this, key, value);
+        return value;
+      })) installed++;
+    }
+    try { installUpsert(g.Map, 'Map'); installUpsert(g.WeakMap, 'WeakMap'); } catch (err) { /* ignore */ }
+
+    // --- Math.sumPrecise: exact sum, single correctly-rounded result -------
+    if (typeof g.Math.sumPrecise !== 'function') try {
+      var precise = (function () {
+        var buffer = new g.ArrayBuffer(8);
+        var view = new g.DataView(buffer);
+        var TWO52 = BigInt(1) << BigInt(52);
+        var TWO53 = BigInt(1) << BigInt(53);
+        var ZERO = BigInt(0);
+        var ONE = BigInt(1);
+
+        function bitLength(value) {
+          return value.toString(2).length;
+        }
+        function toBits(total, exponent, negative) {
+          // total > 0; value = total * 2^exponent
+          var bits = bitLength(total);
+          var q, shift = 0;
+          if (bits + exponent >= -1021) {
+            // Normal (or overflow): round to 53 significant bits, ties to even.
+            if (bits > 53) {
+              shift = bits - 53;
+              var sh = BigInt(shift);
+              q = total >> sh;
+              var rem = total - (q << sh);
+              var half = ONE << BigInt(shift - 1);
+              if (rem > half || (rem === half && (q & ONE) === ONE)) q += ONE;
+              if (q === TWO53) { q >>= ONE; shift += 1; }
+            } else {
+              q = total << BigInt(53 - bits);
+              shift = bits - 53;
+            }
+            var field = exponent + shift + 1075;
+            if (field >= 2047) return negative ? -Infinity : Infinity;
+            view.setUint32(0, ((negative ? 0x80000000 : 0) | (field << 20) | Number((q >> BigInt(32)) & BigInt(0xfffff))) >>> 0);
+            view.setUint32(4, Number(q & BigInt(0xffffffff)) >>> 0);
+            return view.getFloat64(0);
+          }
+          // Subnormal: the exact sum is representable with no rounding.
+          var frac = total << BigInt(exponent + 1074);
+          view.setUint32(0, ((negative ? 0x80000000 : 0) | Number((frac >> BigInt(32)) & BigInt(0xfffff))) >>> 0);
+          view.setUint32(4, Number(frac & BigInt(0xffffffff)) >>> 0);
+          return view.getFloat64(0);
+        }
+
+        return function sumPrecise(items) {
+          var mantissas = [];
+          var exponents = [];
+          var minExponent = Infinity;
+          var sawNaN = false;
+          var posInfinity = 0;
+          var negInfinity = 0;
+          var allNegZero = true;
+          for (var value of items) {
+            if (typeof value !== 'number') throw typeError('Math.sumPrecise: item is not a number');
+            if (value !== value) { sawNaN = true; continue; }
+            if (value === Infinity) { posInfinity++; allNegZero = false; continue; }
+            if (value === -Infinity) { negInfinity++; allNegZero = false; continue; }
+            if (value === 0) {
+              if (!(value < 0 || (value === 0 && 1 / value < 0))) allNegZero = false;
+              continue;
+            }
+            allNegZero = false;
+            view.setFloat64(0, value);
+            var hi = view.getUint32(0);
+            var lo = view.getUint32(4);
+            var negative = (hi >>> 31) === 1;
+            var expBits = (hi >>> 20) & 0x7ff;
+            var fraction = (BigInt(hi & 0xfffff) << BigInt(32)) | BigInt(lo);
+            var mantissa, exponent;
+            if (expBits === 0) { mantissa = fraction; exponent = -1074; }
+            else { mantissa = fraction | TWO52; exponent = expBits - 1075; }
+            mantissas.push(negative ? -mantissa : mantissa);
+            exponents.push(exponent);
+            if (exponent < minExponent) minExponent = exponent;
+          }
+          if (sawNaN) return NaN;
+          if (posInfinity > 0 && negInfinity > 0) return NaN;
+          if (posInfinity > 0) return Infinity;
+          if (negInfinity > 0) return -Infinity;
+          if (mantissas.length === 0) return allNegZero ? -0 : 0;
+          var total = ZERO;
+          var shiftBase = BigInt(minExponent);
+          for (var i = 0; i < mantissas.length; i++) {
+            total += mantissas[i] << (BigInt(exponents[i]) - shiftBase);
+          }
+          if (total === ZERO) return 0;
+          if (total < ZERO) return toBits(-total, minExponent, true);
+          return toBits(total, minExponent, false);
+        };
+      })();
+      if (define(g.Math, 'sumPrecise', precise)) installed++;
+    } catch (err) { /* ignore */ }
+
+    // --- RegExp.escape (TC39 RegExp escaping, stage 4) ---------------------
+    if (typeof g.RegExp.escape !== 'function') try {
+      var regexpEscape = (function () {
+        var SYNTAX = '^$\\.*+?()[]{}|/';
+        var OTHER_PUNCTUATORS = ',-=<>#&!%:;@~\'`"';
+        var CONTROL_ESCAPES = { 9: '\\t', 10: '\\n', 11: '\\v', 12: '\\f', 13: '\\r' };
+        function isAsciiAlnum(cp) {
+          return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122);
+        }
+        function isWhiteSpace(cp) {
+          return cp === 0x20 || cp === 0xa0 || cp === 0x1680 || (cp >= 0x2000 && cp <= 0x200a)
+            || cp === 0x2028 || cp === 0x2029 || cp === 0x202f || cp === 0x205f || cp === 0x3000 || cp === 0xfeff;
+        }
+        function hex(cp, width) {
+          var s = cp.toString(16);
+          while (s.length < width) s = '0' + s;
+          return s;
+        }
+        return function escape(S) {
+          if (typeof S !== 'string') throw typeError('RegExp.escape: argument is not a string');
+          var out = '';
+          var first = true;
+          for (var ch of S) {
+            var cp = ch.codePointAt(0);
+            if (first && isAsciiAlnum(cp)) {
+              out += '\\x' + hex(cp, 2);
+            } else if (cp < 0x80 && SYNTAX.indexOf(ch) !== -1) {
+              out += '\\' + ch;
+            } else if (cp >= 9 && cp <= 13) {
+              out += CONTROL_ESCAPES[cp];
+            } else if (cp >= 0xd800 && cp <= 0xdfff) {
+              // Iteration yields lone surrogates as single code units; pairs are code points > 0xffff.
+              out += '\\u' + hex(cp, 4);
+            } else if (cp < 0x80 && OTHER_PUNCTUATORS.indexOf(ch) !== -1) {
+              out += '\\x' + hex(cp, 2);
+            } else if (isWhiteSpace(cp)) {
+              out += cp <= 0xff ? '\\x' + hex(cp, 2) : '\\u' + hex(cp, 4);
+            } else {
+              out += ch;
+            }
+            first = false;
+          }
+          return out;
+        };
+      })();
+      if (define(g.RegExp, 'escape', regexpEscape)) installed++;
+    } catch (err) { /* ignore */ }
+
+    // --- Promise.try / Promise.withResolvers -------------------------------
+    if (typeof g.Promise === 'function') try {
+      if (define(g.Promise, 'try', function (callbackfn) {
+        var C = this;
+        var args = Array.prototype.slice.call(arguments, 1);
+        return new C(function (resolve, reject) {
+          var result;
+          try {
+            result = callbackfn.apply(undefined, args);
+          } catch (err) {
+            reject(err);
+            return;
+          }
+          resolve(result);
+        });
+      })) installed++;
+      if (define(g.Promise, 'withResolvers', function withResolvers() {
+        var resolve, reject;
+        var promise = new this(function (res, rej) { resolve = res; reject = rej; });
+        return { promise: promise, resolve: resolve, reject: reject };
+      })) installed++;
+    } catch (err) { /* ignore */ }
+
+    // --- Array.prototype.toReversed ---------------------------------------
+    if (g.Array && g.Array.prototype) try {
+      if (define(g.Array.prototype, 'toReversed', function toReversed() {
+        if (this === null || this === undefined) throw typeError('Array.prototype.toReversed called on null or undefined');
+        var o = Object(this);
+        var len = o.length >>> 0;
+        var out = new Array(len);
+        for (var i = 0; i < len; i++) {
+          var value = o[len - 1 - i];
+          out[i] = value;
+        }
+        return out;
+      })) installed++;
+    } catch (err) { /* ignore */ }
+
+    // --- AbortSignal.any ----------------------------------------------------
+    if (typeof g.AbortSignal === 'function' && typeof g.AbortController === 'function'
+      && typeof g.AbortSignal.prototype.addEventListener === 'function') try {
+      if (define(g.AbortSignal, 'any', function any(signals) {
+        var list = [];
+        var firstReason;
+        var alreadyAborted = false;
+        var abortedGetter = Object.getOwnPropertyDescriptor(g.AbortSignal.prototype, 'aborted').get;
+        var reasonGetter = Object.getOwnPropertyDescriptor(g.AbortSignal.prototype, 'reason').get;
+        for (var signal of signals) {
+          if (abortedGetter.call(signal) === true) {
+            if (!alreadyAborted) {
+              alreadyAborted = true;
+              firstReason = reasonGetter.call(signal);
+            }
+          }
+          list.push(signal);
+        }
+        var controller = new g.AbortController();
+        if (alreadyAborted) {
+          controller.abort(firstReason);
+          return controller.signal;
+        }
+        var listeners = [];
+        for (var i = 0; i < list.length; i++) {
+          (function (sig) {
+            var onAbort = function () {
+              for (var j = 0; j < listeners.length; j++) {
+                var pair = listeners[j];
+                try { pair[0].removeEventListener('abort', pair[1]); } catch (err) { /* ignore */ }
+              }
+              controller.abort(sig.reason);
+            };
+            listeners.push([sig, onAbort]);
+            sig.addEventListener('abort', onAbort);
+          })(list[i]);
+        }
+        return controller.signal;
+      })) installed++;
+    } catch (err) { /* ignore */ }
+
+    // --- Uint8Array base64 / hex codecs (Stage 4 uint8array-base64) --------
+    if (typeof g.Uint8Array === 'function') try {
+      (function installTypedArrayCodecs() {
+        var U8 = g.Uint8Array;
+        var proto = U8.prototype;
+        var tagGetter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(proto), Symbol.toStringTag).get;
+        function requireUint8(value, method) {
+          var tag;
+          try { tag = tagGetter.call(value); } catch (err) { tag = undefined; }
+          if (tag !== 'Uint8Array') throw typeError('Method ' + method + ' called on incompatible receiver');
+        }
+        var STD = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        var URLSAFE = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+        var INVALID = 0xffff;
+        var tables = {};
+        function tableFor(alphabet) {
+          if (tables[alphabet]) return tables[alphabet];
+          var chars = alphabet === 'base64url' ? URLSAFE : STD;
+          var t = new g.Uint16Array(128);
+          for (var k = 0; k < t.length; k++) t[k] = INVALID;
+          for (var i = 0; i < chars.length; i++) t[chars.charCodeAt(i)] = i;
+          tables[alphabet] = t;
+          return t;
+        }
+        var HEX_CHARS = '0123456789abcdef';
+        var HEX_BYTE = [];
+        for (var hb = 0; hb < 256; hb++) HEX_BYTE.push(HEX_CHARS.charAt(hb >> 4) + HEX_CHARS.charAt(hb & 15));
+        function isWs(c) { return c === 32 || c === 10 || c === 13 || c === 9 || c === 12; }
+        function decodeOptions(options) {
+          if (options === undefined) return { alphabet: 'base64', lastChunkHandling: 'loose' };
+          if (options === null || (typeof options !== 'object' && typeof options !== 'function')) throw typeError('options must be an object');
+          var alphabet = options.alphabet;
+          var handling = options.lastChunkHandling;
+          if (alphabet !== undefined && alphabet !== 'base64' && alphabet !== 'base64url') throw typeError('invalid alphabet');
+          if (handling !== undefined && handling !== 'loose' && handling !== 'strict' && handling !== 'stop-before-partial') throw typeError('invalid lastChunkHandling');
+          return { alphabet: alphabet === undefined ? 'base64' : alphabet, lastChunkHandling: handling === undefined ? 'loose' : handling };
+        }
+        function encodeOptions(options) {
+          if (options === undefined) return { alphabet: 'base64', omitPadding: false };
+          if (options === null || (typeof options !== 'object' && typeof options !== 'function')) throw typeError('options must be an object');
+          var alphabet = options.alphabet;
+          var omitPadding = options.omitPadding;
+          if (alphabet !== undefined && alphabet !== 'base64' && alphabet !== 'base64url') throw typeError('invalid alphabet');
+          return { alphabet: alphabet === undefined ? 'base64' : alphabet, omitPadding: !!omitPadding };
+        }
+        // Decode into a fresh Uint8Array. `maxBytes` (setFromBase64) caps the
+        // output; `read` then counts input characters up to the last fully
+        // consumed chunk. With no cap, all input is consumed and read is
+        // omitted (encoded as undefined).
+        function decodeBase64(str, alphabet, handling, maxBytes) {
+          var n = str.length;
+          var track = maxBytes !== undefined;
+          var clean = '';
+          var positions = track ? [] : null;
+          for (var p = 0; p < n; p++) {
+            if (isWs(str.charCodeAt(p))) continue;
+            clean += str.charAt(p);
+            if (track) positions.push(p + 1);
+          }
+          var len = clean.length;
+          var table = tableFor(alphabet);
+          var estimate = maxBytes === undefined ? Math.floor(len * 3 / 4) + 1 : maxBytes;
+          var out = new U8(estimate);
+          var capacity = estimate;
+          var written = 0;
+          var read = track ? 0 : undefined;
+          var i = 0;
+          while (i < len) {
+            var v0 = table[clean.charCodeAt(i)];
+            if (v0 === INVALID) throw syntaxError();
+            if (i + 1 >= len) {
+              if (handling === 'stop-before-partial') break;
+              throw syntaxError();
+            }
+            var v1 = table[clean.charCodeAt(i + 1)];
+            if (v1 === INVALID) throw syntaxError();
+            var c2 = i + 2 < len ? clean.charCodeAt(i + 2) : -1;
+            if (c2 === 61) {
+              if (i + 3 >= len) {
+                if (handling === 'stop-before-partial') break;
+                throw syntaxError();
+              }
+              if (clean.charCodeAt(i + 3) !== 61 || i + 4 < len) throw syntaxError();
+              if (handling === 'strict' && (v1 & 0x0f) !== 0) throw syntaxError();
+              if (written + 1 > capacity) break;
+              out[written++] = (v0 << 2) | (v1 >> 4);
+              i += 4;
+              if (track) read = positions[i - 1];
+              // Padding ends the data; only whitespace may follow it.
+              if (i < len) throw syntaxError();
+              continue;
+            }
+            if (c2 === -1) {
+              if (handling === 'stop-before-partial') break;
+              if (handling === 'strict') throw syntaxError();
+              if (written + 1 > capacity) break;
+              out[written++] = (v0 << 2) | (v1 >> 4);
+              i += 2;
+              if (track) read = positions[i - 1];
+              continue;
+            }
+            var v2 = table[c2];
+            if (v2 === INVALID) throw syntaxError();
+            var c3 = i + 3 < len ? clean.charCodeAt(i + 3) : -1;
+            if (c3 === 61) {
+              if (i + 4 < len) throw syntaxError();
+              if (handling === 'strict' && (v2 & 0x03) !== 0) throw syntaxError();
+              if (written + 2 > capacity) break;
+              out[written++] = (v0 << 2) | (v1 >> 4);
+              out[written++] = ((v1 & 0x0f) << 4) | (v2 >> 2);
+              i += 4;
+              if (track) read = positions[i - 1];
+              if (i < len) throw syntaxError();
+              continue;
+            }
+            if (c3 === -1) {
+              if (handling === 'stop-before-partial') break;
+              if (handling === 'strict') throw syntaxError();
+              if (written + 2 > capacity) break;
+              out[written++] = (v0 << 2) | (v1 >> 4);
+              out[written++] = ((v1 & 0x0f) << 4) | (v2 >> 2);
+              i += 3;
+              if (track) read = positions[i - 1];
+              continue;
+            }
+            var v3 = table[c3];
+            if (v3 === INVALID) throw syntaxError();
+            if (written + 3 > capacity) break;
+            out[written++] = (v0 << 2) | (v1 >> 4);
+            out[written++] = ((v1 & 0x0f) << 4) | (v2 >> 2);
+            out[written++] = ((v2 & 0x03) << 6) | v3;
+            i += 4;
+            if (track) read = positions[i - 1];
+          }
+          if (track && i >= len) read = n;
+          return { out: out, written: written, read: read };
+        }
+        function encodeBase64(bytes, alphabet, omitPadding) {
+          var chars = alphabet === 'base64url' ? URLSAFE : STD;
+          var len = bytes.length;
+          var parts = [];
+          var i = 0;
+          for (; i + 2 < len; i += 3) {
+            var triple = (bytes[i] << 16) | (bytes[i + 1] << 8) | bytes[i + 2];
+            parts.push(chars.charAt((triple >> 18) & 63) + chars.charAt((triple >> 12) & 63)
+              + chars.charAt((triple >> 6) & 63) + chars.charAt(triple & 63));
+          }
+          var rem = len - i;
+          if (rem === 1) {
+            var a = bytes[i] << 16;
+            parts.push(chars.charAt((a >> 18) & 63) + chars.charAt((a >> 12) & 63) + (omitPadding ? '' : '=='));
+          } else if (rem === 2) {
+            var b = (bytes[i] << 16) | (bytes[i + 1] << 8);
+            parts.push(chars.charAt((b >> 18) & 63) + chars.charAt((b >> 12) & 63) + chars.charAt((b >> 6) & 63) + (omitPadding ? '' : '='));
+          }
+          return parts.join('');
+        }
+        function hexValue(c) {
+          if (c >= 48 && c <= 57) return c - 48;
+          if (c >= 65 && c <= 70) return c - 55;
+          if (c >= 97 && c <= 102) return c - 87;
+          return -1;
+        }
+        function fromBase64(string, options) {
+          if (typeof string !== 'string') throw typeError('Uint8Array.fromBase64: argument is not a string');
+          var opts = decodeOptions(options);
+          var decoded = decodeBase64(string, opts.alphabet, opts.lastChunkHandling, undefined);
+          return decoded.out.slice(0, decoded.written);
+        }
+        function toBase64(options) {
+          requireUint8(this, 'Uint8Array.prototype.toBase64');
+          var opts = encodeOptions(options);
+          return encodeBase64(this, opts.alphabet, opts.omitPadding);
+        }
+        function setFromBase64(string, options) {
+          requireUint8(this, 'Uint8Array.prototype.setFromBase64');
+          if (typeof string !== 'string') throw typeError('Uint8Array.prototype.setFromBase64: argument is not a string');
+          var opts = decodeOptions(options);
+          if (this.length === 0) return { read: 0, written: 0 };
+          var decoded = decodeBase64(string, opts.alphabet, opts.lastChunkHandling, this.length);
+          for (var i = 0; i < decoded.written; i++) this[i] = decoded.out[i];
+          return { read: decoded.read, written: decoded.written };
+        }
+        function fromHex(string) {
+          if (typeof string !== 'string') throw typeError('Uint8Array.fromHex: argument is not a string');
+          if (string.length % 2 !== 0) throw syntaxError('Input string must contain hex characters in even length');
+          var out = new U8(string.length / 2);
+          for (var i = 0, j = 0; i < string.length; i += 2) {
+            var hi = hexValue(string.charCodeAt(i));
+            var lo = hexValue(string.charCodeAt(i + 1));
+            if (hi < 0 || lo < 0) throw syntaxError();
+            out[j++] = (hi << 4) | lo;
+          }
+          return out;
+        }
+        function setFromHex(string) {
+          requireUint8(this, 'Uint8Array.prototype.setFromHex');
+          if (typeof string !== 'string') throw typeError('Uint8Array.prototype.setFromHex: argument is not a string');
+          if (string.length % 2 !== 0) throw syntaxError('Input string must contain hex characters in even length');
+          var written = 0;
+          var i = 0;
+          var capacity = this.length;
+          while (i + 1 < string.length && written < capacity) {
+            var hi = hexValue(string.charCodeAt(i));
+            var lo = hexValue(string.charCodeAt(i + 1));
+            if (hi < 0 || lo < 0) throw syntaxError();
+            this[written++] = (hi << 4) | lo;
+            i += 2;
+          }
+          return { read: i, written: written };
+        }
+        function toHex() {
+          requireUint8(this, 'Uint8Array.prototype.toHex');
+          var parts = [];
+          for (var i = 0; i < this.length; i++) parts.push(HEX_BYTE[this[i]]);
+          return parts.join('');
+        }
+        if (define(U8, 'fromBase64', fromBase64)) installed++;
+        if (define(U8, 'fromHex', fromHex)) installed++;
+        if (define(proto, 'toBase64', toBase64)) installed++;
+        if (define(proto, 'toHex', toHex)) installed++;
+        if (define(proto, 'setFromBase64', setFromBase64)) installed++;
+        if (define(proto, 'setFromHex', setFromHex)) installed++;
+      })();
+    } catch (err) { /* ignore */ }
+
+    return installed > 0;
+  }
+
+  /**
+   * Repair `URL.hostname` for dsh-resource: addresses on engines that do not
+   * give non-special schemes an authority. Only installed when
+   * `new URL('dsh-resource://file/probe').hostname` is ''; all other URLs and
+   * all other URL properties keep their native behaviour.
+   */
+  function installDshUrlCompat(g) {
+    var NativeURL = g.URL;
+    if (typeof NativeURL !== 'function' || !NativeURL.prototype) return false;
+    var probe;
+    try { probe = new NativeURL('dsh-resource://file/probe'); } catch (err) { return false; }
+    if (probe.hostname !== '') return false;
+    var proto = NativeURL.prototype;
+    var desc = Object.getOwnPropertyDescriptor(proto, 'hostname');
+    var owner = proto;
+    while (!desc && owner) {
+      owner = Object.getPrototypeOf(owner);
+      desc = owner ? Object.getOwnPropertyDescriptor(owner, 'hostname') : undefined;
+    }
+    if (!desc || typeof desc.get !== 'function') return false;
+    var nativeGet = desc.get;
+    var nativeSet = desc.set;
+    var PREFIX = 'dsh-resource://';
+    function hostFromResourceHref(url) {
+      var href;
+      try { href = url.href; } catch (err) { return ''; }
+      if (typeof href !== 'string' || href.slice(0, PREFIX.length).toLowerCase() !== PREFIX) return '';
+      var rest = href.slice(PREFIX.length);
+      var end = rest.length;
+      for (var i = 0; i < rest.length; i++) {
+        var c = rest.charAt(i);
+        if (c === '/' || c === '?' || c === '#') { end = i; break; }
+      }
+      return rest.slice(0, end).toLowerCase();
+    }
+    function hostname() {
+      var value = nativeGet.call(this);
+      if (value !== '') return value;
+      return hostFromResourceHref(this);
+    }
+    try {
+      Object.defineProperty(owner, 'hostname', {
+        get: hostname,
+        set: nativeSet,
+        enumerable: !!desc.enumerable,
+        configurable: true,
+      });
+    } catch (err) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Engines missing the APIs above cannot run DSH's PDF Worker unmodified:
+   * the Worker has its own global object. Wrap only blob: module Workers and
+   * prepend the same polyfill source to the Worker script, keeping its
+   * options (type, name, credentials) and blob URL semantics intact.
+   */
+  function installDshWorkerCompat(g) {
+    var NativeWorker = g.Worker;
+    if (typeof NativeWorker !== 'function' || NativeWorker.__dshPhoneRemoteCompat) return;
+    var workerPrelude = '(' + installDshLegacyApis.toString() + ')(self);\n';
+
+    function readBlobSource(url) {
+      var xhr = new g.XMLHttpRequest();
+      xhr.open('GET', url, false);
+      xhr.send();
+      var text = xhr.responseText;
+      return typeof text === 'string' ? text : null;
+    }
+    function patchedBlobUrl(url) {
+      var source = readBlobSource(url);
+      if (source === null) return null;
+      var blob = new g.Blob([workerPrelude, source], { type: 'text/javascript' });
+      return g.URL.createObjectURL(blob);
+    }
+    function CompatWorker(url) {
+      if (!(this instanceof CompatWorker)) throw new TypeError("Failed to construct 'Worker': Please use the 'new' operator");
+      var options = arguments.length > 1 ? arguments[1] : undefined;
+      var finalUrl = url;
+      var replacement = null;
+      if (typeof url === 'string' && url.slice(0, 5) === 'blob:' && options && options.type === 'module') {
+        try {
+          replacement = patchedBlobUrl(url);
+          if (replacement) finalUrl = replacement;
+        } catch (err) {
+          if (replacement) { try { g.URL.revokeObjectURL(replacement); } catch (ignore) { /* ignore */ } }
+          replacement = null;
+          finalUrl = url;
+        }
+      }
+      var worker;
+      try {
+        worker = arguments.length > 1
+          ? Reflect.construct(NativeWorker, [finalUrl, options], new.target || CompatWorker)
+          : Reflect.construct(NativeWorker, [finalUrl], new.target || CompatWorker);
+      } catch (err) {
+        if (replacement) { try { g.URL.revokeObjectURL(replacement); } catch (ignore) { /* ignore */ } }
+        throw err;
+      }
+      if (replacement) {
+        // Keep the generated blob URL alive long enough for the Worker to
+        // finish loading (and any late dynamic imports); revoking it on the
+        // first message could race a lazily loaded chunk in the Worker.
+        g.setTimeout(function () {
+          try { g.URL.revokeObjectURL(replacement); } catch (ignore) { /* ignore */ }
+        }, 60000);
+      }
+      return worker;
+    }
+    CompatWorker.prototype = NativeWorker.prototype;
+    try { Object.setPrototypeOf(CompatWorker, NativeWorker); } catch (ignore) { /* ignore */ }
+    CompatWorker.__dshPhoneRemoteCompat = true;
+    try {
+      Object.defineProperty(g, 'Worker', { value: CompatWorker, writable: true, enumerable: false, configurable: true });
+    } catch (err) {
+      try { g.Worker = CompatWorker; } catch (ignore) { /* ignore */ }
+    }
+  }
+
+  var root = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+  if (!root) return;
+  var apisChanged = false;
+  try { apisChanged = installDshLegacyApis(root) === true; } catch (err) {
+    try { console.warn('[phone-remote] legacy API compatibility failed', err); } catch (ignore) { /* ignore */ }
+  }
+  try { installDshUrlCompat(root); } catch (err) {
+    try { console.warn('[phone-remote] URL compatibility failed', err); } catch (ignore) { /* ignore */ }
+  }
+  if (apisChanged) {
+    try { installDshWorkerCompat(root); } catch (err) {
+      try { console.warn('[phone-remote] module Worker compatibility failed', err); } catch (ignore) { /* ignore */ }
+    }
+  }
+})();
+
 window.__ModuleLoader__.load({
   id: 'dsh-plugin-phone-remote',
   factory(require) {

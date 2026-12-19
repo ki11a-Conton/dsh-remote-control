@@ -100,6 +100,19 @@
 
 > 如果未来 DSH 彻底移除 `webServer` 或公开的 `register` 形式，本插件的宿主侧就需要更新（属于 DSH 破坏性变更）；除此之外，DSH 小版本/次版本更新不应再让插件直接报错或拒绝加载。
 
+### 旧手机内核的预览兼容
+
+部分手机的内置浏览器内核较旧（如部分华为设备的 ArkWeb）。DSH 网页端本身能打开，但「工作区文件」里的文本与 PDF 预览会失败：一类是旧内核缺少 PDF 预览所需的新标准内置 API（`Map/WeakMap.getOrInsert*`、`Math.sumPrecise`、`RegExp.escape`、`Promise.try`、`Uint8Array` 的 base64/hex 编解码方法等），另一类是 `dsh-resource:` 这类非特殊 scheme 解析不出 `hostname`。
+
+插件在自己的客户端脚本 `client.js` 里带了一层**特性探测式兼容层**，不改 DSH 宿主、不向网页注入脚本：
+
+- 只有检测到某个标准 API 缺失时才安装它，已存在的原生实现一个都不覆盖；现代浏览器加载后没有任何行为变化。
+- 仅当内核解析 `dsh-resource:` 的 `hostname` 为空时才修正该 getter，其他 URL（`https:`、自定义 scheme、相对地址等）保持原生行为。
+- PDF 在独立的 module Worker 里渲染，主线程的补丁进不去；因此仅当确实缺少上述 API 时，才对 `blob:` + `{ type: 'module' }` 的 PDF Worker 做一层包装，把同一份兼容代码前置到 worker 源码里。其他 Worker（如 classic worker、文件上传/表格等）不处理。
+- 兼容代码都是按标准语义实现的小型 polyfill（`client.js` 顶部的 `installDshPhoneRemoteBrowserCompat`），内核升级后自动退回原生实现，无需移除。
+
+相关测试在 `test/browser-compat.test.mjs`（Node VM 中删除这些 API 并模拟 `URL.hostname` 为空，验证补齐、保持原生实现不变、重复加载幂等），可随 `npm test` 一起跑。真机 ArkWeb 上的最终效果仍建议在对应手机上点一次文本与 PDF 预览确认。
+
 ## 环境要求
 
 **必需**
