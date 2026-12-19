@@ -70,9 +70,12 @@ if (pkg.version !== version || cargo !== version) {
 const head = sh('git', ['rev-parse', 'HEAD']);
 const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
 if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
-const ls = retry(() => spawnSync('git', [...NET, 'ls-remote', 'origin', 'refs/heads/main'], { encoding: 'utf8' }));
-if (ls.status !== 0) fail('ls-remote failed after retries: ' + ls.stderr);
-const remoteHead = ls.stdout.trim().split(/\s+/)[0];
+// "Is HEAD pushed?" -- refresh origin/main with a fetch and compare. A plain
+// ls-remote needs a separate round-trip to GitHub and is flaky on this
+// network; the tracking ref is equally authoritative right after a fetch.
+const fetched = retry(() => spawnSync('git', [...NET, 'fetch', 'origin', 'main'], { encoding: 'utf8' }));
+if (fetched.status !== 0) fail('fetch origin/main failed after retries: ' + fetched.stderr);
+const remoteHead = sh('git', ['rev-parse', 'origin/main']);
 if (remoteHead !== head) fail(`HEAD ${head.slice(0, 7)} is not pushed (origin/main is ${remoteHead.slice(0, 7)})`);
 
 // ---- 2. both platform cores exist and are committed at HEAD ---------------
