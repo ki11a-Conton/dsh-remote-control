@@ -450,14 +450,15 @@ npm test                                           # Node 集成/冒烟测试（
 - 构建产物在 `core/target/`（已忽略）；Cargo 临时文件放在仓库根的 `tmp/`（已忽略）；若仓库根存在 `.cargo/` 缓存会优先使用它。
 - 检查放仓库的路径如含中文/非 ASCII 字符，MinGW 的 `dlltool` 可能无法处理。请优先把仓库放在纯 ASCII 路径（例如 `C:\src\dsh-remote-control`）。如果无法避免，构建脚本会切换到 `rust-lld` + `scripts/dlltool-shim.mjs`，并在编译时重映射本地路径；此时需要同时提供 `-RustupHome <ASCII 的 rustup home>` 与 `-DlltoolShimDir <ASCII 可写目录>`。
 - Rust 核心的环境契约（由 `relay.js` 设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_PHONE_DATA_DIR`（可写数据目录兜底；内核在其下使用 `.runtime/`）。正常使用无需手动设置。
+- **模块声明顺序有讲究（`core/src/main.rs`）：`mod auth;` 必须保持在模块列表最后。** 在本工具链（`rust-lld` + `x86_64-pc-windows-gnu`）下，把 `auth` 放到其它模块之前会生成一个在 `main` 之前就以 `STATUS_ACCESS_VIOLATION` 崩溃的二进制——源码逐字节相同，只挪这一行就好，已双向各验证 3 次。原因是 codegen/链接布局，不是代码问题。调整模块顺序或新增模块后，务必重新跑 `npm test` 并实际启动一次内核（`cargo test` 通过不代表二进制能启动：它构建的是测试 harness）。
 
 ## 测试
 
 ```powershell
-# Rust 单元测试（7 个）：配置归一化、公网 origin 归一化、secret 哈希、配对页转义/fragment 脚本、公网页隐藏访问码表单、新旧隧道字段兼容、多隧道与入口标签归一化
+# Rust 单元测试（33 个）：config 归一化/secret 哈希（7）、配对页渲染（2）、以及 request.rs 里 26 个请求分类与转发逻辑的安全决策测试（跨站判定、公网入口判定、锁定键、token 校验、Location 重写、转发头剥离等）
 pwsh -NoProfile -File scripts/test-rust.ps1
 
-# Node 冒烟/集成测试（8 个，使用 bin/dsh-remote-core.exe / bin/dsh-remote-core-linux-x64）
+# Node 冒烟/集成测试（17 个，使用 bin/dsh-remote-core.exe / bin/dsh-remote-core-linux-x64）
 npm test
 ```
 
@@ -552,7 +553,11 @@ dsh-remote-control/
 ├─ core/
 │  ├─ Cargo.toml / Cargo.lock   依赖锁定（Windows 依赖使用 target.'cfg(windows)'，Unix 使用 libc）
 │  └─ src/
-│     ├─ main.rs                HTTP/WS 反代、配对鉴权、票据、管理 API、状态
+│     ├─ main.rs                共享类型（App 等）、监听循环、状态文件、启动
+│     ├─ request.rs             请求分类与转发决策（纯函数，含单元测试）
+│     ├─ auth.rs                配对/鉴权/票据/管理 API/请求入口路由
+│     ├─ proxy.rs               HTTP 与 WebSocket 反代
+│     ├─ state.rs               配置/状态持久化、地址发现
 │     ├─ config.rs              配置/状态序列化与归一化
 │     ├─ pages.rs               配对页/错误页渲染
 │     └─ tunnel.rs              隧道监督脚本子进程、进程组/父进程看护（Windows/Unix 分支）
@@ -567,7 +572,8 @@ dsh-remote-control/
 │  ├─ rust-env.ps1              Windows 构建/测试共享环境初始化
 │  └─ dlltool-shim.mjs          非 ASCII 路径下的 dlltool 兼容层
 ├─ test/
-│  ├─ rust-core.smoke.test.mjs  Rust 内核 + 隧道生命周期测试
+│  ├─ rust-core.smoke.test.mjs  Rust 内核 + 隧道生命周期 + 状态回退测试
+│  ├─ browser-compat.test.mjs   旧内核预览兼容层测试
 │  ├─ wrapper.smoke.test.mjs    Node 包装器 + 假 DSH 宿主测试
 │  └─ wrapper.compat.test.mjs   DSH 0.2.x / 0.3.x 票据通道与清单兼容测试
 ├─ examples/
