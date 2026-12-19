@@ -6,6 +6,11 @@
  * codes, the access code and paired devices. On phone pages (served through
  * the proxy) the section is not registered: the phone does not need the admin
  * surface.
+ *
+ * The module itself IS served to phone pages (it ships as top-level code in
+ * the host's /plugins/?? combo), which is what lets the file-preview
+ * compatibility layer below run there. Only the settings section is
+ * desktop-only.
  */
 
 /*
