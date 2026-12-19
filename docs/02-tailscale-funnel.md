@@ -134,11 +134,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 
 ## 6. 第四步：把 Funnel URL 填进插件配置
 
-1. 先**完全退出 DSH Desktop**（Linux 先停掉 `dsh web`），避免编辑时配置被内核写回。
-2. 备份并编辑配置文件：
-   - Windows：`%USERPROFILE%\.dsh\remote-control-config.json`
-   - Linux：`$DSH_HOME/remote-control-config.json`（通常是 `~/.dsh/remote-control-config.json`）
-3. 在 `config` 对象里给 `publicBaseUrls` **追加** Funnel URL（保留已有内容；例如保留局域网不需要写进 `publicBaseUrls`，但已有其它公网入口要保留）：
+按[总览 · 修改配置的标准流程](README.md#41-配置文件)操作（退出 DSH → 备份 → 合并 → 校验 → 重启）。本渠道只需要把 Funnel URL **追加**进 `publicBaseUrls`：
 
 ```json
 {
@@ -150,16 +146,15 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 }
 ```
 
-> 上面只展示了需要改的字段片段，**不要用它覆盖整个配置文件**；用文本编辑器/JSON 合并方式把 URL 加到现有 `publicBaseUrls` 数组。`publicLabels` 不需要配：`*.ts.net` 会自动显示为「外网入口 · Tailscale Funnel」。如果 Funnel URL 使用的是自定义域名（一般不会），可自行加 `"publicLabels": {"host": "Tailscale Funnel"}`。
+- 这是片段，不是整份文件：保留已有的其它公网入口和 `accessCode`、`tunnels` 等字段。
+- `publicLabels` 不需要配：`*.ts.net` 会自动显示为「外网入口 · Tailscale Funnel」。
+- 字段含义见 [README → 配置说明](../README.md#配置说明)。
 
-4. 校验 JSON 合法后保存（Windows：`Get-Content ... | ConvertFrom-Json`；Linux：`python3 -m json.tool ...`）。
-5. 重新启动 DSH Desktop / `dsh web`，等待几秒。
-6. 打开 **设置 → 远程控制**，应出现新条目 **外网入口 · Tailscale Funnel**，带二维码/一次性链接。
+重启后在 **设置 → 远程控制** 应出现 **外网入口 · Tailscale Funnel**。
 
 > Tailscale Funnel 由 Tailscale 服务自身维护，**不需要**在插件里配置 `tunnelScript`/`tunnels`；因此状态接口里的 `tunnel.active` 对它是 `false`（这是正常的，不代表失败）。验收请看 `tailscale funnel status` 和公网 URL。
 
 ---
-
 ## 7. 第五步：手机配对（首次需要，换入口也要重扫）
 
 1. 在面板上找到 **外网入口 · Tailscale Funnel**，点一次「刷新」生成最新二维码。
@@ -235,12 +230,12 @@ Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<h
 
 ## 11. 安全提醒
 
+- 通用规则（公网只接受一次性 token、不开 `allowPublicAccessCode`、二维码不外传、手机丢失如何在面板移除设备）统一见[总览 · 安全默认值](README.md#42-安全默认值)，这里只列 Funnel 特有的。
+
 - **Funnel URL 是公网可达的**：任何人知道地址都能打开配对页；不要分享二维码/一次性链接。公网只接受高熵一次性 token（`allowPublicAccessCode` 默认关闭，别打开）。
 - Tailscale Funnel 在 Tailscale 边缘终止 TLS；它是你的网络代理，和 Cloudflare 类似，流量会经过服务商。请按你的隐私需求选择。
 - 不要在公网暴露 DSH 的其它端口；Funnel 只发布 18765。
-- 手机丢失：在 DSH 面板移除设备；必要时改 `accessCode` 并重启 DSH（虽然公网不用访问码，但局域网入口会用到）。
 - 在 Tailscale 管理后台启用 2FA，定期清理不用的设备；不用时用带 `off` 的原命令或控制台关闭 Funnel。**不要**直接 `tailscale funnel reset`，除非确认这台机器没有其它 Funnel 服务（reset 会清除全部 Funnel 配置）。
-- 不要把 Funnel URL + 二维码截图发群；一次性链接只在 30 分钟内有效，但仍可能被抢先用。
 
 ---
 

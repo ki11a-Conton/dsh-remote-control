@@ -233,7 +233,7 @@ touch /opt/dsh-remote/logs/.write-test && rm /opt/dsh-remote/logs/.write-test &&
 
 ### 6.2 修改插件配置
 
-**先完全退出 DSH**（Windows 托盘退出；Linux 停 `dsh web`），备份配置文件。把下面字段**合并**到现有配置的 `config` 对象里（保留其它字段）：
+按[总览 · 修改配置的标准流程](README.md#41-配置文件)操作。本渠道要填的字段如下（**片段，不是整份文件**）。
 
 **Windows**：`%USERPROFILE%\.dsh\remote-control-config.json`
 
@@ -279,14 +279,11 @@ touch /opt/dsh-remote/logs/.write-test && rm /opt/dsh-remote/logs/.write-test &&
 }
 ```
 
-说明：
+本渠道特有的注意点（字段含义见 [README → 配置说明](../README.md#配置说明)）：
 
-- 这里用 `tunnels` 数组添加**附加隧道**；如果你已经在用 `tunnelScript` 配了 VPS 隧道，可以同时保留，互不冲突。如果只配这一条，也可以用 `tunnelScript` + `tunnelPwsh`（那样不使用 `tunnels`）。
-- `publicLabels` 可选；不写时，自定义域名通常会按主机名显示，写了更好辨认。
-- Windows JSON 里的路径反斜杠要双写；`pwsh` 用 `(Get-Command pwsh).Source` 查到的绝对路径。
-- `publicBaseUrls` 里保留其它入口（如同时配了 Tailscale），只追加 `https://dsh.example.com`。
-- 保存前验证 JSON 合法性。
-
+- 这里用 `tunnels` 数组添加**附加隧道**。如果已经在用 `tunnelScript` 配了 VPS 隧道，两者可以并存，互不冲突；只配这一条时也可以直接用 `tunnelScript` + `tunnelPwsh`。
+- `pwsh` 用 `(Get-Command pwsh).Source` 查到的绝对路径；Windows JSON 路径反斜杠双写。
+- `publicBaseUrls` 里保留其它入口，只追加 `https://dsh.example.com`。
 ### 6.3 重启 DSH 并检查
 
 重新启动 DSH Desktop / `dsh web`，等 10–15 秒（cloudflared 首次连接可能需要几秒）。检查：
@@ -372,6 +369,8 @@ touch /opt/dsh-remote/logs/.write-test && rm /opt/dsh-remote/logs/.write-test &&
 
 ## 11. 安全提醒
 
+- 通用规则（公网只接受一次性 token、不开 `allowPublicAccessCode`、二维码不外传、定期清理已配对设备）统一见[总览 · 安全默认值](README.md#42-安全默认值)，这里只列 Cloudflare 特有的。
+
 - **无需开放任何入站端口**：只允许电脑**出站**访问 Cloudflare；不要把 18765 或任何本地端口映射到公网。
 - Cloudflare 终止 TLS，能接触请求内容（与 Tailscale Funnel 类似）；Cloudflare 账号请开启 2FA。
 - 保护好这些文件，**不要提交到 Git、不要发聊天**：
@@ -380,7 +379,6 @@ touch /opt/dsh-remote/logs/.write-test && rm /opt/dsh-remote/logs/.write-test &&
   - Zero Trust 面板的 connector token
 - 面板 token 与凭据泄露后，别人可以用你的隧道接入；泄露时立刻在 Cloudflare 后台删除/重建隧道或轮换 token。
 - 不要给隧道配置其它端口/其它本地服务；`config.yml` 只保留 `dsh.example.com -> http://127.0.0.1:18765` 和兜底 404。
-- 公网入口只接受一次性二维码 token（`allowPublicAccessCode` 保持 `false`）；不要分享二维码/链接；定期清理已配对设备。
 - 想再加一层保护可以在 Cloudflare 前面启用 **Cloudflare Access**（Zero Trust → Access → Applications），但需要额外登录流程；启用前先确认手机端可正常完成 Access + DSH 两步配对。不是必须。
 - 免费子域名/合租域名可能被原持有人回收或修改 DNS；正式长期使用建议自己买域名并把 NS 放在自己的 Cloudflare 账号下。
 

@@ -167,13 +167,21 @@ curl -s "http://127.0.0.1:<端口>/__remote_control__/status" | python3 -m json.
 
 - Windows：`%USERPROFILE%\.dsh\remote-control-config.json`
 - Linux：`$DSH_HOME/remote-control-config.json`（没设 `DSH_HOME` 时通常是 `~/.dsh/remote-control-config.json`）
-- 首次启动 DSH 后自动生成。**修改前先完全退出 DSH 并备份该文件**，改完再启动；JSON 必须合法（Windows 可用 `Get-Content ... | ConvertFrom-Json` 验证，Linux 用 `python3 -m json.tool`）。
-- 字段都在顶层 `config` 对象里。**不要整份覆盖**：保留已有的 `accessCode`、`tunnels` 等字段，只把需要的字段合并进去。路径里的反斜杠在 JSON 中要写成 `\\`。
+- **每个字段的含义、默认值和取值范围只在一份地方维护：[README → 配置说明](../README.md#配置说明)。** 各入口手册只给出该渠道要填的示例值，不重复解释字段。
+- 字段都在顶层 `config` 对象里。
+
+**修改配置的标准流程**（各入口手册都引用这里，不再重复）：
+
+1. **完全退出 DSH**（Windows 从托盘退出；Linux 停掉 `dsh web`），避免编辑时被内核写回。
+2. **备份**配置文件，例如 `Copy-Item remote-control-config.json remote-control-config.json.bak`。
+3. **合并，不要覆盖**：手册里的 JSON 都只是「需要改的片段」，用编辑器把字段合并进现有文件，保留 `accessCode`、`tunnels` 等已有字段。Windows 路径里的反斜杠要写成 `\\`。
+4. **校验 JSON**：Windows `Get-Content <文件> -Raw | ConvertFrom-Json`；Linux `python3 -m json.tool <文件>`。
+5. **重新启动 DSH**，等几秒再看面板/状态接口是否生效。
+
 - 状态文件 `remote-control-state.json` 保存配对设备和令牌；不要在公开场合分享。删除它所有手机都需要重新配对。若 `.dsh` 对内核不可写，内核会自动改用插件目录下的 `.runtime/remote-control-state.json`，并在下次启动合并两处设备；极少数情况下还可能回退到系统临时目录。**实际使用哪个文件以状态接口的 `statePath` 为准**。
   - **只移除某台手机**：在设置面板的「已配对设备」里点移除（最安全，不需要碰文件）。
-  - **重置全部配对**：先完全退出 DSH，再按 `statePath` 删除实际状态文件；如果主目录与插件 `.runtime/` 两处都有状态文件，建议两处都删（或至少删除 `statePath` 指向的那个），重启 DSH 后重新配对。只删主目录文件可能删不到 `.runtime` 里的设备。
-
-### 4.2 安全默认值（不要随便改）
+  - **重置全部配对**：先完全退出 DSH，再按 `statePath` 删除实际状态文件；如果主目录与插件 `.runtime/` 两处都有状态文件，建议两处都删（或至少删除 `statePath` 指向的那个），重启 DSH 后重新配对。只删主目录文件可能删不到 `.runtime/` 里的设备。
+### 4.2 安全默认值
 
 - 公网入口必须走 **HTTPS**（Tailscale Funnel、Cloudflare Tunnel、或你自己 VPS 上的 nginx + 证书）。**不要**把 18765 端口用明文 HTTP 直接端口映射到公网。
 - `allowPublicAccessCode` 保持 `false`：公网只接受高熵、一次性的二维码 token。

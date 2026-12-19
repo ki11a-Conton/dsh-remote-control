@@ -300,7 +300,7 @@ REMOTE_PORT="${DSH_TUNNEL_REMOTE_PORT:-18766}"  # 与 nginx 的 proxy_pass 一�
 
 ### 3.3 修改插件配置
 
-**先完全退出 DSH**（Windows 托盘退出；Linux 停掉 `dsh web`），备份配置文件，然后把下面的字段**合并**进现有配置的 `config` 对象。
+按[总览 · 修改配置的标准流程](README.md#41-配置文件)操作。本渠道要填的字段如下（**片段，不是整份文件**）。
 
 Windows 配置 `%USERPROFILE%\.dsh\remote-control-config.json`：
 
@@ -336,16 +336,11 @@ Linux 配置 `$DSH_HOME/remote-control-config.json`：
 }
 ```
 
-注意事项：
+本渠道特有的注意点（字段含义见 [README → 配置说明](../README.md#配置说明)）：
 
-- **只示例了要改的字段**，不要把整份文件替换成上面这样；保留已有的 `enabled`、`port`、`accessCode`、其它 `publicBaseUrls`/`tunnels` 等。
-- JSON 中的 Windows 路径反斜杠要双写：`C:\\dsh-remote\\start-tunnel.ps1`。
 - 如果 `publicBaseUrls` 已有其它入口，数组里保留它们并追加这个域名。
-- 你已经有一个主隧道用 `tunnelScript` 时，第二个隧道应放进 `tunnels` 数组（每项 `{name, script, pwsh}`）；只配这一个 VPS 时用 `tunnelScript` 即可。
-- 改完用 JSON 工具校验；重启 DSH。
-- **只配一个公网入口时不需要额外加 `tunnels`**；`tunnelScript` 就是主隧道。
-- 端口：`port` 是电脑本机插件端口（默认 18765）；`$RemotePort`/nginx 的 18766 是 VPS 端隧道入口端口，两者不要混淆。
-
+- **已经有一个主隧道在用 `tunnelScript`**（例如同时配了别的渠道）：把这条 VPS 隧道放进 `tunnels` 数组（`{name, script, pwsh}`），不要覆盖主隧道。只配这一个 VPS 时直接用 `tunnelScript`。
+- 端口不要混淆：`port` 是电脑本机插件端口（默认 18765）；`$RemotePort` / nginx 的 18766 是 VPS 端隧道入口端口。
 ### 3.4 启动并确认隧道被插件拉起
 
 重新启动 DSH Desktop / `dsh web`，等待 10–15 秒（首次 SSH 连接 + 插件拉起需要几秒）。检查：
