@@ -202,7 +202,10 @@ fn is_loopback_peer(peer: std::net::SocketAddr) -> bool {
     peer.ip().is_loopback()
 }
 
-fn is_public_request(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr) -> bool {
+/// Whether the request arrived through a public entry. Tunnelled requests come
+/// from the loopback proxy with forwarding headers; direct requests are matched
+/// on their Host header against the configured public origins.
+fn is_public_request(public_entries: &[PublicEntry], headers: &HeaderMap, peer: std::net::SocketAddr) -> bool {
     let forwarded = !header_str(headers, "x-forwarded-for").trim().is_empty()
         || !header_str(headers, "cf-connecting-ip").trim().is_empty();
     if is_loopback_peer(peer) && forwarded {
@@ -213,7 +216,7 @@ fn is_public_request(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr)
         return false;
     }
     let host_no_port = host.split(':').next().unwrap_or(&host).to_string();
-    app.public_entries.iter().any(|entry| {
+    public_entries.iter().any(|entry| {
         let pub_host = entry.host.to_lowercase();
         let pub_no_port = pub_host.split(':').next().unwrap_or(&pub_host).to_string();
         host == pub_host || host_no_port == pub_no_port
@@ -221,10 +224,10 @@ fn is_public_request(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr)
 }
 
 /// (access_code_enabled, public_only)
-fn pair_page_options(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr) -> (bool, bool) {
-    let public = is_public_request(app, headers, peer);
-    let code_enabled = app.config.access_code_enabled && (!public || app.config.allow_public_access_code);
-    let public_only = public && app.config.access_code_enabled && !app.config.allow_public_access_code;
+fn pair_page_options(public_entries: &[PublicEntry], config: &Config, headers: &HeaderMap, peer: std::net::SocketAddr) -> (bool, bool) {
+    let public = is_public_request(public_entries, headers, peer);
+    let code_enabled = config.access_code_enabled && (!public || config.allow_public_access_code);
+    let public_only = public && config.access_code_enabled && !config.allow_public_access_code;
     (code_enabled, public_only)
 }
 
@@ -650,8 +653,8 @@ fn lan_pair_url(app: &App, address: &str, token: &str) -> String {
     format!("http://{host}:{}{NS}/pair#t={token}", app.bound_port)
 }
 
-fn has_current_dsh_cookie(app: &App, cookie: &str) -> bool {
-    let name = format!("dsh-auth-{}", b64url_sha256(&app.upstream.authority));
+fn has_current_dsh_cookie(upstream_authority: &str, cookie: &str) -> bool {
+    let name = format!("dsh-auth-{}", b64url_sha256(upstream_authority));
     cookie.split(';').any(|piece| piece.trim().starts_with(&format!("{name}=")))
 }
 
@@ -888,7 +891,7 @@ async fn get_ticket(app: &Arc<App>, force: bool) -> String {
 }
 
 async fn with_ticket(app: &Arc<App>, raw: &str, cookie: &str, force: bool) -> String {
-    if !force && has_current_dsh_cookie(app, cookie) {
+    if !force && has_current_dsh_cookie(&app.upstream.authority, cookie) {
         return raw.to_string();
     }
     let token = get_ticket(app, force).await;
@@ -1014,7 +1017,7 @@ async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBody
 // ---------------------------------------------------------------------------
 
 fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: Option<&str>, locked: bool, status: StatusCode) -> Response<BoxBodyType> {
-    let (access_code_enabled, public_only) = pair_page_options(app, headers, peer);
+    let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, headers, peer);
     let opts = PairPageOptions {
         access_code_enabled,
         public_only,
@@ -1025,8 +1028,10 @@ fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr
     html_response(status, pair_page(&opts), true)
 }
 
-fn token_valid(app: &App, token: &str) -> bool {
-    let state = app.state.lock().unwrap();
+/// A pair token is valid while it is non-empty, unexpired and matches in
+/// constant time. Expired or already-rotated tokens are rejected.
+fn token_valid(state: &Mutex<State>, token: &str) -> bool {
+    let state = state.lock().unwrap();
     !state.pair_token.is_empty() && state.pair_expires_at > now_ms() && safe_equal(token, &state.pair_token)
 }
 
@@ -1067,7 +1072,7 @@ async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net::SocketAdd
         if token.is_empty() {
             return pair_page_response(&app, req.headers(), peer, None, false, StatusCode::OK);
         }
-        if !token_valid(&app, &token) {
+        if !token_valid(&app.state, &token) {
             return html_response(
                 StatusCode::GONE,
                 html_for_error(
@@ -1098,7 +1103,7 @@ async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net::SocketAdd
     let (token, code) = parse_pair_body(&content_type, &bytes);
 
     if !token.is_empty() {
-        if !token_valid(&app, &token) {
+        if !token_valid(&app.state, &token) {
             return html_response(
                 StatusCode::GONE,
                 html_for_error(
@@ -1114,7 +1119,7 @@ async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net::SocketAdd
         return complete_pairing(&app, &headers);
     }
 
-    let (access_code_enabled, public_only) = pair_page_options(&app, &headers, peer);
+    let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, &headers, peer);
     let ip = client_ip(&headers, peer);
     if locked_until(&app, &ip).is_some() {
         return pair_page_response(
@@ -1187,7 +1192,7 @@ async fn handle_phone(mut req: Request<Incoming>, peer: std::net::SocketAddr, ap
         }
         let token = query_param(query.as_deref(), "t").unwrap_or_default();
         if !token.is_empty() {
-            if !token_valid(&app, &token) {
+            if !token_valid(&app.state, &token) {
                 return html_response(
                     StatusCode::GONE,
                     html_for_error(
@@ -1242,7 +1247,7 @@ async fn handle_phone(mut req: Request<Incoming>, peer: std::net::SocketAddr, ap
 // HTTP proxy
 // ---------------------------------------------------------------------------
 
-fn forwarded_headers(app: &App, source: &HeaderMap, cookie: &str) -> HeaderMap {
+fn forwarded_headers(upstream: &Upstream, source: &HeaderMap, cookie: &str) -> HeaderMap {
     let mut out = HeaderMap::new();
     let had_origin = source.contains_key(ORIGIN);
     let hop = [
@@ -1256,7 +1261,7 @@ fn forwarded_headers(app: &App, source: &HeaderMap, cookie: &str) -> HeaderMap {
         }
         out.append(name.clone(), value.clone());
     }
-    if let Ok(v) = HeaderValue::from_str(&app.upstream.host) {
+    if let Ok(v) = HeaderValue::from_str(&upstream.host) {
         out.insert(HOST, v);
     }
     if !cookie.is_empty() {
@@ -1265,7 +1270,7 @@ fn forwarded_headers(app: &App, source: &HeaderMap, cookie: &str) -> HeaderMap {
         }
     }
     if had_origin {
-        if let Ok(v) = HeaderValue::from_str(&app.upstream.origin) {
+        if let Ok(v) = HeaderValue::from_str(&upstream.origin) {
             out.insert(ORIGIN, v);
         }
     }
@@ -1358,7 +1363,7 @@ async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBodyTy
             Some(uri) => uri,
             None => return server_error("DSH 上游不可用", "请求路径无效。"),
         };
-        let fwd = forwarded_headers(&app, &headers, &cookie);
+        let fwd = forwarded_headers(&app.upstream, &headers, &cookie);
         let mut up_req = Request::builder()
             .method(method.clone())
             .uri(uri)
@@ -2040,5 +2045,418 @@ async fn main() {
     // Keep the process alive. The listener tasks and tunnel task do the work.
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
+    }
+}
+// ---------------------------------------------------------------------------
+// Unit tests for the request-classification and forwarding logic.
+//
+// These functions decide who may pair, which requests count as "public"
+// (access code refused), and what reaches the upstream. They were previously
+// covered only end-to-end through a real socket by the Node integration
+// tests; these tests pin the security decisions directly.
+// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.append(*name, HeaderValue::from_str(value).unwrap());
+        }
+        map
+    }
+
+    fn public_entries(urls: &[&str]) -> Vec<PublicEntry> {
+        build_public_entries(&Config {
+            public_base_urls: urls.iter().map(|s| s.to_string()).collect(),
+            ..Config::default()
+        })
+    }
+
+    fn peer(ip: [u8; 4]) -> std::net::SocketAddr {
+        std::net::SocketAddr::from((std::net::Ipv4Addr::from(ip), 40000))
+    }
+
+    // --- is_cross_site: the CSRF fence for state-changing requests ---------
+
+    #[test]
+    fn cross_site_rejects_cross_site_fetch_metadata() {
+        assert!(is_cross_site(&headers(&[("sec-fetch-site", "cross-site")])));
+        // Case-insensitive like the Fetch spec.
+        assert!(is_cross_site(&headers(&[("sec-fetch-site", "Cross-Site")])));
+    }
+
+    #[test]
+    fn cross_site_accepts_missing_and_same_origin_metadata() {
+        // No Sec-Fetch-Site and no Origin: an old client, not an attack.
+        assert!(!is_cross_site(&headers(&[])));
+        assert!(!is_cross_site(&headers(&[("sec-fetch-site", "same-origin")])));
+        assert!(!is_cross_site(&headers(&[("sec-fetch-site", "none")])));
+    }
+
+    #[test]
+    fn cross_site_compares_origin_host_and_port_against_host_header() {
+        let same = headers(&[("host", "example.com"), ("origin", "https://example.com")]);
+        assert!(!is_cross_site(&same));
+        let other_host = headers(&[("host", "example.com"), ("origin", "https://evil.example")]);
+        assert!(is_cross_site(&other_host));
+        // A different port is a different origin.
+        let other_port = headers(&[("host", "example.com:8443"), ("origin", "https://example.com:9443")]);
+        assert!(is_cross_site(&other_port));
+        // Host comparison is case-insensitive.
+        let case = headers(&[("host", "EXAMPLE.com:8443"), ("origin", "https://example.com:8443")]);
+        assert!(!is_cross_site(&case));
+    }
+
+    // `is_cross_site` must also refuse non-http(s) schemes and unparseable
+    // origins rather than treat them as same-origin.
+    #[test]
+    fn cross_site_rejects_non_http_schemes_and_garbage_origins() {
+        assert!(is_cross_site(&headers(&[("host", "a.test"), ("origin", "chrome-extension://abc")])));
+        assert!(is_cross_site(&headers(&[("host", "a.test"), ("origin", "not a url")])));
+    }
+
+    /// `Origin: null` is what Chromium sends for a no-referrer same-origin
+    /// form POST, but a genuinely cross-site sandboxed page sends it too, so it
+    /// is only trusted alongside explicit same-origin metadata.
+    #[test]
+    fn cross_site_null_origin_is_trusted_only_with_same_origin_metadata() {
+        assert!(!is_cross_site(&headers(&[("sec-fetch-site", "same-origin"), ("origin", "null")])));
+        assert!(is_cross_site(&headers(&[("origin", "null")])));
+        assert!(is_cross_site(&headers(&[("sec-fetch-site", "cross-site"), ("origin", "null")])));
+    }
+
+    /// The pairing POST is deliberately more permissive: WebKit (iOS) sends
+    /// `Origin: null` and omits Sec-Fetch metadata for its form post. Pairing
+    /// is still safe because it requires the one-time token or the access code.
+    #[test]
+    fn pair_cross_site_allows_webkit_null_origin_but_keeps_explicit_cross_site() {
+        assert!(!is_cross_site_pair(&headers(&[("origin", "null")])));
+        assert!(!is_cross_site_pair(&headers(&[("sec-fetch-site", "same-origin"), ("origin", "null")])));
+        assert!(is_cross_site_pair(&headers(&[("sec-fetch-site", "cross-site")])));
+        let other = headers(&[("host", "a.test"), ("origin", "https://evil.example")]);
+        assert!(is_cross_site_pair(&other));
+    }
+
+    // --- is_navigation: which unauthenticated requests get the pair page ---
+
+    #[test]
+    fn navigation_is_get_or_head_that_looks_like_a_document() {
+        let html = headers(&[("accept", "text/html,application/xhtml+xml")]);
+        assert!(is_navigation(&Method::GET, &html, "/"));
+        assert!(is_navigation(&Method::HEAD, &html, "/"));
+        assert!(is_navigation(&Method::GET, &html, "/some/deep/link"));
+        assert!(is_navigation(&Method::GET, &headers(&[]), "/"));
+        assert!(is_navigation(&Method::GET, &headers(&[]), "/index.html"));
+        // API calls, static assets and writes are not navigation.
+        assert!(!is_navigation(&Method::GET, &headers(&[("accept", "application/json")]), "/api/session/list"));
+        assert!(!is_navigation(&Method::GET, &headers(&[("accept", "*/*")]), "/assets/app.js"));
+        assert!(!is_navigation(&Method::POST, &html, "/"));
+        assert!(!is_navigation(&Method::DELETE, &html, "/"));
+    }
+
+    #[test]
+    fn websocket_upgrade_requires_both_upgrade_header_and_key() {
+        assert!(is_websocket_upgrade(&headers(&[("upgrade", "websocket"), ("sec-websocket-key", "x")])));
+        assert!(is_websocket_upgrade(&headers(&[("upgrade", "WebSocket"), ("sec-websocket-key", "x")])));
+        assert!(!is_websocket_upgrade(&headers(&[("upgrade", "websocket")])));
+        assert!(!is_websocket_upgrade(&headers(&[("sec-websocket-key", "x")])));
+        assert!(!is_websocket_upgrade(&headers(&[("upgrade", "h2c"), ("sec-websocket-key", "x")])));
+    }
+
+    // --- is_public_request / pair_page_options: access-code gate ----------
+    //
+    // A public entry must never accept the 6-digit access code. "Public" is
+    // decided by (a) a loopback proxy peer that forwarded client headers, or
+    // (b) a Host header naming a configured public origin.
+
+    #[test]
+    fn public_request_detects_tunnelled_loopback_with_forwarding_headers() {
+        let entries = public_entries(&["https://remote.example.com"]);
+        let xff = headers(&[("x-forwarded-for", "203.0.113.9")]);
+        let cf = headers(&[("cf-connecting-ip", "203.0.113.9")]);
+        assert!(is_public_request(&entries, &xff, peer([127, 0, 0, 1])));
+        assert!(is_public_request(&entries, &cf, peer([127, 0, 0, 1])));
+        // Loopback WITHOUT forwarding headers is a local client (the desktop).
+        assert!(!is_public_request(&entries, &headers(&[]), peer([127, 0, 0, 1])));
+    }
+
+    #[test]
+    fn public_request_matches_configured_host_even_from_a_lan_peer() {
+        let entries = public_entries(&["https://remote.example.com", "https://host.withport.example:8443"]);
+        let lan = peer([192, 168, 1, 50]);
+        assert!(is_public_request(&entries, &headers(&[("host", "remote.example.com")]), lan));
+        // Host comparison is case-insensitive and tolerates a default port.
+        assert!(is_public_request(&entries, &headers(&[("host", "REMOTE.EXAMPLE.COM")]), lan));
+        // A non-default port must match the configured one.
+        assert!(is_public_request(&entries, &headers(&[("host", "host.withport.example:8443")]), lan));
+        // Unrelated hosts (the LAN IP, another site) are not public.
+        assert!(!is_public_request(&entries, &headers(&[("host", "192.168.1.50:18765")]), lan));
+        assert!(!is_public_request(&entries, &headers(&[("host", "other.example.com")]), lan));
+        assert!(!is_public_request(&entries, &headers(&[]), lan));
+    }
+
+    /// Forwarding headers alone must NOT make a non-loopback peer "public":
+    /// a phone on the LAN can send `X-Forwarded-For` itself, and that must not
+    /// let it dodge (or be pushed into) the access-code path.
+    #[test]
+    fn public_request_ignores_forwarding_headers_from_a_non_loopback_peer() {
+        let entries = public_entries(&["https://remote.example.com"]);
+        let lan = peer([192, 168, 1, 50]);
+        let spoofed = headers(&[("host", "192.168.1.50:18765"), ("x-forwarded-for", "203.0.113.9")]);
+        assert!(!is_public_request(&entries, &spoofed, lan));
+    }
+
+    #[test]
+    fn pair_page_options_gate_the_access_code_on_public_entries() {
+        let entries = public_entries(&["https://remote.example.com"]);
+        let public_h = headers(&[("host", "remote.example.com")]);
+        let lan_h = headers(&[("host", "192.168.1.50:18765")]);
+        let any = peer([192, 168, 1, 50]);
+
+        // Default config: code enabled, not allowed on public entries.
+        let cfg = Config::default();
+        assert_eq!(pair_page_options(&entries, &cfg, &lan_h, any), (true, false));
+        assert_eq!(pair_page_options(&entries, &cfg, &public_h, any), (false, true));
+
+        // Opt-in: code accepted everywhere.
+        let opt_in = Config { allow_public_access_code: true, ..Config::default() };
+        assert_eq!(pair_page_options(&entries, &opt_in, &public_h, any), (true, false));
+
+        // Code disabled entirely: nothing is offered anywhere.
+        let off = Config { access_code_enabled: false, ..Config::default() };
+        assert_eq!(pair_page_options(&entries, &off, &lan_h, any), (false, false));
+        assert_eq!(pair_page_options(&entries, &off, &public_h, any), (false, false));
+    }
+
+    // --- client_ip: what the lockout is keyed on ---------------------------
+
+    #[test]
+    fn client_ip_prefers_forwarded_headers_and_normalises_ipv4_mapped_v6() {
+        let loopback = std::net::SocketAddr::from(([127, 0, 0, 1], 1));
+        assert_eq!(client_ip(&headers(&[]), loopback), "127.0.0.1");
+        assert_eq!(client_ip(&headers(&[("x-forwarded-for", "203.0.113.9")]), loopback), "203.0.113.9");
+        // The last hop is the one our own proxy added: that is the client.
+        assert_eq!(
+            client_ip(&headers(&[("x-forwarded-for", "10.0.0.1, 203.0.113.9")]), loopback),
+            "203.0.113.9"
+        );
+        assert_eq!(client_ip(&headers(&[("cf-connecting-ip", "198.51.100.7")]), loopback), "198.51.100.7");
+        // X-Forwarded-For wins over CF-Connecting-IP when both are present.
+        assert_eq!(
+            client_ip(&headers(&[("x-forwarded-for", "203.0.113.9"), ("cf-connecting-ip", "198.51.100.7")]), loopback),
+            "203.0.113.9"
+        );
+        // Empty / whitespace-only forwarding headers fall back to the peer.
+        assert_eq!(client_ip(&headers(&[("x-forwarded-for", "  ")], ), loopback), "127.0.0.1");
+        // IPv4-mapped IPv6 peers are reported as plain IPv4 so lockout keys match.
+        // `SocketAddr` wants the mapped address bracketed; the IP itself is v4-mapped v6.
+        let mapped: std::net::SocketAddr = "[::ffff:192.0.2.10]:5000".parse().unwrap();
+        assert_eq!(client_ip(&headers(&[]), mapped), "192.0.2.10");
+    }
+
+    // --- parse_cookie_header / refresh_device_cookie -----------------------
+
+    #[test]
+    fn cookie_parsing_matches_the_exact_name_and_keeps_the_value_intact() {
+        let raw = "a=1; dsh_rc_device=abc.def-_123; other=dsh_rc_device=fake; ";
+        assert_eq!(parse_cookie_header(raw, "dsh_rc_device").as_deref(), Some("abc.def-_123"));
+        assert_eq!(parse_cookie_header("dsh_rc_device=x", "dsh_rc_device").as_deref(), Some("x"));
+        assert_eq!(parse_cookie_header("dsh_rc_deviceX=y", "dsh_rc_device"), None);
+        assert_eq!(parse_cookie_header("other=1", "dsh_rc_device"), None);
+        assert_eq!(parse_cookie_header("", "dsh_rc_device"), None);
+        // The first occurrence wins, as browsers send the most specific path first.
+        assert_eq!(parse_cookie_header("dsh_rc_device=one; dsh_rc_device=two", "dsh_rc_device").as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn device_cookie_is_reissued_httponly_lax_with_the_configured_max_age() {
+        let h = headers(&[("cookie", "dsh_rc_device=id.secret")]);
+        let set = refresh_device_cookie(&h, 30).unwrap();
+        assert!(set.starts_with("dsh_rc_device=id.secret; Path=/; HttpOnly; SameSite=Lax; Max-Age="));
+        assert!(set.ends_with(&2592000u64.to_string()));
+        // No device cookie present: nothing to reissue.
+        assert!(refresh_device_cookie(&headers(&[]), 30).is_none());
+        assert!(refresh_device_cookie(&headers(&[("cookie", "other=1")]), 30).is_none());
+    }
+
+    // --- has_current_dsh_cookie / append_token: ticket exchange -----------
+
+    #[test]
+    fn dsh_auth_cookie_is_matched_by_the_upstream_authority_hash() {
+        let authority = "127.0.0.1:5433";
+        let name = format!("dsh-auth-{}", b64url_sha256(authority));
+        assert!(has_current_dsh_cookie(authority, &format!("dsh_rc_device=a.b; {name}=cookievalue")));
+        // A cookie minted for a different upstream port is not "current".
+        assert!(!has_current_dsh_cookie("127.0.0.1:9999", &format!("{name}=cookievalue")));
+        assert!(!has_current_dsh_cookie(authority, "dsh_rc_device=a.b"));
+        // A different authority yields a different cookie name.
+        assert_ne!(b64url_sha256("127.0.0.1:5433"), b64url_sha256("127.0.0.1:5434"));
+    }
+
+    #[test]
+    fn append_token_replaces_any_existing_token_and_preserves_the_fragment() {
+        assert_eq!(append_token("/x", "T"), "/x?token=T");
+        assert_eq!(append_token("/x?a=1&b=2", "T"), "/x?a=1&b=2&token=T");
+        // An old token in the URL never survives.
+        assert_eq!(append_token("/x?token=OLD&a=1", "T"), "/x?a=1&token=T");
+        assert_eq!(append_token("/x?token=OLD", "T"), "/x?token=T");
+        // The fragment is not part of the query and is kept at the end.
+        assert_eq!(append_token("/x?a=1#frag", "T"), "/x?a=1&token=T#frag");
+        assert_eq!(append_token("/x#frag", "T"), "/x?token=T#frag");
+        // Tokens are percent-encoded like any other query value.
+        assert_eq!(append_token("/x", "a&b=c d"), "/x?token=a%26b%3Dc+d");
+    }
+
+    // --- token_valid: one-time pair token ----------------------------------
+
+    #[test]
+    fn pair_token_is_valid_only_when_present_unexpired_and_equal() {
+        let live = now_ms() + 60_000;
+        let state = State { pair_token: "tok-123".to_string(), pair_expires_at: live, ..State::default() };
+        assert!(token_valid(&Mutex::new(state.clone()), "tok-123"));
+        assert!(!token_valid(&Mutex::new(state.clone()), "tok-124"));
+        assert!(!token_valid(&Mutex::new(state.clone()), ""));
+        assert!(!token_valid(&Mutex::new(state.clone()), "TOK-123"));
+        // An expired token is rejected even though it matches.
+        let expired = State { pair_token: "tok-123".to_string(), pair_expires_at: now_ms() - 1, ..State::default() };
+        assert!(!token_valid(&Mutex::new(expired), "tok-123"));
+        // An empty stored token matches nothing, including an empty guess.
+        let empty = State::default();
+        assert!(!token_valid(&Mutex::new(empty), ""));
+    }
+
+    // --- parse_upstream: the only host we will proxy to --------------------
+
+    #[test]
+    fn upstream_must_be_plain_http_and_defaults_to_port_80() {
+        let u = parse_upstream("http://127.0.0.1:5433").unwrap();
+        assert_eq!((u.origin.as_str(), u.host.as_str(), u.hostname.as_str(), u.port), ("http://127.0.0.1:5433", "127.0.0.1:5433", "127.0.0.1", 5433));
+        let d = parse_upstream("  http://localhost ").unwrap();
+        assert_eq!((d.origin.as_str(), d.host.as_str(), d.authority.as_str(), d.port), ("http://localhost", "localhost", "localhost", 80));
+        assert!(parse_upstream("https://127.0.0.1:5433").is_err());
+        assert!(parse_upstream("file:///etc/passwd").is_err());
+        assert!(parse_upstream("not a url").is_err());
+        assert!(parse_upstream("").is_err());
+    }
+
+    // --- rewrite_location: redirects must not leak the upstream origin -----
+    //
+    // The phone must never be redirected to the upstream's loopback address,
+    // which it cannot reach; absolute upstream redirects are rewritten to the
+    // public entry the phone is already on.
+
+    #[test]
+    fn rewrite_location_maps_the_upstream_origin_to_the_request_host() {
+        let up = "http://127.0.0.1:5433";
+        assert_eq!(rewrite_location("http://127.0.0.1:5433/", "phone.example", up), "http://phone.example/");
+        assert_eq!(rewrite_location("http://127.0.0.1:5433/a/b?x=1", "phone.example", up), "http://phone.example/a/b?x=1");
+        assert_eq!(rewrite_location(&format!("{up}?ticket=t"), "phone.example", up), "http://phone.example?ticket=t");
+        // Relative redirects pass through untouched.
+        assert_eq!(rewrite_location("./", "phone.example", up), "./");
+        assert_eq!(rewrite_location("/next", "phone.example", up), "/next");
+    }
+
+    /// A prefix that merely looks like the upstream origin (e.g. a longer
+    /// hostname, or a different port) must NOT be rewritten.
+    #[test]
+    fn rewrite_location_does_not_rewrite_lookalike_origins() {
+        let up = "http://127.0.0.1:5433";
+        assert_eq!(rewrite_location("http://127.0.0.1:54331/x", "phone.example", up), "http://127.0.0.1:54331/x");
+        assert_eq!(rewrite_location("http://127.0.0.1:5434/x", "phone.example", up), "http://127.0.0.1:5434/x");
+        // An absolute URL to some other site is left alone.
+        assert_eq!(rewrite_location("https://cdn.example/x", "phone.example", up), "https://cdn.example/x");
+        // `http://upstream.evil` must not match origin `http://upstream`.
+        let short = "http://upstream";
+        assert_eq!(rewrite_location("http://upstream.evil/x", "phone.example", short), "http://upstream.evil/x");
+    }
+
+    #[test]
+    fn rewrite_location_for_scheme_keeps_https_for_tls_entries() {
+        let up = "http://127.0.0.1:5433";
+        let r = rewrite_location_for_scheme("http://127.0.0.1:5433/a", "remote.example.com", up, "https");
+        assert_eq!(r, "https://remote.example.com/a");
+        let h = rewrite_location_for_scheme("http://127.0.0.1:5433/a", "192.168.1.50:18765", up, "http");
+        assert_eq!(h, "http://192.168.1.50:18765/a");
+        // Scheme matching is case-insensitive.
+        assert_eq!(rewrite_location_for_scheme("http://127.0.0.1:5433/", "remote.example.com", up, "HTTPS"), "https://remote.example.com/");
+        // A redirect that was not rewritten keeps its own scheme.
+        assert_eq!(rewrite_location_for_scheme("https://cdn.example/x", "phone.example", up, "https"), "https://cdn.example/x");
+    }
+
+    // --- forwarded_headers: what actually reaches DSH ----------------------
+
+    fn upstream() -> Upstream {
+        parse_upstream("http://127.0.0.1:5433").unwrap()
+    }
+
+    #[test]
+    fn forwarded_headers_strip_hop_by_hop_and_client_identity_headers() {
+        let src = headers(&[
+            ("host", "phone.example"),
+            ("connection", "keep-alive"),
+            ("upgrade", "websocket"),
+            ("transfer-encoding", "chunked"),
+            ("te", "trailers"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-authorization", "Basic xyz"),
+            ("proxy-connection", "keep-alive"),
+            ("x-trailer", "x"),
+            ("accept", "text/html"),
+        ]);
+        let out = forwarded_headers(&upstream(), &src, "");
+        for gone in ["connection", "upgrade", "transfer-encoding", "te", "keep-alive", "proxy-authorization", "proxy-connection", "trailer"] {
+            assert!(!out.contains_key(gone), "{gone} must not reach the upstream");
+        }
+        // End-to-end headers are preserved. `x-trailer` is NOT the hop-by-hop
+        // `Trailer` header; only the exact RFC 7230 names are stripped.
+        assert_eq!(out.get("accept").unwrap(), "text/html");
+        assert_eq!(out.get("x-trailer").unwrap(), "x");
+        // ...and Host is replaced with the upstream's, never the phone's.
+        assert_eq!(out.get(HOST).unwrap(), "127.0.0.1:5433");
+        assert!(!out.contains_key(COOKIE));
+        assert!(!out.contains_key(ORIGIN));
+    }
+
+    /// The phone's cookies and Origin must never be forwarded as-is: the
+    /// device cookie is plugin-internal, and Origin must appear to come from
+    /// the upstream itself so DSH's own CSRF checks accept the request.
+    #[test]
+    fn forwarded_headers_replace_cookie_referer_and_origin() {
+        let src = headers(&[
+            ("host", "phone.example"),
+            ("cookie", "dsh_rc_device=id.secret; dsh-auth-abc=1"),
+            ("origin", "https://phone.example"),
+            ("referer", "https://phone.example/some/page"),
+        ]);
+        let out = forwarded_headers(&upstream(), &src, "dsh-auth-abc=1");
+        assert_eq!(out.get(COOKIE).unwrap(), "dsh-auth-abc=1");
+        assert_eq!(out.get(ORIGIN).unwrap(), "http://127.0.0.1:5433");
+        assert!(!out.contains_key("referer"), "the phone's Referer leaks the public entry URL");
+        assert_eq!(out.get(HOST).unwrap(), "127.0.0.1:5433");
+    }
+
+    #[test]
+    fn forwarded_headers_omit_origin_and_cookie_when_the_request_had_none() {
+        let out = forwarded_headers(&upstream(), &headers(&[("host", "phone.example")]), "");
+        assert!(!out.contains_key(ORIGIN));
+        assert!(!out.contains_key(COOKIE));
+    }
+
+    #[test]
+    fn upstream_request_uri_strips_the_fragment_and_never_forwards_it() {
+        // The pair token lives in the fragment; it must not reach the upstream.
+        assert_eq!(upstream_request_uri("/__remote_control__/pair#t=secret").unwrap().to_string(), "/__remote_control__/pair");
+        assert_eq!(upstream_request_uri("/a/b?x=1#t=secret").unwrap().to_string(), "/a/b?x=1");
+        assert_eq!(upstream_request_uri("/").unwrap().to_string(), "/");
+        assert_eq!(upstream_request_uri("").unwrap().to_string(), "/");
+        // A target the parser rejects degrades to "/" rather than failing the request.
+        assert_eq!(upstream_request_uri("%zz").unwrap().to_string(), "/");
+        // Note: `http::Uri` is lenient and accepts some malformed targets
+        // (e.g. "://bad" parses as the path "://bad/"). That is harmless here
+        // because a real request line cannot produce such a target, but it
+        // means the "/" fallback only applies to targets the parser rejects.
+        assert_eq!(upstream_request_uri("://bad").unwrap().to_string(), "://bad/");
     }
 }
