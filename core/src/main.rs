@@ -76,10 +76,8 @@ pub(crate) struct FailEntry {
 /// `request` (classification + forwarding), `auth` (pairing, tickets, admin),
 /// `proxy` (HTTP + WebSocket), `state` (persistence, address discovery).
 pub(crate) struct App {
-    pub(crate) home: PathBuf,
     pub(crate) data_dir: PathBuf,
     pub(crate) config_path: PathBuf,
-    pub(crate) config_write_path: PathBuf,
     pub(crate) state_path: PathBuf,
     pub(crate) config: Config,
     pub(crate) upstream: Upstream,
@@ -96,7 +94,6 @@ pub(crate) struct App {
     pub(crate) errors: Vec<String>,
     pub(crate) warnings: Vec<String>,
     pub(crate) tunnels: Vec<TunnelManager>,
-    pub(crate) config_root: Mutex<Value>,
 }
 
 // ---------------------------------------------------------------------------
@@ -477,7 +474,6 @@ async fn main() {
         if let Err(err) = write_atomic(&config_write_path, &text) {
             eprintln!("[core] write config failed: {err}");
         }
-        config_root = root;
     }
     if state_dirty {
         let value = serde_json::to_value(&*state_mutex.lock().unwrap()).unwrap_or_else(|_| json!({}));
@@ -498,10 +494,8 @@ async fn main() {
     let admin_port = admin_listener.local_addr().map(|a| a.port()).unwrap_or(0);
 
     let app = Arc::new(App {
-        home: home.clone(),
         data_dir,
         config_path,
-        config_write_path,
         state_path,
         config,
         upstream,
@@ -518,7 +512,6 @@ async fn main() {
         errors,
         warnings,
         tunnels: tunnel_managers.clone(),
-        config_root: Mutex::new(config_root),
     });
 
     if app.config.enabled && running {

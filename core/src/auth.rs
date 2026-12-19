@@ -58,7 +58,7 @@ pub(crate) fn describe_user_agent(ua: &str) -> String {
     }
 }
 
-pub(crate) fn pair_url_for(app: &App, base: &str, token: &str) -> String {
+pub(crate) fn pair_url_for(_app: &App, base: &str, token: &str) -> String {
     format!("{base}{NS}/pair#t={token}")
 }
 
@@ -420,12 +420,7 @@ pub(crate) fn parse_pair_body(content_type: &str, body: &[u8]) -> (String, Strin
     (token, code)
 }
 
-pub(crate) enum PairRouteAction {
-    Complete(Response<BoxBodyType>),
-    Response(Response<BoxBodyType>),
-}
-
-pub(crate) async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
+pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
     // Already-paired browsers clicking an old pair link go straight to the app.
     if authenticate(&app, req.headers()).is_some() {
@@ -541,7 +536,7 @@ pub(crate) async fn handle_pair_route(mut req: Request<Incoming>, peer: std::net
 
 /// Unauthenticated route handling (pairing pages / 401). Returns None when the
 /// request is an authenticated proxy request and should continue.
-pub(crate) async fn handle_phone(mut req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
+pub(crate) async fn handle_phone(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());

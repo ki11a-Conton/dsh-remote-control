@@ -219,11 +219,6 @@ impl TunnelManager {
         }
     }
 
-    pub async fn stop(&self) {
-        self.inner.stop.store(true, Ordering::SeqCst);
-        self.kill_now();
-    }
-
     /// Kill the PowerShell supervisor and its ssh.exe child (process tree).
     pub fn kill_now(&self) {
         let pid = self.inner.current_pid.swap(0, Ordering::SeqCst);
