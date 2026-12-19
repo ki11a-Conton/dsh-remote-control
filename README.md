@@ -12,8 +12,9 @@
 >
 > 每本手册都包含从零开始的步骤、手机配对、验证、排查，以及**给 AI Agent 的执行清单**；把链接丢给另一个 Agent 也能照着部署。
 
-- 当前版本：`3.2.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）
-- 适用平台：Windows 10/11 x64、Linux x64（含 macOS 理论可用；手机端只需要现代浏览器，不需要装 App）
+- 当前版本：`3.2.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）。发布版本见 [GitHub Releases](https://github.com/ki11a-Conton/dsh-remote-control/releases)，每个 Release 都标明 **Windows x64** 与 **Linux x64** 两个平台的预编译内核及 sha256。
+- **下载与平台**：从 Releases 下载对应版本的源码包（`dsh-remote-control-v<版本>.zip` / `.tar.gz`），里面**同时包含两个平台**的内核，解压后按[安装](#安装)操作即可——`relay.js` 会按运行平台自动选用 `bin/dsh-remote-core.exe`（Windows x64）或 `bin/dsh-remote-core-linux-x64`（Linux x64，glibc ≥ 2.31），不需要单独下载二进制。其它 CPU 架构（arm64、musl 等）暂无预编译内核，需[从源码构建](#从源码构建)。
+- 适用平台：**Windows 10/11 x64**、**Linux x64（glibc ≥ 2.31）**。macOS 与其它架构未提供预编译内核、未正式测试；手机端只需要现代浏览器，不需要装 App。
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
 - 许可证：[MIT](LICENSE)
 
@@ -117,7 +118,7 @@
 
 **必需**
 
-- Windows 10 / 11（x64）或 Linux（x64，glibc ≥ 2.31 的常见发行版；也提供 musl 静态构建）。macOS 未正式测试，但同属 Unix 路径，理论可用。
+- Windows 10 / 11（x64）或 Linux（x64，glibc ≥ 2.31 的常见发行版）。仓库随附这两个平台的预编译内核；**没有** musl 静态构建，Alpine 等 musl 系发行版请[从源码构建](#从源码构建)。macOS 未正式测试，但同属 Unix 路径，理论可用，同样需要自行构建。
 - DSH（带插件管理器和网页端）。插件通过 DSH 插件机制加载，硬依赖只有 `webServer` 服务；见下节兼容性说明。
 - Node.js ≥ 22（Windows 用 DSH Desktop 自带即可；Linux 用 `dsh` CLI 运行需要 Node 24.22.3+，并安装 pnpm / corepack）。
 - DSH 正在运行——插件不是系统服务，DSH 关闭后手机入口也随之停止（若配置了隧道监督脚本，隧道也会一起关闭）。Linux 上可直接用 `dsh web --no-open --host 127.0.0.1 --port <端口>` 运行（无需桌面环境或 GUI）。
@@ -133,6 +134,10 @@
 > 本仓库尚未发布到 npm，请从 GitHub 克隆后按本地插件安装。仓库包名是 `dsh-plugin-phone-remote`；如果之前装过同名旧版（Node 版或其它来源），请先移除，二者不能同时启用。
 
 ### 1. 获取代码
+
+**方式一（推荐）：从 Releases 下载源码包。** 打开 [Releases](https://github.com/ki11a-Conton/dsh-remote-control/releases)，选最新版本，下载 `dsh-remote-control-v<版本>.zip`（Windows）或 `.tar.gz`（Linux），解压到固定目录。Release 说明里列出了该版本 **Windows x64** 与 **Linux x64** 内核各自的 sha256，可用于校验。
+
+**方式二：git clone（获取最新开发版）。**
 
 ```powershell
 git clone https://github.com/ki11a-Conton/dsh-remote-control.git
