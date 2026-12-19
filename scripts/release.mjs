@@ -32,10 +32,14 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
 // `sh('git status --porcelain')` or `sh('git', ['status', '--porcelain'])`.
 // Returns trimmed stdout; exits the process with git's own message on failure.
-const sh = (cmd, argv) => {
+// Any git command that talks to the network goes out with the proxy cleared:
+// a stale http.proxy in the user's git config must not block a release.
+const NET = ['-c', 'http.proxy=', '-c', 'https.proxy='];
+const sh = (cmd, argv, net = false) => {
   const [file, ...rest] = argv ? [cmd, ...argv] : cmd.split(' ');
+  const args = net && file === 'git' ? [...NET, ...rest] : rest;
   try {
-    return execFileSync(file, rest, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (e) {
     fail(`${cmd} failed:\n${(e.stderr || e.stdout || '').toString().trim().slice(0, 400)}`);
   }
@@ -54,7 +58,7 @@ if (pkg.version !== version || cargo !== version) {
 const head = sh('git', ['rev-parse', 'HEAD']);
 const branch = sh('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
 if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
-const remoteHead = sh('git', ['ls-remote', 'origin', 'refs/heads/main']).split(/\s+/)[0];
+const remoteHead = sh('git', ['ls-remote', 'origin', 'refs/heads/main'], true).split(/\s+/)[0];
 if (remoteHead !== head) fail(`HEAD ${head.slice(0, 7)} is not pushed (origin/main is ${remoteHead.slice(0, 7)})`);
 
 // ---- 2. both platform cores exist and are committed at HEAD ---------------
@@ -130,7 +134,7 @@ if (dryRun) {
 // ---- 5. tag, create the release, upload -----------------------------------
 if (sh('git', ['tag', '-l', tag])) fail(`tag ${tag} already exists`);
 sh('git', ['tag', '-a', tag, '-m', `${tag}`]);
-const r = spawnSync('git', ['-c', 'http.proxy=', '-c', 'https.proxy=', 'push', 'origin', tag], { encoding: 'utf8' });
+const r = spawnSync('git', [...NET, 'push', 'origin', tag], { encoding: 'utf8' });
 if (r.status !== 0) { sh('git', ['tag', '-d', tag]); fail('could not push tag: ' + r.stderr); }
 const bodyFile = path.join(tmp, 'body.md');
 fs.writeFileSync(bodyFile, body);
