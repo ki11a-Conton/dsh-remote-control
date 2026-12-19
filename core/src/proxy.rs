@@ -5,7 +5,7 @@
 //! not delayed. WebSockets are spliced at the raw TCP layer after the
 //! handshake so frames are relayed byte-for-byte.
 use crate::request::{forwarded_headers, full_body, empty_body, header_str, is_navigation, refresh_device_cookie, rewrite_location_for_scheme, server_error, text_response, upstream_request_uri};
-use crate::{with_ticket, BoxBodyType, BoxError, App, Upstream, MAX_REQUEST_BODY};
+use crate::{with_ticket, BoxBodyType, BoxError, App, MAX_REQUEST_BODY};
 use bytes::Bytes;
 use http::header::{CONNECTION, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Version};
@@ -13,7 +13,6 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::upgrade;
 use hyper_util::rt::TokioIo;
-use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
