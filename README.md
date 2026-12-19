@@ -542,7 +542,7 @@ npm test
 dsh-remote-control/
 ├─ relay.js                     Node 宿主薄包装（DSH 集成、ticket 回调、QR、子进程生命周期）
 ├─ client.js                    设置 → 远程控制 面板（浏览器端）
-├─ lib/pages.js                 配对页、错误页、本机管理页模板
+├─ lib/pages.js                 本机管理页模板（配对页/错误页由 Rust 内核 core/src/pages.rs 渲染）
 ├─ cordis.patch.yml             DSH bundle patch（插入宿主插件）
 ├─ package.json                 插件与包信息（dsh.bundle / dsh.client）
 ├─ bin/
