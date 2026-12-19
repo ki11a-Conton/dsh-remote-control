@@ -36,10 +36,6 @@ pub(crate) fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
     headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("")
 }
 
-pub(crate) fn has_header(headers: &HeaderMap, name: &str) -> bool {
-    headers.contains_key(name)
-}
-
 pub(crate) fn json_response(status: StatusCode, value: &Value) -> Response<BoxBodyType> {
     let body = serde_json::to_vec(value).unwrap_or_else(|_| b"{}".to_vec());
     let mut res = Response::new(full_body(body));

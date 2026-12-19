@@ -4,7 +4,7 @@
 //! is read-only for this process), how state is loaded, merged and saved
 //! atomically, and which local addresses a phone can actually reach.
 
-use crate::config::{iso_now, now_ms, random_b64url, write_atomic, Config, State};
+use crate::config::{now_ms, random_b64url, write_atomic, Config, State};
 use crate::{AddrEntry, App};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -87,23 +87,6 @@ pub(crate) fn merge_states(mut a: State, b: State) -> State {
     }
     a.version = 1;
     a
-}
-
-pub(crate) fn save_config(app: &App) {
-    let mut root = app.config_root.lock().unwrap().clone();
-    if !root.is_object() {
-        root = json!({});
-    }
-    if let Some(obj) = root.as_object_mut() {
-        obj.insert("version".to_string(), json!(1));
-        obj.insert("updatedAt".to_string(), json!(iso_now()));
-        obj.insert("config".to_string(), serde_json::to_value(&app.config).unwrap_or(json!({})));
-    }
-    let text = format!("{}\n", serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string()));
-    if let Err(err) = write_atomic(&app.config_write_path, &text) {
-        eprintln!("[core] write config failed: {err}");
-    }
-    *app.config_root.lock().unwrap() = root;
 }
 
 pub(crate) fn save_state_file(app: &App, state: &State) {
