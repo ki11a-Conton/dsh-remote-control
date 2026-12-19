@@ -29,7 +29,7 @@ https://<机器名>.<你的 tailnet>.ts.net   ← Tailscale Funnel（公网边�
 
 ## 2. 准备清单
 
-- [ ] 电脑已安装并运行 **v3.2.1** 插件（见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)）；局域网入口已配好并验证（强烈建议先完成 [01 · 局域网](01-lan-wifi.md)）
+- [ ] 电脑已安装并运行 **v3.3.0** 插件（见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)）；局域网入口已配好并验证（强烈建议先完成 [01 · 局域网](01-lan-wifi.md)）
 - [ ] 一个 Tailscale 账号（可用 Google / Microsoft / GitHub / 邮箱登录；Funnel 的可用性与计费以 Tailscale 控制台提示为准）
 - [ ] 电脑安装 Tailscale 并已登录（Windows 官方安装包 / Linux 官方包）；**Funnel 仍处于 beta，需要能运行 `tailscale` CLI**
 - [ ] tailnet 已启用 **MagicDNS** 与 **HTTPS 证书**（通常新的 tailnet 默认开启；CLI 首次启用 Funnel 时也会引导）

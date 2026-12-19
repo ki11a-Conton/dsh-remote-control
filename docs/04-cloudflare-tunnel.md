@@ -34,7 +34,7 @@ cloudflared（你电脑上的连接器，主动出站连接 Cloudflare，无需�
 - [ ] 一个**你自己的域名**（推荐），或一个 Cloudflare 认可的免费子域名（见下方说明）
 - [ ] Cloudflare 账号（免费套餐即可）；能修改域名的 DNS nameserver（在域名注册商处）
 - [ ] 电脑安装 `cloudflared`（Cloudflare Tunnel 客户端）
-- [ ] 电脑已安装并运行 **v3.2.1** 插件（见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)），局域网入口已配好
+- [ ] 电脑已安装并运行 **v3.3.0** 插件（见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)），局域网入口已配好
 - [ ] Windows 需 PowerShell 7（示例脚本需要 7.x；本仓库在 7.6.5 上验证）；Linux 用 bash
 - [ ] 手机浏览器；无需安装 Cloudflare App
 
