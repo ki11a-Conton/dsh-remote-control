@@ -1,7 +1,8 @@
 // Cut a GitHub Release for this plugin with per-platform artefact notes.
 //
 //   node scripts/release.mjs v3.2.1            # tag + release
-//   node scripts/release.mjs v3.2.1 --dry-run  # show what would happen
+//   node scripts/release.mjs v3.3.0 --dry-run  # show what would happen
+//   node scripts/release.mjs v3.3.0 --skip-fetch  # trust origin/main as-is (right after a push)
 //
 // What it guarantees, every time (so nobody has to remember):
 //   - the version in the tag matches package.json and core/Cargo.toml
@@ -73,8 +74,13 @@ if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
 // "Is HEAD pushed?" -- refresh origin/main with a fetch and compare. A plain
 // ls-remote needs a separate round-trip to GitHub and is flaky on this
 // network; the tracking ref is equally authoritative right after a fetch.
-const fetched = retry(() => spawnSync('git', [...NET, 'fetch', 'origin', 'main'], { encoding: 'utf8' }));
-if (fetched.status !== 0) fail('fetch origin/main failed after retries: ' + fetched.stderr);
+// --skip-fetch trusts the existing origin/main (use right after a push, when
+// GitHub is unreachable); the comparison itself still happens.
+const skipFetch = args.includes('--skip-fetch');
+if (!skipFetch) {
+  const fetched = retry(() => spawnSync('git', [...NET, 'fetch', 'origin', 'main'], { encoding: 'utf8' }));
+  if (fetched.status !== 0) fail('fetch origin/main failed after retries (pass --skip-fetch if you just pushed): ' + fetched.stderr);
+}
 const remoteHead = sh('git', ['rev-parse', 'origin/main']);
 if (remoteHead !== head) fail(`HEAD ${head.slice(0, 7)} is not pushed (origin/main is ${remoteHead.slice(0, 7)})`);
 
