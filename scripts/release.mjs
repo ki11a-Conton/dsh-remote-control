@@ -53,7 +53,7 @@ const retry = (fn, tries = 6) => {
     last = fn();
     if (last.status === 0) return last;
     process.stderr.write(`  attempt ${i}/${tries} failed, retrying...\n`);
-    spawnSync(process.execPath, ['-e', 'setTimeout(()=>{}, 3000)']);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
   }
   return last;
 };
@@ -152,7 +152,7 @@ const r = retry(() => spawnSync('git', [...NET, 'push', 'origin', tag], { encodi
 if (r.status !== 0) { sh('git', ['tag', '-d', tag]); fail('could not push tag: ' + r.stderr); }
 const bodyFile = path.join(tmp, 'body.md');
 fs.writeFileSync(bodyFile, body);
-const created = spawnSync('gh', ['release', 'create', tag, zip, tgz, '--title', `${tag}`, '--notes-file', bodyFile, '--verify-tag'], { encoding: 'utf8' });
+const created = retry(() => spawnSync('gh', ['release', 'create', tag, zip, tgz, '--title', `${tag}`, '--notes-file', bodyFile, '--verify-tag'], { encoding: 'utf8' }));
 if (created.status !== 0) fail('release create failed (tag is pushed; re-run after fixing): ' + created.stderr);
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(created.stdout.trim());
