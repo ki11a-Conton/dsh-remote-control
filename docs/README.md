@@ -1,6 +1,6 @@
 # DSH 手机远程控制 · 四种入口部署手册
 
-适用版本：**v3.3.0**（`dsh-plugin-phone-remote`，Rust 内核版）
+适用版本：**v3.3.1**（`dsh-plugin-phone-remote`，Rust 内核版）
 仓库：<https://github.com/ki11a-Conton/dsh-remote-control>
 
 这份手册写给两类读者：
@@ -130,7 +130,7 @@ curl -s "http://127.0.0.1:<端口>/__remote_control__/status" | python3 -m json.
 
 返回的 JSON 至少要看到：
 
-- `"version": "3.3.0"`
+- `"version": "3.3.1"`
 - `"running": true`
 - `addresses` 里有你期望的入口（局域网 IP，或你配置好的 HTTPS 地址）
 

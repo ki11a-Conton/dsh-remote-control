@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-phone-remote",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "手机远程控制 DSH Desktop 的 Rust 内核版（跨 DSH 版本兼容）：Rust 反代、配对鉴权、隧道生命周期内核 + 薄 Node 宿主包装；扫码/一次性链接配对后，手机浏览器直接使用 DSH 网页端。",
   "type": "module",
   "license": "MIT",
