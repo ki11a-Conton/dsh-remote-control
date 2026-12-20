@@ -31,23 +31,35 @@ const tag = version.startsWith('v') ? version : `v${version}`;
 // non-ASCII characters, and `pathname` is still percent-encoded.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
-// `sh('git status --porcelain')` or `sh('git', ['status', '--porcelain'])`.
-// Returns trimmed stdout; exits the process with git's own message on failure.
-// Any git command that talks to the network goes out with the proxy cleared:
-// a stale http.proxy in the user's git config must not block a release.
-const NET = ['-c', 'http.proxy=', '-c', 'https.proxy='];
-const sh = (cmd, argv, net = false) => {
+// Two ways to reach GitHub: through the proxy in the user's git config, or
+// direct with the proxy cleared. Neither is reliably better -- on this
+// network each one wins at different times -- so network calls alternate
+// between them instead of betting on one.
+const VIA_PROXY = [];
+const DIRECT = ['-c', 'http.proxy=', '-c', 'https.proxy='];
+const sh = (cmd, argv) => {
   const [file, ...rest] = argv ? [cmd, ...argv] : cmd.split(' ');
-  const args = net && file === 'git' ? [...NET, ...rest] : rest;
   try {
-    return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    return execFileSync(file, rest, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   } catch (e) {
     fail(`${cmd} failed:\n${(e.stderr || e.stdout || '').toString().trim().slice(0, 400)}`);
   }
 };
 const fail = (m) => { console.error('ERROR: ' + m); process.exit(1); };
-// GitHub over this network fails intermittently (schannel resets, resets);
-// a release must not die on the first hiccup, so network calls retry.
+// Run a git network command, alternating proxy / direct, until one works.
+// `mk` builds the argv given the route flags.
+const netRetry = (mk, tries = 6) => {
+  let last;
+  for (let i = 1; i <= tries; i++) {
+    const route = i % 2 ? DIRECT : VIA_PROXY;
+    last = spawnSync('git', [...route, ...mk()], { encoding: 'utf8' });
+    if (last.status === 0) return last;
+    process.stderr.write(`  attempt ${i}/${tries} (${route.length ? 'direct' : 'via proxy'}) failed, retrying...\n`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  }
+  return last;
+};
+// Plain retry for non-git commands (gh), which has its own transport.
 const retry = (fn, tries = 6) => {
   let last;
   for (let i = 1; i <= tries; i++) {
@@ -78,7 +90,7 @@ if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
 // GitHub is unreachable); the comparison itself still happens.
 const skipFetch = args.includes('--skip-fetch');
 if (!skipFetch) {
-  const fetched = retry(() => spawnSync('git', [...NET, 'fetch', 'origin', 'main'], { encoding: 'utf8' }));
+  const fetched = netRetry(() => ['fetch', 'origin', 'main']);
   if (fetched.status !== 0) fail('fetch origin/main failed after retries (pass --skip-fetch if you just pushed): ' + fetched.stderr);
 }
 const remoteHead = sh('git', ['rev-parse', 'origin/main']);
@@ -157,7 +169,7 @@ if (dryRun) {
 // ---- 5. tag, create the release, upload -----------------------------------
 if (sh('git', ['tag', '-l', tag])) fail(`tag ${tag} already exists`);
 sh('git', ['tag', '-a', tag, '-m', `${tag}`]);
-const r = retry(() => spawnSync('git', [...NET, 'push', 'origin', tag], { encoding: 'utf8' }));
+const r = netRetry(() => ['push', 'origin', tag]);
 if (r.status !== 0) { sh('git', ['tag', '-d', tag]); fail('could not push tag: ' + r.stderr); }
 const bodyFile = path.join(tmp, 'body.md');
 fs.writeFileSync(bodyFile, body);
