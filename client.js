@@ -671,6 +671,29 @@
     }
   }
 
+  /**
+   * DSH's PDF renderer caps each page canvas at 16,777,216 pixels -- the
+   * pre-iOS-18 WebKit canvas area limit -- no matter what the screen's pixel
+   * ratio is. On a 3x phone that cap bites as soon as the viewer zooms past
+   * ~145%: the canvas is then upscaled and the page looks blurry. Current
+   * engines allow far more (iOS 18+: 8192x8192 = 67,108,864 px; desktop
+   * Chromium 16384x16384). The proxy rewrites that one threshold in the
+   * document-preview chunk to read the two globals below (the original
+   * constant stays as fallback), so zoomed pages render at full density.
+   */
+  function installPdfCanvasBudget(g) {
+    try {
+      var ua = '';
+      try { ua = (typeof navigator !== 'undefined' && navigator.userAgent) || ''; } catch (ignore) { /* ignore */ }
+      var ios = /iPhone|iPad|iPod/i.test(ua);
+      var version = /OS (\d+)[._]/.exec(ua);
+      var modernIos = ios && version ? Number(version[1]) >= 18 : false;
+      var area = ios && !modernIos ? 16777216 : 67108864;
+      if (typeof g.__DSH_PDF_MAX_AREA__ === 'undefined') g.__DSH_PDF_MAX_AREA__ = area;
+      if (typeof g.__DSH_PDF_MAX_DIM__ === 'undefined') g.__DSH_PDF_MAX_DIM__ = 8192;
+    } catch (err) { /* ignore */ }
+  }
+
   var root = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
   if (!root) return;
   var apisChanged = false;
@@ -684,6 +707,9 @@
     try { installDshWorkerCompat(root); } catch (err) {
       try { console.warn('[phone-remote] module Worker compatibility failed', err); } catch (ignore) { /* ignore */ }
     }
+  }
+  try { installPdfCanvasBudget(root); } catch (err) {
+    try { console.warn('[phone-remote] pdf canvas budget failed', err); } catch (ignore) { /* ignore */ }
   }
 })();
 
@@ -984,11 +1010,237 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // ---- phone: a folder picker the phone can actually answer --------------
+    // On a desktop profile DSH's directory picker is the native OS dialog: the
+    // dialog opens on the desktop and the phone can never choose. On phone
+    // pages we therefore replace directoryPicker.pick() with a folder browser
+    // backed by the plugin's own host route (/__remote_control__/dirs). The
+    // chosen absolute host path goes back to DSH's ordinary "add workspace"
+    // flow, which calls workspace.create({ path }) as usual.
+    // The DSH shell ships <html lang="en"> even when the UI is Chinese; fall
+    // back to the browser's own language for these labels.
+    const PICKER_ZH = (function () {
+      try {
+        if ((document.documentElement.lang || '').toLowerCase().startsWith('zh')) return true;
+        const nav = (navigator.languages && navigator.languages[0]) || navigator.language || '';
+        return String(nav).toLowerCase().startsWith('zh');
+      } catch { return false; }
+    })();
+    const PICKER_TEXT = PICKER_ZH ? {
+      title: '选择工作区文件夹',
+      go: '前往',
+      select: '选择当前文件夹',
+      cancel: '取消',
+      loading: '正在读取…',
+      empty: '这个文件夹里没有子文件夹',
+      failed: '读取失败：',
+      placeholder: '输入路径',
+      drives: '盘符',
+      tooMany: '条目太多，仅显示前 1000 个',
+    } : {
+      title: 'Choose a workspace folder',
+      go: 'Go',
+      select: 'Use this folder',
+      cancel: 'Cancel',
+      loading: 'Loading…',
+      empty: 'No subfolders here',
+      failed: 'Failed: ',
+      placeholder: 'Type a path',
+      drives: 'Drives',
+      tooMany: 'Too many entries; showing the first 1000',
+    };
+
+    function phoneListDirs(target) {
+      return fetch('/__phone_remote__/dirs', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+        body: JSON.stringify({ path: target || '' }),
+        cache: 'no-store',
+        credentials: 'same-origin',
+      }).then((res) => res.json().catch(() => ({})).then((data) => {
+        if (!res.ok || typeof data.path !== 'string') {
+          throw new Error(data.message || data.error || ('HTTP ' + res.status));
+        }
+        return data;
+      }));
+    }
+
+    function openPhoneDirectoryPicker() {
+      return new Promise((resolve) => {
+        const doc = document;
+        let settled = false;
+        let seq = 0;
+        let current = '';
+        const node = (tag, css, text) => {
+          const el = doc.createElement(tag);
+          if (css) el.style.cssText = css;
+          if (text !== undefined) el.textContent = text;
+          return el;
+        };
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          try { overlay.remove(); } catch { /* ignore */ }
+          resolve(value);
+        };
+
+        const overlay = node('div', 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.45);display:flex;align-items:stretch;justify-content:center;padding:12px;box-sizing:border-box;');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-modal', 'true');
+        overlay.setAttribute('data-dsh-phone-dir-picker', '1');
+
+        const panel = node('div', 'display:flex;flex-direction:column;width:100%;max-width:560px;max-height:100%;background:#fff;color:#111;border-radius:12px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.35);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;');
+
+        const head = node('div', 'display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid rgba(0,0,0,.08);font-weight:600;');
+        head.appendChild(node('span', '', PICKER_TEXT.title));
+        const close = node('button', 'border:0;background:transparent;font-size:22px;line-height:1;padding:2px 8px;color:#444;', '×');
+        close.type = 'button';
+        close.setAttribute('aria-label', PICKER_TEXT.cancel);
+        close.addEventListener('click', () => finish({ ok: true, value: null }));
+        head.appendChild(close);
+        panel.appendChild(head);
+
+        const pathRow = node('div', 'display:flex;gap:8px;padding:10px 14px 6px;');
+        const input = node('input', 'flex:1 1 auto;min-width:0;padding:10px;border:1px solid rgba(0,0,0,.18);border-radius:8px;font:inherit;');
+        input.type = 'text';
+        input.placeholder = PICKER_TEXT.placeholder;
+        input.setAttribute('autocapitalize', 'off');
+        input.setAttribute('autocorrect', 'off');
+        input.setAttribute('spellcheck', 'false');
+        const go = node('button', 'flex:0 0 auto;padding:10px 14px;border:1px solid rgba(0,0,0,.18);border-radius:8px;background:#f5f5f5;color:#111;font:inherit;', PICKER_TEXT.go);
+        go.type = 'button';
+        const goTo = () => { load(input.value.trim()); };
+        go.addEventListener('click', goTo);
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goTo(); } });
+        pathRow.appendChild(input);
+        pathRow.appendChild(go);
+        panel.appendChild(pathRow);
+
+        const crumbs = node('div', 'display:flex;flex-wrap:wrap;gap:2px;padding:0 14px 8px;font-size:12px;');
+        panel.appendChild(crumbs);
+
+        const list = node('div', 'flex:1 1 auto;min-height:120px;overflow-y:auto;-webkit-overflow-scrolling:touch;border-top:1px solid rgba(0,0,0,.08);border-bottom:1px solid rgba(0,0,0,.08);');
+        panel.appendChild(list);
+
+        const status = node('div', 'padding:6px 14px;font-size:12px;color:#555;min-height:18px;');
+        panel.appendChild(status);
+
+        const foot = node('div', 'display:flex;gap:8px;padding:10px 14px 14px;');
+        const cancelBtn = node('button', 'flex:1 1 0;padding:11px;border:1px solid rgba(0,0,0,.18);border-radius:8px;background:#fff;color:#111;font:inherit;', PICKER_TEXT.cancel);
+        cancelBtn.type = 'button';
+        const selectBtn = node('button', 'flex:1 1 0;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;', PICKER_TEXT.select);
+        selectBtn.type = 'button';
+        cancelBtn.addEventListener('click', () => finish({ ok: true, value: null }));
+        selectBtn.addEventListener('click', () => { if (current) finish({ ok: true, value: current }); });
+        foot.appendChild(cancelBtn);
+        foot.appendChild(selectBtn);
+        panel.appendChild(foot);
+
+        overlay.appendChild(panel);
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) finish({ ok: true, value: null }); });
+        doc.body.appendChild(overlay);
+
+        const render = (data) => {
+          current = data.path;
+          input.value = data.path;
+          crumbs.textContent = '';
+          const crumbList = Array.isArray(data.crumbs) ? data.crumbs : [];
+          crumbList.forEach((crumb, index) => {
+            const b = node('button', 'border:0;background:transparent;color:#2563eb;font:inherit;font-size:12px;padding:2px 4px;word-break:break-all;text-align:left;', crumb.name);
+            b.type = 'button';
+            b.addEventListener('click', () => load(crumb.path));
+            crumbs.appendChild(b);
+            if (index < crumbList.length - 1) crumbs.appendChild(node('span', 'padding:2px 0;color:#999;', '/'));
+          });
+          const oldRoots = panel.querySelector('[data-dsh-phone-dir-roots]');
+          if (oldRoots) oldRoots.remove();
+          if (Array.isArray(data.roots) && data.roots.length > 0) {
+            const rootsRow = node('div', 'display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px;font-size:12px;');
+            rootsRow.setAttribute('data-dsh-phone-dir-roots', '1');
+            rootsRow.appendChild(node('span', 'color:#666;padding:4px 0;', PICKER_TEXT.drives + ':'));
+            data.roots.forEach((root) => {
+              const rb = node('button', 'border:1px solid rgba(0,0,0,.15);border-radius:6px;background:#f5f5f5;color:#111;font:inherit;font-size:12px;padding:4px 8px;', root);
+              rb.type = 'button';
+              rb.addEventListener('click', () => load(root));
+              rootsRow.appendChild(rb);
+            });
+            panel.insertBefore(rootsRow, list);
+          }
+          list.textContent = '';
+          const entries = Array.isArray(data.entries) ? data.entries : [];
+          if (entries.length === 0) {
+            list.appendChild(node('div', 'padding:24px 14px;color:#777;text-align:center;', PICKER_TEXT.empty));
+          } else {
+            entries.forEach((entry) => {
+              const row = node('button', 'display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid rgba(0,0,0,.06);background:#fff;color:#111;font:inherit;padding:12px 14px;');
+              row.type = 'button';
+              row.appendChild(node('span', 'font-size:16px;', '📁'));
+              row.appendChild(node('span', 'flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + (entry.hidden ? 'opacity:.6;' : ''), entry.name));
+              row.appendChild(node('span', 'color:#999;', '›'));
+              row.addEventListener('click', () => load(entry.path));
+              list.appendChild(row);
+            });
+          }
+          status.style.color = '#555';
+          status.textContent = data.truncated ? PICKER_TEXT.tooMany : '';
+        };
+
+        const load = (target) => {
+          const mine = ++seq;
+          status.style.color = '#555';
+          status.textContent = PICKER_TEXT.loading;
+          phoneListDirs(target).then((data) => {
+            if (settled || mine !== seq) return;
+            render(data);
+          }, (error) => {
+            if (settled || mine !== seq) return;
+            status.style.color = '#b91c1c';
+            status.textContent = PICKER_TEXT.failed + (error && error.message ? error.message : String(error));
+          });
+        };
+
+        load('');
+      });
+    }
+
+    function installPhoneDirectoryPicker(ctx) {
+      try {
+
+        const run = (inner) => {
+          try {
+
+            const ns = inner.remote && inner.remote.directoryPicker;
+            if (!ns || ns.__dshPhonePickerInstalled) return;
+            const patch = (name, fn) => {
+              try {
+                Object.defineProperty(ns, name, { configurable: true, enumerable: true, writable: true, value: fn });
+              } catch { try { ns[name] = fn; } catch { /* ignore */ } }
+            };
+            patch('pick', () => openPhoneDirectoryPicker());
+            ns.__dshPhonePickerInstalled = true;
+          } catch (err) {
+            try { console.warn('[phone-remote] phone directory picker failed', err); } catch { /* ignore */ }
+          }
+        };
+        if (typeof ctx.inject === 'function') {
+          ctx.inject(['remote', 'remote.directoryPicker'], run);
+        } else {
+          run(ctx);
+        }
+      } catch (err) {
+        try { console.warn('[phone-remote] phone directory picker install failed', err); } catch { /* ignore */ }
+      }
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
-        if (!isLocalPage()) return;
+        if (!isLocalPage()) {
+
+          installPhoneDirectoryPicker(ctx);
+          return;
+        }
         try {
           ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',

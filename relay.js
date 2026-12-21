@@ -31,13 +31,20 @@ import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { adminPageHtml } from './lib/pages.js';
+import { DirError, listDirectories } from './lib/dirs.js';
+
+// Host routes meant for the phone's browser page. Kept outside NS because the
+// Rust core owns /__remote_control__/* on the phone listener and answers
+// unknown subpaths there with 404; anything else is proxied to DSH, where the
+// host routes below live.
+const PHONE_NS = '/__phone_remote__';
 
 export const name = 'phone-remote-control';
 // webServer is the only unavoidable dependency (every host feature is served
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.3.1';
+export const VERSION = '3.4.0';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -536,6 +543,27 @@ export function apply(ctx, rawConfig) {
       await waitForCore();
       const status = await coreJson('POST', '/revoke', JSON.stringify({ id }));
       sendJson(res, 200, await withQr(status));
+    }),
+  }));
+
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${PHONE_NS}/dirs`,
+    auth: 'anonymous',
+    handler: requirePost(async (req, res) => {
+      let body;
+      try { body = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8') || '{}'); }
+      catch { sendJson(res, 400, { error: 'bad-json' }); return; }
+      try {
+        sendJson(res, 200, await listDirectories(typeof body?.path === 'string' ? body.path : ''));
+      } catch (err) {
+        if (err instanceof DirError) {
+          const status = err.code === 'not-found' ? 404 : err.code === 'not-directory' ? 400 : 403;
+          sendJson(res, status, { error: err.code, message: err.message });
+          return;
+        }
+        throw err;
+      }
     }),
   }));
 

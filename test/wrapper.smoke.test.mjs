@@ -173,6 +173,29 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     });
     assert.equal(revokeRes.status, 200);
 
+    // Directory listing for the phone picker: guarded by the CSRF header, and
+    // it lists a real subdirectory of the temp DSH home we created.
+    fs.mkdirSync(path.join(home, 'sample-workspace'));
+    let dirsRes = await request(hostPort, { method: 'POST', path: '/__phone_remote__/dirs', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(dirsRes.status, 403);
+    dirsRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__phone_remote__/dirs',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: JSON.stringify({ path: home }),
+    });
+    assert.equal(dirsRes.status, 200);
+    const dirs = JSON.parse(dirsRes.body);
+    assert.equal(dirs.path, home);
+    assert.ok(dirs.entries.some((entry) => entry.name === 'sample-workspace'));
+    dirsRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__phone_remote__/dirs',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: JSON.stringify({ path: path.join(home, 'missing-dir') }),
+    });
+    assert.equal(dirsRes.status, 404);
+
     // Phone listener is up before dispose.
     assert.equal(await canConnect(phonePort), true);
 

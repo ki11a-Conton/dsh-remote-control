@@ -397,6 +397,25 @@ pub(crate) fn build_public_entries(config: &Config) -> Vec<PublicEntry> {
         .collect()
 }
 
+/// DSH's document-preview chunk hard-codes the PDF page canvas cap at
+/// 16,777,216 pixels (the pre-iOS-18 WebKit canvas area limit). A 3x phone
+/// hits that cap once the viewer zooms past ~145%: the page is upscaled from
+/// a smaller bitmap and looks blurry. The plugin's browser module writes the
+/// engine's real canvas budget to these globals, so the proxy rewrites the
+/// single threshold expression to read them (original number stays fallback).
+/// A chunk without the pattern (a future DSH) is returned untouched.
+pub(crate) const PDF_CHUNK_CAP: &str = "Math.sqrt(16777216 / (viewport.width * viewport.height))";
+pub(crate) const PDF_CHUNK_BUDGETED: &str = "Math.min(Math.sqrt((globalThis.__DSH_PDF_MAX_AREA__ || 16777216) / (viewport.width * viewport.height)), (globalThis.__DSH_PDF_MAX_DIM__ || 4096) / Math.max(viewport.width, viewport.height))";
+
+/// Rewrite the PDF page canvas cap in the document-preview chunk, if present.
+pub(crate) fn patch_pdf_preview_chunk(body: &Bytes) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(body).ok()?;
+    if !text.contains(PDF_CHUNK_CAP) {
+        return None;
+    }
+    Some(text.replace(PDF_CHUNK_CAP, PDF_CHUNK_BUDGETED).into_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,5 +819,22 @@ mod tests {
         // because a real request line cannot produce such a target, but it
         // means the "/" fallback only applies to targets the parser rejects.
         assert_eq!(upstream_request_uri("://bad").unwrap().to_string(), "://bad/");
+    }
+
+    #[test]
+    fn pdf_preview_chunk_cap_becomes_engine_budgeted() {
+        let source = Bytes::from_static(
+            b"const ratio = Math.min(pixelRatio, Math.sqrt(16777216 / (viewport.width * viewport.height)));\nconst unrelated = 16777216;",
+        );
+        let patched = patch_pdf_preview_chunk(&source).expect("pattern present");
+        let text = String::from_utf8(patched).unwrap();
+        assert!(text.contains("globalThis.__DSH_PDF_MAX_AREA__"));
+        assert!(text.contains("globalThis.__DSH_PDF_MAX_DIM__"));
+        assert!(!text.contains("Math.sqrt(16777216 / (viewport.width"));
+        // Only the cap expression is touched; other 16777216 constants stay.
+        assert!(text.ends_with("const unrelated = 16777216;"));
+        // A chunk without the cap expression, or a non-text body, passes through.
+        assert!(patch_pdf_preview_chunk(&Bytes::from_static(b"console.log('x');")).is_none());
+        assert!(patch_pdf_preview_chunk(&Bytes::from_static(&[0xffu8, 0xfe, 0x00])).is_none());
     }
 }

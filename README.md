@@ -12,7 +12,7 @@
 >
 > 每本手册都包含从零开始的步骤、手机配对、验证、排查，以及**给 AI Agent 的执行清单**；把链接丢给另一个 Agent 也能照着部署。
 
-- 当前版本：`3.3.1`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）。发布版本见 [GitHub Releases](https://github.com/ki11a-Conton/dsh-remote-control/releases)，每个 Release 都标明 **Windows x64** 与 **Linux x64** 两个平台的预编译内核及 sha256。
+- 当前版本：`3.4.0`（Rust 内核版；包名沿用 `dsh-plugin-phone-remote`）。发布版本见 [GitHub Releases](https://github.com/ki11a-Conton/dsh-remote-control/releases)，每个 Release 都标明 **Windows x64** 与 **Linux x64** 两个平台的预编译内核及 sha256。
 - **下载与平台**：从 Releases 下载对应版本的源码包（`dsh-remote-control-v<版本>.zip` / `.tar.gz`），里面**同时包含两个平台**的内核，解压后按[安装](#安装)操作即可——`relay.js` 会按运行平台自动选用 `bin/dsh-remote-core.exe`（Windows x64）或 `bin/dsh-remote-core-linux-x64`（Linux x64，glibc ≥ 2.31），不需要单独下载二进制。其它 CPU 架构（arm64、musl 等）暂无预编译内核，需[从源码构建](#从源码构建)。
 - 适用平台：**Windows 10/11 x64**、**Linux x64（glibc ≥ 2.31）**。macOS 与其它架构未提供预编译内核、未正式测试；手机端只需要现代浏览器，不需要装 App。
 - DSH 兼容：不绑定 DSH 版本（实测 DSH `0.2.2-rc.1` 与 `0.3.0-rc.3`），见[DSH 版本兼容性](#dsh-版本兼容性)
@@ -47,6 +47,8 @@
 - **状态持久化兜底**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）。如果该目录对内核进程不可写（例如 DSH 以受限令牌启动插件子进程），内核会自动改用插件目录下的 `.runtime/` 保存状态与配对设备，并在下次启动时合并两处状态，避免“刚配对好、重启后又失效”。
 - **公网默认禁用访问码**：公网入口只能通过一次性二维码/链接配对，避免 6 位访问码在公网被暴力尝试（可按需开启 `allowPublicAccessCode`）。
 - **完整 HTTP + WebSocket 反代**：支持 DSH 网页端、SSE/流式响应、大请求体（最高 128 MiB）、跨站请求防护（含 Chromium 的 `Origin: null` 同源场景）。
+- **手机端添加工作区**：DSH 桌面端的「添加工作区…」走的是电脑本机的系统文件夹对话框，手机无法操作。经本插件访问的手机页面会改用插件自带的手机端文件夹浏览器（列电脑上的目录、可输入路径跳转、可切换盘符），选定目录后交给 DSH 自己的 `workspace.create({ path })` 创建工作区。电脑本机打开 DSH 时仍用原来的系统原生对话框，行为不变。
+- **手机端 PDF 放大不糊**：DSH 的 PDF 预览把每页画布上限写死为 16,777,216 像素（早期 iOS WebKit 的 canvas 上限）。3x 屏幕上把 PDF 放大到约 145% 以上时，画布只能按这个上限渲染再被拉伸，于是发糊。插件在手机侧按浏览器的真实画布上限渲染（iOS 18+ 为 8192×8192 = 67,108,864；更老的 iOS 保持原上限），放大查看 PDF 清晰度与屏幕一致。
 - **自动票据交换**：DSH 的启动票据只在本机由内核使用；手机端 Cookie 缺失或失效时，页面导航会自动换票重试，不会卡在 401。票据来源同时兼容 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 的 `webserver/entry-url` 事件。
 - **跨 DSH 版本兼容**：插件不声明 `engines.dsh` 版本范围，也不写 `@deepseek-ai/dsh*` peer 依赖；宿主侧只硬依赖 `webServer`，其余 DSH 服务全部懒查找、缺失即降级。DSH 新增默认鉴权、改名或移除旧服务时，插件仍能加载而不会把整次启动拖垮。
 - **设备管理**：设置面板 / 管理页可查看已配对设备、刷新二维码、按设备撤销；撤销立即生效。

@@ -4,10 +4,10 @@
 //! connection; responses stream straight through so SSE and token streams are
 //! not delayed. WebSockets are spliced at the raw TCP layer after the
 //! handshake so frames are relayed byte-for-byte.
-use crate::request::{forwarded_headers, full_body, empty_body, header_str, is_navigation, refresh_device_cookie, rewrite_location_for_scheme, server_error, text_response, upstream_request_uri};
+use crate::request::{forwarded_headers, full_body, empty_body, header_str, is_navigation, patch_pdf_preview_chunk, refresh_device_cookie, rewrite_location_for_scheme, server_error, text_response, upstream_request_uri};
 use crate::{with_ticket, BoxBodyType, BoxError, App, MAX_REQUEST_BODY};
 use bytes::Bytes;
-use http::header::{CONNECTION, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
+use http::header::{ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Version};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
@@ -17,6 +17,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+
+/// Upper bound for buffering the document-preview chunk while its PDF canvas budget is patched.
+const MAX_PDF_CHUNK_BODY: usize = 64 * 1024 * 1024;
 
 pub(crate) async fn connect_upstream(app: &Arc<App>) -> std::io::Result<TcpStream> {
     let stream = tokio::time::timeout(
@@ -40,6 +43,8 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
     let cookie = header_str(&headers, "cookie").to_string();
     let host_for_redirects = header_str(&headers, "host").trim().to_string();
     let navigation = is_navigation(&method, &headers, parts.uri.path());
+    // The document-preview chunk is buffered so its PDF canvas budget can be raised.
+    let pdf_chunk_path = parts.uri.path().ends_with("/dsh-client-ui-sidebar-documentpreview/client.pdf.js");
 
     // Request bodies are buffered with a generous cap. Responses remain fully
     // streaming, which is what the DSH UI needs for SSE/token streams.
@@ -75,7 +80,11 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
             Some(uri) => uri,
             None => return server_error("DSH 上游不可用", "请求路径无效。"),
         };
-        let fwd = forwarded_headers(&app.upstream, &headers, &cookie);
+        let mut fwd = forwarded_headers(&app.upstream, &headers, &cookie);
+        if pdf_chunk_path {
+            // Ask for the JS uncompressed: it is rewritten in place below.
+            fwd.remove(ACCEPT_ENCODING);
+        }
         let mut up_req = Request::builder()
             .method(method.clone())
             .uri(uri)
@@ -157,6 +166,33 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
                 out_headers.append(SET_COOKIE, v);
             }
         }
+    }
+
+    // The document-preview chunk carries DSH's fixed 16,777,216-pixel canvas
+    // cap for PDF pages. Buffer just this one JS response, rewrite the cap to
+    // read the engine budget the page sets (patch_pdf_preview_chunk), and
+    // serve the patched bytes with a corrected length. A chunk that has no
+    // such pattern (a future DSH) is returned unchanged. Every other response
+    // still streams.
+    if pdf_chunk_path && up_parts.status == StatusCode::OK {
+        let bytes = match Limited::new(up_body, MAX_PDF_CHUNK_BODY).collect().await {
+            Ok(collected) => collected.to_bytes(),
+            Err(_) => return server_error("DSH 上游响应读取失败", "PDF 预览资源读取失败，请重试。"),
+        };
+        if let Some(patched) = patch_pdf_preview_chunk(&bytes) {
+            let len = patched.len();
+            let mut res = Response::new(full_body(Bytes::from(patched)));
+            *res.status_mut() = up_parts.status;
+            if let Ok(value) = HeaderValue::from_str(&len.to_string()) {
+                out_headers.insert(CONTENT_LENGTH, value);
+            }
+            *res.headers_mut() = out_headers;
+            return res;
+        }
+        let mut res = Response::new(full_body(bytes));
+        *res.status_mut() = up_parts.status;
+        *res.headers_mut() = out_headers;
+        return res;
     }
 
     let mut res = Response::new(up_body.map_err(|e| -> BoxError { Box::new(e) }).boxed());

@@ -24,7 +24,7 @@
 
 ## 2. 准备清单
 
-- [ ] 电脑上已安装并运行 **v3.3.1** 插件（安装步骤见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)）
+- [ ] 电脑上已安装并运行 **v3.4.0** 插件（安装步骤见 [总览 · 安装插件](README.md#22-windowsdsh-desktop)）
 - [ ] DSH 正在运行，且已打开过一次「设置 → 远程控制」
 - [ ] 手机支持 Wi-Fi，且和电脑在**同一个局域网**（通常同一个 Wi-Fi；电脑可接有线到同一路由器。不是访客网络；手机热点有时会开启客户端隔离，可能互访失败）
 - [ ] 手机与电脑之间没有开启会隔离设备的「AP 隔离 / 客户端隔离」（宿舍、酒店、公司 Wi-Fi 常见）
@@ -173,7 +173,7 @@ sudo ufw status
 
 前置：读完 [总览 · 给 AI Agent 的部署规范](README.md#5-给-ai-agent-的部署规范)。
 
-1. 确认电脑是 Windows DSH Desktop 还是 Linux DSH CLI；确认插件已安装为 v3.3.1 且已重启 DSH。
+1. 确认电脑是 Windows DSH Desktop 还是 Linux DSH CLI；确认插件已安装为 v3.4.0 且已重启 DSH。
 2. 通过状态文件或面板取得实际 `port` 和局域网 IP；确认 `status.running === true`，`addresses` 中出现 `http://<LAN-IP>:<port>`。
 3. 检查 Windows 网络配置文件是否为“专用”，并用管理员权限或让用户确认添加 TCP 入站规则（仅 Private，端口为实际端口）；Linux 检查 ufw/firewalld 只放行私网网段。**不要**修改路由器端口转发。
 4. 让用户把手机连接到同一局域网（同一 Wi-Fi 或同一路由器；关闭 VPN），刷新面板二维码后用系统相机扫码；如不方便扫码，则打开 `http://<LAN-IP>:<port>/` 并输入面板上的 6 位访问码。扫码/输入需要用户本人操作。
