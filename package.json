@@ -64,7 +64,8 @@
       "platform": "web",
       "immediately": true,
       "external": [
-        "react"
+        "react",
+        "@deepseek-ai/dsh-client-ui-primitives"
       ]
     }
   },

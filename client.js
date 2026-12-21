@@ -2,9 +2,12 @@
  * dsh-plugin-phone-remote — browser half.
  *
  * Adds a "Remote Control" settings section on the desktop page. The section
- * reads the host routes under /__remote_control__/ and renders the pairing QR
- * codes, the access code and paired devices. On phone pages (served through
- * the proxy) the section is not registered: the phone does not need the admin
+ * reads the host routes under /__remote_control__/ and renders, per entry, the
+ * pairing QR code, the full pairing link with a copy button and its expiry,
+ * then the access code, paired devices (removal asks for confirmation in a
+ * host Modal) and the on-disk config/state paths. Copy follows the host's
+ * locale (zh / en, tracking <html lang>). On phone pages (served through the
+ * proxy) the section is not registered: the phone does not need the admin
  * surface.
  *
  * The module itself IS served to phone pages (it ships as top-level code in
@@ -721,61 +724,346 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useRef, useState } = React;
 
     const NS = '/__remote_control__';
-    const CN = (document.documentElement.lang || '').toLowerCase().startsWith('zh');
-    const LABEL = CN ? '远程控制' : 'Remote Control';
-    const TEXT = CN ? {
-      title: '手机远程控制',
-      subtitle: '手机浏览器打开电脑上的 DSH 网页界面，发消息、点审批、看进度。中转服务器就是这台电脑自己。',
-      statusOn: '运行中',
-      statusOff: '未运行',
-      loading: '读取中…',
-      retry: '重试',
-      refresh: '刷新二维码',
-      copied: '已复制',
-      copy: '复制链接',
-      scanTitle: '扫码连接',
-      scanHint: '用手机相机扫码，二维码一次有效，配对后自动换新。',
-      waiting: '二维码有效至 ',
-      accessTitle: '访问码',
-      accessHint: '访问码只在局域网/本机入口可用；公网入口（Tailscale Funnel、自建服务器等）请用二维码或一次性配对链接。',
-      devicesTitle: '已配对设备',
-      noDevices: '还没有手机配对。',
-      remove: '移除',
-      removeConfirm: '移除后这台手机需要重新扫码或输入访问码。继续？',
-      codeLoginOff: '访问码登录已关闭，只能扫码配对。',
-      emptyAddresses: '没有找到手机可达的地址。请把 remote-control-config.json 的 bind 设为电脑的局域网 IP（或 "auto"），或设置 publicBaseUrl 为 Tailscale Funnel/反向代理地址。',
-      sameNetwork: '电脑不在身边时，请扫「外网入口」二维码（Tailscale Funnel、自建服务器等）；同一 Wi-Fi 或手机连 Tailscale 时可用「局域网/Tailscale」入口。',
-      files: '配置：',
-      failed: '读取状态失败：',
-      failedRefresh: '刷新失败：',
-      failedRemove: '移除失败：',
-    } : {
-      title: 'Phone remote control',
-      subtitle: 'Use the DSH web UI from your phone: send messages, answer approvals, watch progress. The relay is this computer.',
-      statusOn: 'Running',
-      statusOff: 'Stopped',
-      loading: 'Loading…',
-      retry: 'Retry',
-      refresh: 'New QR',
-      copied: 'Copied',
-      copy: 'Copy link',
-      scanTitle: 'Scan to connect',
-      scanHint: 'Scan with your phone camera. Each code is single-use and rotates after pairing.',
-      waiting: 'Valid until ',
-      accessTitle: 'Access code',
-      accessHint: 'The access code only works on the LAN/local entry. Public entries use the QR code or a one-time pairing link.',
-      devicesTitle: 'Paired devices',
-      noDevices: 'No phone paired yet.',
-      remove: 'Remove',
-      removeConfirm: 'That phone will need to pair again. Continue?',
-      codeLoginOff: 'Access-code login is off; scan the QR code to pair.',
-      emptyAddresses: 'No phone-reachable address. Set bind in remote-control-config.json to the LAN IP (or "auto"), or set publicBaseUrl to a Tailscale Funnel / reverse-proxy URL.',
-      sameNetwork: 'Away from home, scan the public entry QR (Tailscale Funnel or a reverse proxy). Use the LAN/Tailscale entries on the same Wi-Fi or with the Tailscale app.',
-      files: 'Config: ',
-      failed: 'Failed to load status: ',
-      failedRefresh: 'Refresh failed: ',
-      failedRemove: 'Remove failed: ',
+
+    // Host design-system components. Resolved through the shared client module
+    // table (declared in package.json dsh.client.external); the fallbacks only
+    // keep the panel usable in a bare DOM without the host runtime.
+    let HostButton = null;
+    let HostModal = null;
+    let HostTag = null;
+    let HostStateDot = null;
+    try {
+      const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
+      if (primitives && primitives.Button) HostButton = primitives.Button;
+      if (primitives && primitives.Modal) HostModal = primitives.Modal;
+      if (primitives && primitives.Tag) HostTag = primitives.Tag;
+      if (primitives && primitives.StateDot) HostStateDot = primitives.StateDot;
+    } catch (err) {
+      try { console.warn('[phone-remote] host primitives unavailable', err); } catch (ignore) { /* ignore */ }
+    }
+
+    // Read-only capsule facts (the device count) are the host's Tag, so they
+    // share one geometry and palette with the rest of DSH (plugin cards,
+    // plugin market). `tone` is the host's own vocabulary.
+    function RcTag(props) {
+      if (HostTag) return h(HostTag, props);
+      return h('span', {
+        className: 'rc-tag-fallback' + (props.className ? ' ' + props.className : ''),
+        'data-tone': props.tone || 'outline',
+      }, props.children);
+    }
+
+    // Run state follows the host's plugin rows: a StateDot plus a quiet text
+    // label, no boxed pill of its own. Same colours and geometry as DSH uses
+    // for "running / idle" facts.
+    function RcStatus(props) {
+      const dot = HostStateDot
+        ? h(HostStateDot, { state: props.on ? 'done' : 'idle', size: 10 })
+        : h('span', { className: 'rc-dot-fallback', 'data-on': props.on ? '1' : '0', 'aria-hidden': 'true' });
+      return h('span', { className: 'rc-status' + (props.on ? '' : ' is-off'), role: 'status' }, dot, h('span', null, props.children));
+    }
+
+    function RcButton(props) {
+      if (HostButton) return h(HostButton, props);
+      const { variant, size, className, children, ...rest } = props;
+      return h('button', Object.assign({ type: 'button', className: 'rc-btn-fallback' + (className ? ' ' + className : '') }, rest), children);
+    }
+
+    // Fallback confirmation dialog for bare DOMs without the host Modal. The
+    // real page always renders the host Modal (same mask, radius and buttons).
+    function RcModal(props) {
+      if (HostModal) return h(HostModal, props);
+      const onKeyDown = function (event) {
+        if (event.key === 'Escape' && props.onClose) props.onClose();
+      };
+      return h('div', { className: 'rc-modal-fallback-mask', role: 'presentation', onKeyDown: onKeyDown },
+        h('div', { className: 'rc-modal-fallback', role: 'dialog', 'aria-modal': 'true', 'aria-label': props.title, tabIndex: -1 },
+          h('h2', { className: 'rc-modal-fallback-title' }, props.title),
+          props.children,
+          h('div', { className: 'rc-modal-fallback-footer' }, props.footer),
+        ),
+      );
+    }
+
+    // ---- copy (zh / en) ------------------------------------------------------
+    // The active language is the host's: its locale service keeps
+    // <html lang> in sync (zh-CN for 中文, en for English), so reading it here
+    // follows the user's DSH language setting live without coupling to the
+    // host's private translation registry.
+    const DICT = {
+      zh: {
+        navTitle: '远程控制',
+        title: '手机远程控制',
+        subtitle: '用手机浏览器访问这台电脑上的 DSH。',
+        statusOn: '运行中',
+        statusOff: '未运行',
+        loading: '读取中…',
+        loadFailed: '读取状态失败：{error}',
+        retry: '重试',
+        scanTitle: '扫码连接',
+        scanHint: '用手机相机扫码，一次有效。',
+        refresh: '刷新',
+        expiresAt: '有效至 {time}',
+        copy: '复制',
+        copied: '已复制',
+        copyEntryLabel: '复制「{entry}」链接',
+        copyCodeLabel: '复制访问码',
+        accessTitle: '访问码',
+        accessHint: '仅本机和局域网可用；出门在外请扫码。',
+        devicesTitle: '已配对设备',
+        noDevices: '还没有已配对设备。',
+        remove: '移除',
+        removeTitle: '移除设备？',
+        removeDesc: '移除后，此设备需要重新扫码才能连接。',
+        cancel: '取消',
+        close: '关闭',
+        deviceFallback: '设备',
+        pairedOn: '配对于 {date}',
+        lastUsed: '最近使用 {time}',
+        codeLoginOff: '访问码登录已关闭，请扫码配对。',
+        emptyAddresses: '没有手机可达的地址。请检查配置里的 bind 和 publicBaseUrl。',
+        multiEntryHint: '出门在外用外网入口；同一 Wi-Fi 用局域网入口。',
+        filesTitle: '文件',
+        configLabel: '配置文件',
+        stateLabel: '状态文件',
+        localOnly: '此页面仅在本机可见。',
+        qrMissing: '二维码不可用，请复制链接。',
+        refreshFailed: '刷新失败：{error}',
+        removeFailed: '移除失败：{error}',
+        copyFailed: '复制失败，请手动选择文本复制。',
+        yesterday: '昨日 {time}',
+        tomorrow: '明日 {time}',
+      },
+      en: {
+        navTitle: 'Remote Control',
+        title: 'Phone remote control',
+        subtitle: 'Access DSH on this computer from your phone browser.',
+        statusOn: 'Running',
+        statusOff: 'Stopped',
+        loading: 'Loading…',
+        loadFailed: "Couldn't load status: {error}",
+        retry: 'Retry',
+        scanTitle: 'Scan to connect',
+        scanHint: "Scan with your phone's camera. Each code works once.",
+        refresh: 'Refresh',
+        expiresAt: 'Valid until {time}',
+        copy: 'Copy',
+        copied: 'Copied',
+        copyEntryLabel: 'Copy link for {entry}',
+        copyCodeLabel: 'Copy access code',
+        accessTitle: 'Access code',
+        accessHint: 'Works on this computer and your local network. Scan a QR code when away.',
+        devicesTitle: 'Paired devices',
+        noDevices: 'No paired devices yet.',
+        remove: 'Remove',
+        removeTitle: 'Remove device?',
+        removeDesc: 'This device will need to scan a new QR code to connect again.',
+        cancel: 'Cancel',
+        close: 'Close',
+        deviceFallback: 'Device',
+        pairedOn: 'Paired {date}',
+        lastUsed: 'Last used {time}',
+        codeLoginOff: 'Access-code sign-in is off. Scan a QR code to pair instead.',
+        emptyAddresses: 'No address your phone can reach. Check bind and publicBaseUrl in the config.',
+        multiEntryHint: 'Use the public entry when away; the LAN entry works on the same Wi-Fi.',
+        filesTitle: 'Files',
+        configLabel: 'Config file',
+        stateLabel: 'State file',
+        localOnly: 'This page is visible on this computer only.',
+        qrMissing: 'QR unavailable. Copy the link instead.',
+        refreshFailed: "Couldn't refresh: {error}",
+        removeFailed: "Couldn't remove: {error}",
+        copyFailed: "Couldn't copy. Select the text and copy it manually.",
+        yesterday: 'Yesterday {time}',
+        tomorrow: 'Tomorrow {time}',
+      },
     };
+
+    // Parts of the labels the core produces in Chinese (default entry names).
+    // Hostnames, interface names and user-defined labels pass through untouched.
+    const EN_LABEL_PARTS = {
+      '外网入口': 'Public entry',
+      '局域网': 'LAN',
+      '自建服务器': 'Self-hosted server',
+    };
+
+    function currentLang() {
+      try {
+        return /^zh/i.test(document.documentElement.lang || '') ? 'zh' : 'en';
+      } catch (err) { return 'en'; }
+    }
+
+    function subscribeLang(onChange) {
+      try {
+        const observer = new MutationObserver(onChange);
+        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+        return function () { observer.disconnect(); };
+      } catch (err) { return function () {}; }
+    }
+
+    function useLang() {
+      if (typeof React.useSyncExternalStore === 'function') {
+        return React.useSyncExternalStore(subscribeLang, currentLang, function () { return 'en'; });
+      }
+      return currentLang();
+    }
+
+    function translate(lang, key, params) {
+      const table = DICT[lang] || DICT.en;
+      let text = table[key];
+      if (text === undefined) text = DICT.en[key];
+      if (text === undefined) return key;
+      if (params) {
+        text = text.replace(/\{(\w+)\}/g, function (match, name) {
+          return name in params ? String(params[name]) : match;
+        });
+      }
+      return text;
+    }
+
+    function entryLabel(raw, address, lang) {
+      const label = String(raw || address || '');
+      if (lang === 'zh') return label;
+      return label.split(' · ').map(function (part) { return EN_LABEL_PARTS[part] || part; }).join(' · ');
+    }
+
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+    function clockOf(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+    function dayStart(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
+    function daysAgo(d, now) { return Math.round((dayStart(now) - dayStart(d)) / 86400000); }
+    function dayPrefix(d, now, lang) {
+      const diff = daysAgo(d, now);
+      if (diff === 1) return translate(lang, 'yesterday', { time: clockOf(d) });
+      if (diff === -1) return translate(lang, 'tomorrow', { time: clockOf(d) });
+      if (diff === 0) return clockOf(d);
+      const year = d.getFullYear() !== now.getFullYear() ? d.getFullYear() + '/' : '';
+      return year + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + clockOf(d);
+    }
+
+    function formatExpiry(value, lang) {
+      if (!value) return '';
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return '';
+      const now = new Date();
+      if (daysAgo(d, now) === -1) return translate(lang, 'tomorrow', { time: clockOf(d) });
+      return clockOf(d);
+    }
+
+    function formatWhen(value, lang) {
+      if (!value) return '';
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return '';
+      return dayPrefix(d, new Date(), lang);
+    }
+
+    function formatDate(value, lang) {
+      if (!value) return '';
+      const d = new Date(value);
+      if (Number.isNaN(d.getTime())) return '';
+      const now = new Date();
+      return d.getFullYear() === now.getFullYear()
+        ? (d.getMonth() + 1) + '/' + d.getDate()
+        : d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
+    }
+
+    // Layout only: buttons and the confirm dialog come from the host's Button
+    // and Modal components, with colours, radii and focus rings from the design
+    // tokens. Every address entry is one centred stack (label, QR, full link
+    // tile, Copy underneath); the access code repeats the same tile + Copy
+    // pattern. The link wraps inside a left-aligned box, never truncated.
+    const PANEL_CSS = `
+.rc { display: flex; flex-direction: column; gap: 16px; width: 100%; min-width: 0; color: var(--dsw-alias-label-primary); container-type: inline-size; font-family: inherit; }
+.rc, .rc * { box-sizing: border-box; }
+/* Header rhythm mirrors the host's own Remote connection settings card:
+   a 16px title, a 6px gap, then a 14px tertiary intro. */
+.rc-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rc-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rc-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+/* Same rhythm as the host plugin rows' StateDot + label (gap 6, 12.5/18). */
+.rc-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.rc-dot-fallback { position: relative; display: inline-block; flex: none; width: 10px; height: 10px; }
+.rc-dot-fallback::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+.rc-dot-fallback[data-on='1']::after { background: var(--dsw-alias-state-success-primary); }
+.rc-sub { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.rc-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; border: 0.5px solid var(--dsw-alias-settings-card-stroke); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); }
+.rc-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 36px; }
+.rc-card-title { margin: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-card-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.rc-count { margin-left: auto; }
+/* Fallback capsules mirror the host Tag geometry, used only without the host. */
+.rc-tag-fallback { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; }
+.rc-tag-fallback[data-tone='outline'] { border: 0.5px solid var(--dsw-alias-border-l4); color: var(--dsw-alias-label-tertiary); }
+.rc-tag-fallback[data-tone='neutral'] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
+.rc-tag-fallback[data-tone='success'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); color: var(--dsw-alias-state-success-primary); }
+.rc-copy { min-width: 96px; }
+.rc-danger { color: var(--dsw-alias-state-error-primary); }
+.rc-btn-fallback { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }
+.rc-btn-fallback:disabled { opacity: 0.4; cursor: not-allowed; }
+.rc-hint { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.rc-hint.is-error { font-size: 13px; color: var(--dsw-alias-state-error-primary); }
+.rc-entries { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.rc-entry { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+.rc-entry + .rc-entry { padding-top: 20px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-entry-label { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); text-align: center; overflow-wrap: anywhere; }
+.rc-qr { flex: none; width: 200px; height: 200px; padding: 10px; border-radius: var(--dsw-radius-lg); background: #ffffff; overflow: hidden; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3); }
+.rc-qr > div { width: 100%; height: 100%; }
+.rc-qr svg { display: block; width: 100%; height: 100%; }
+.rc-qr-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 8px; color: #555; font-size: 12px; line-height: 18px; text-align: center; }
+/* Every value is a centred stack: QR, then the link tile, then Copy. The
+   access code repeats the same tile + Copy pattern, so a value never competes
+   with its action. */
+.rc-link { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.rc-link-box { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 48px; padding: 10px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
+/* The whole pairing URL is shown, wrapped and left-aligned; only the box is full width. */
+.rc-link-box code { display: block; width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; font-family: var(--dsh-font-family-code-default); font-size: 13px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
+.rc-link > button { flex: none; }
+.rc-secret { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+.rc-code { display: flex; align-items: center; justify-content: center; min-width: 240px; max-width: 100%; min-height: 72px; padding: 12px 28px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); font-family: var(--dsh-font-family-code-default); font-variant-numeric: tabular-nums; font-size: 34px; line-height: 44px; font-weight: 600; letter-spacing: 0.2em; padding-inline-start: calc(28px + 0.2em); color: var(--dsw-alias-label-primary); }
+.rc-secret > button { flex: none; }
+.rc-devices { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.rc-device { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-device:first-child { border-top: 0; padding-top: 0; }
+.rc-device:last-child { padding-bottom: 0; }
+.rc-device-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-device-name { font-size: 14px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+.rc-device-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.rc-device > button { flex: none; }
+/* Same row rhythm as the host's General settings: a 14px label, then the
+   value beneath it, rows separated by hairlines. */
+.rc-file-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.rc-file { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-file:first-child { border-top: 0; padding-top: 0; }
+.rc-file:last-child { padding-bottom: 0; }
+.rc-file-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
+.rc-file-path { min-width: 0; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.rc-foot { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+/* Confirm-dialog body (rendered inside the host Modal). */
+.rc-confirm-text { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-confirm-device { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 12px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.rc-confirm-danger { color: var(--dsw-alias-label-primary-foreground); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); }
+@media (hover: hover) { .rc-confirm-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 90%, var(--dsw-alias-label-primary)); } }
+.rc-modal-fallback-mask { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,0.4)); }
+.rc-modal-fallback { display: flex; flex-direction: column; gap: 16px; width: min(380px, 100%); padding: 24px; border-radius: var(--dsw-radius-panel, 20px); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-prominent); }
+.rc-modal-fallback-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
+.rc-modal-fallback-footer { display: flex; justify-content: flex-end; gap: 8px; }
+`;
+
+    function installPanelCss() {
+      try {
+        const STYLE_ID = 'dsh-remote-control-panel-css';
+        let style = document.getElementById(STYLE_ID);
+        if (!style) {
+          style = document.createElement('style');
+          style.id = STYLE_ID;
+          style.setAttribute('data-dsh-remote-control', '1');
+          document.head.appendChild(style);
+        }
+        style.textContent = PANEL_CSS;
+      } catch (err) {
+        try { console.warn('[phone-remote] panel styles failed', err); } catch (ignore) { /* ignore */ }
+      }
+    }
 
     function isLocalPage() {
       try {
@@ -783,54 +1071,26 @@ window.__ModuleLoader__.load({
         if (loc.protocol === 'dsh-app:') return true;
         const host = loc.hostname.toLowerCase();
         return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
-      } catch {
-        return false;
-      }
+      } catch (err) { return false; }
     }
 
-    const btn = {
-      font: 'inherit',
-      fontSize: 13,
-      cursor: 'pointer',
-      borderRadius: 8,
-      padding: '5px 10px',
-      border: '1px solid rgba(127,127,127,0.35)',
-      background: 'transparent',
-      color: 'inherit',
-    };
-    const btnPrimary = {
-      ...btn,
-      background: '#2f6fed',
-      borderColor: 'transparent',
-      color: '#ffffff',
-    };
-    const cardStyle = {
-      border: '1px solid rgba(127,127,127,0.25)',
-      borderRadius: 12,
-      padding: 12,
-      marginTop: 10,
-    };
-    const muted = { opacity: 0.72, fontSize: 12, lineHeight: 1.5 };
-    const qrBox = {
-      width: 208,
-      height: 208,
-      padding: 8,
-      borderRadius: 12,
-      background: '#ffffff',
-      flex: '0 0 auto',
-    };
-
     function Panel() {
+      const lang = useLang();
+      const tx = useCallback(function (key, params) { return translate(lang, key, params); }, [lang]);
       const [status, setStatus] = useState(null);
       const [error, setError] = useState('');
       const [note, setNote] = useState('');
-      const [busy, setBusy] = useState(false);
+      const [refreshing, setRefreshing] = useState(false);
+      const [revoking, setRevoking] = useState('');
+      const [pendingRemove, setPendingRemove] = useState(null);
+      const [copiedKey, setCopiedKey] = useState('');
       const alive = useRef(true);
+      const copyTimer = useRef(null);
 
-      const load = useCallback(async () => {
+      const load = useCallback(async function () {
         try {
-          const res = await window.fetch(`${NS}/status`, { cache: 'no-store', headers: { accept: 'application/json' } });
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const res = await window.fetch(NS + '/status', { cache: 'no-store', headers: { accept: 'application/json' } });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (alive.current) {
             setStatus(data);
@@ -841,172 +1101,232 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
-      useEffect(() => {
+      useEffect(function () {
         alive.current = true;
         load();
         const timer = window.setInterval(load, 5000);
-        return () => {
+        return function () {
           alive.current = false;
           window.clearInterval(timer);
+          if (copyTimer.current) window.clearTimeout(copyTimer.current);
         };
       }, [load]);
 
       async function post(path, body) {
-        const res = await window.fetch(`${NS}/${path}`, {
+        const res = await window.fetch(NS + '/' + path, {
           method: 'POST',
           cache: 'no-store',
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            'x-dsh-remote-control': '1',
-          },
+          headers: { accept: 'application/json', 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
           body: JSON.stringify(body || {}),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       }
 
       async function onRefresh() {
-        setBusy(true);
+        if (refreshing) return;
+        setRefreshing(true);
         setNote('');
         try {
           const data = await post('refresh');
           setStatus(data);
           setError('');
         } catch (err) {
-          setNote(TEXT.failedRefresh + String(err && err.message ? err.message : err));
+          setNote(tx('refreshFailed', { error: String(err && err.message ? err.message : err) }));
         } finally {
-          setBusy(false);
+          setRefreshing(false);
         }
       }
 
-      async function onRevoke(id) {
-        if (!window.confirm(TEXT.removeConfirm)) return;
-        setBusy(true);
+      async function onRevoke(device) {
+        if (!device || revoking) return;
+        setRevoking(device.id);
         setNote('');
         try {
-          const data = await post('revoke', { id });
+          const data = await post('revoke', { id: device.id });
           setStatus(data);
           setError('');
+          setPendingRemove(null);
         } catch (err) {
-          setNote(TEXT.failedRemove + String(err && err.message ? err.message : err));
+          setNote(tx('removeFailed', { error: String(err && err.message ? err.message : err) }));
+          setPendingRemove(null);
         } finally {
-          setBusy(false);
+          setRevoking('');
         }
       }
 
-      function onCopy(url) {
+      function onCopy(key, text) {
+        const done = function () {
+          setCopiedKey(key);
+          if (copyTimer.current) window.clearTimeout(copyTimer.current);
+          copyTimer.current = window.setTimeout(function () { setCopiedKey(''); }, 1600);
+        };
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(url).then(() => setNote(TEXT.copied), () => {});
+            navigator.clipboard.writeText(text).then(done, function () { setNote(tx('copyFailed')); });
+          } else {
+            setNote(tx('copyFailed'));
           }
-        } catch { /* ignore */ }
+        } catch (err) { setNote(tx('copyFailed')); }
       }
 
-      const header = h('div', {},
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('div', { style: { fontWeight: 600, fontSize: 15 } }, TEXT.title),
-          status ? h('span', {
-            style: {
-              fontSize: 12,
-              padding: '1px 8px',
-              borderRadius: 999,
-              border: '1px solid rgba(127,127,127,0.35)',
-            },
-          }, status.running ? TEXT.statusOn : TEXT.statusOff) : null,
+      const title = h('div', { className: 'rc-head' },
+        h('div', { className: 'rc-title-row' },
+          h('h2', { className: 'rc-title' }, tx('title')),
+          status ? h(RcStatus, { on: !!status.running }, status.running ? tx('statusOn') : tx('statusOff')) : null,
         ),
-        h('div', { style: { ...muted, marginTop: 4 } }, TEXT.subtitle),
+        h('p', { className: 'rc-sub' }, tx('subtitle')),
       );
 
       if (!status && !error) {
-        return h('div', { style: { padding: '2px 0' } }, header, h('div', { style: { ...muted, marginTop: 10 } }, TEXT.loading));
+        return h('div', { className: 'rc' }, title, h('p', { className: 'rc-hint' }, tx('loading')));
       }
       if (!status && error) {
-        return h('div', { style: { padding: '2px 0' } }, header,
-          h('div', { style: { ...cardStyle, color: '#c62828' } }, TEXT.failed + error),
-          h('button', { type: 'button', style: btnPrimary, onClick: load }, TEXT.retry),
+        return h('div', { className: 'rc' }, title,
+          h('section', { className: 'rc-card' },
+            h('p', { className: 'rc-hint is-error', role: 'alert' }, tx('loadFailed', { error: error })),
+            h('div', { style: { display: 'flex' } }, h(RcButton, { variant: 'outline', onClick: load }, tx('retry'))),
+          ),
         );
       }
 
       const addresses = status.addresses || [];
       const devices = status.devices || [];
       const warnings = status.errors || [];
+      const accessCodeOn = status.accessCodeEnabled && status.accessCode;
+      const expires = formatExpiry(status.pairExpiresAt, lang);
+      const alert = warnings.length ? warnings.join(' / ') : error;
+      const feedback = note || (alert ? tx('loadFailed', { error: alert }) : '');
 
-      return h('div', { style: { padding: '2px 0' } },
-        header,
-        warnings.length ? h('div', { style: { ...cardStyle, color: '#c62828', fontSize: 13 } }, warnings.join('；')) : null,
-        note ? h('div', { style: { ...muted, marginTop: 6 } }, note) : null,
-
-        addresses.length === 0
-          ? h('div', { style: { ...cardStyle, ...muted } }, TEXT.emptyAddresses)
-          : h('div', { style: cardStyle },
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-              h('div', { style: { fontWeight: 600 } }, TEXT.scanTitle),
-              h('div', { style: { ...muted, marginLeft: 'auto' } },
-                status.pairExpiresAt ? TEXT.waiting + new Date(status.pairExpiresAt).toLocaleTimeString() : ''),
-              h('button', { type: 'button', style: btn, onClick: onRefresh, disabled: busy }, TEXT.refresh),
-            ),
-            h('div', { style: { ...muted, marginTop: 4 } }, TEXT.scanHint),
-            ...addresses.map((a) => h('div', {
-              key: a.address,
-              style: {
-                borderTop: '1px solid rgba(127,127,127,0.2)',
-                marginTop: 12,
-                paddingTop: 12,
-                display: 'flex',
-                gap: 12,
-                flexWrap: 'wrap',
-                alignItems: 'flex-start',
-              },
-            },
-              h('div', { style: qrBox },
-                a.qrSvg
-                  ? h('div', { style: { width: '100%', height: '100%' }, dangerouslySetInnerHTML: { __html: a.qrSvg } })
-                  : h('div', { style: { ...muted, color: '#555' } }, 'QR unavailable'),
-              ),
-              h('div', { style: { flex: '1 1 220px', minWidth: 0 } },
-                h('div', { style: { fontSize: 13, fontWeight: 600 } }, a.label || a.address),
-                h('div', { style: { ...muted, wordBreak: 'break-all', marginTop: 4 } }, a.url),
-                h('button', { type: 'button', style: { ...btn, marginTop: 8 }, onClick: () => onCopy(a.url) }, TEXT.copy),
-              ),
-            )),
-            h('div', { style: { ...muted, marginTop: 10 } }, TEXT.sameNetwork),
+      const scanCard = h('section', { className: 'rc-card', 'aria-label': tx('scanTitle') },
+        h('div', { className: 'rc-card-head' },
+          h('h3', { className: 'rc-card-title' }, tx('scanTitle')),
+          h('div', { className: 'rc-card-actions' },
+            expires ? h('span', { className: 'rc-meta', role: 'timer' }, tx('expiresAt', { time: expires })) : null,
+            h(RcButton, { variant: 'outline', onClick: onRefresh, disabled: refreshing }, tx('refresh')),
           ),
-
-        status.accessCodeEnabled
-          ? h('div', { style: cardStyle },
-            h('div', { style: { fontWeight: 600 } }, TEXT.accessTitle),
-            h('div', {
-              style: { fontFamily: 'ui-monospace, SFMono-Regular, Consolas, monospace', fontSize: 24, letterSpacing: '0.18em', fontWeight: 600, marginTop: 4 },
-            }, status.accessCode),
-            h('div', { style: { ...muted, marginTop: 4 } }, TEXT.accessHint),
-          )
-          : h('div', { style: { ...cardStyle, ...muted } }, TEXT.codeLoginOff),
-
-        h('div', { style: cardStyle },
-          h('div', { style: { fontWeight: 600 } }, `${TEXT.devicesTitle} (${devices.length})`),
-          devices.length === 0
-            ? h('div', { style: { ...muted, marginTop: 4 } }, TEXT.noDevices)
-            : devices.map((d) => h('div', {
-              key: d.id,
-              style: {
-                display: 'flex',
-                gap: 10,
-                alignItems: 'center',
-                padding: '8px 0',
-                borderTop: '1px solid rgba(127,127,127,0.2)',
-              },
-            },
-              h('div', { style: { flex: '1 1 auto', minWidth: 0 } },
-                h('div', { style: { fontSize: 13 } }, d.name || '设备'),
-                h('div', { style: muted },
-                  `配对 ${new Date(d.createdAt).toLocaleString()}${d.lastSeenAt ? ` · 最近 ${new Date(d.lastSeenAt).toLocaleString()}` : ''}`),
-              ),
-              h('button', { type: 'button', style: btn, disabled: busy, onClick: () => onRevoke(d.id) }, TEXT.remove),
-            )),
         ),
+        h('p', { className: 'rc-hint' }, tx('scanHint')),
+        addresses.length === 0
+          ? h('p', { className: 'rc-hint' }, tx('emptyAddresses'))
+          : h('div', { className: 'rc-entries' }, addresses.map(function (a, i) {
+            const url = a && a.url ? a.url : '';
+            const key = 'addr-' + (a.address || i);
+            const label = entryLabel(a.label, a.address, lang);
+            return h('div', { className: 'rc-entry', key: a.address || i },
+              h('div', { className: 'rc-entry-label' }, label),
+              h('div', { className: 'rc-qr' },
+                a.qrSvg
+                  ? h('div', { dangerouslySetInnerHTML: { __html: a.qrSvg } })
+                  : h('div', { className: 'rc-qr-fallback' }, tx('qrMissing')),
+              ),
+              h('div', { className: 'rc-link' },
+                h('div', { className: 'rc-link-box' }, h('code', {}, url)),
+                h(RcButton, {
+                  variant: 'outline', className: 'rc-copy', disabled: !url,
+                  'aria-label': tx('copyEntryLabel', { entry: label }),
+                  onClick: function () { onCopy(key, url); },
+                }, copiedKey === key ? tx('copied') : tx('copy')),
+              ),
+            );
+          })),
+        addresses.length > 1 ? h('p', { className: 'rc-hint' }, tx('multiEntryHint')) : null,
+      );
 
-        h('div', { style: { ...muted, marginTop: 10 } }, TEXT.files + (status.configPath || '')),
+      const accessCard = accessCodeOn
+        ? h('section', { className: 'rc-card', 'aria-label': tx('accessTitle') },
+          h('div', { className: 'rc-card-head' },
+            h('h3', { className: 'rc-card-title' }, tx('accessTitle')),
+          ),
+          h('p', { className: 'rc-hint' }, tx('accessHint')),
+          h('div', { className: 'rc-secret' },
+            h('div', { className: 'rc-code' }, status.accessCode),
+            h(RcButton, {
+              variant: 'outline', className: 'rc-copy', disabled: !status.accessCode,
+              'aria-label': tx('copyCodeLabel'),
+              onClick: function () { onCopy('code', status.accessCode); },
+            }, copiedKey === 'code' ? tx('copied') : tx('copy')),
+          ),
+        )
+        : h('section', { className: 'rc-card', 'aria-label': tx('accessTitle') },
+          h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('accessTitle'))),
+          h('p', { className: 'rc-hint' }, tx('codeLoginOff')),
+        );
+
+      const devicesCard = h('section', { className: 'rc-card', 'aria-label': tx('devicesTitle') },
+        h('div', { className: 'rc-card-head' },
+          h('h3', { className: 'rc-card-title' }, tx('devicesTitle')),
+          h(RcTag, { tone: 'neutral', className: 'rc-count' }, String(devices.length)),
+        ),
+        devices.length === 0
+          ? h('p', { className: 'rc-hint' }, tx('noDevices'))
+          : h('ul', { className: 'rc-devices' }, devices.map(function (d) {
+            const meta = [tx('lastUsed', { time: formatWhen(d.lastSeenAt, lang) }) || '', tx('pairedOn', { date: formatDate(d.createdAt, lang) }) || '']
+              .filter(Boolean).join(' · ');
+            return h('li', { className: 'rc-device', key: d.id },
+              h('div', { className: 'rc-device-info' },
+                h('div', { className: 'rc-device-name' }, d.name || tx('deviceFallback')),
+                meta ? h('div', { className: 'rc-device-meta' }, meta) : null,
+              ),
+              h(RcButton, {
+                variant: 'outline', className: 'rc-danger', disabled: revoking !== '',
+                onClick: function () { if (!revoking) setPendingRemove(d); },
+              }, tx('remove')),
+            );
+          })),
+      );
+
+      const filesCard = h('section', { className: 'rc-card', 'aria-label': tx('filesTitle') },
+        h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('filesTitle'))),
+        h('ul', { className: 'rc-file-list' },
+          h('li', { className: 'rc-file' },
+            h('div', { className: 'rc-file-label' }, tx('configLabel')),
+            h('div', { className: 'rc-file-path' }, status.configPath || '—'),
+          ),
+          h('li', { className: 'rc-file' },
+            h('div', { className: 'rc-file-label' }, tx('stateLabel')),
+            h('div', { className: 'rc-file-path' }, status.statePath || '—'),
+          ),
+        ),
+      );
+
+      const removeDialog = pendingRemove ? h(RcModal, {
+        open: true,
+        onClose: function () { if (!revoking) setPendingRemove(null); },
+        title: tx('removeTitle'),
+        closeLabel: tx('close'),
+        footer: [
+          h(RcButton, {
+            key: 'cancel', variant: 'outline', disabled: revoking !== '',
+            onClick: function () { setPendingRemove(null); },
+          }, tx('cancel')),
+          h(RcButton, {
+            key: 'remove', variant: 'primary', className: 'rc-confirm-danger', disabled: revoking !== '',
+            onClick: function () { onRevoke(pendingRemove); },
+          }, tx('remove')),
+        ],
+      },
+        h('p', { className: 'rc-confirm-text' }, tx('removeDesc')),
+        h('div', { className: 'rc-confirm-device' },
+          h('div', { className: 'rc-device-name' }, pendingRemove.name || tx('deviceFallback')),
+          h('div', { className: 'rc-device-meta' }, [
+            tx('lastUsed', { time: formatWhen(pendingRemove.lastSeenAt, lang) }) || '',
+            tx('pairedOn', { date: formatDate(pendingRemove.createdAt, lang) }) || '',
+          ].filter(Boolean).join(' · ')),
+        ),
+      ) : null;
+
+      return h(React.Fragment, null,
+        h('div', { className: 'rc', 'data-dsh-remote-control-panel': '1' },
+          title,
+          feedback ? h('p', { className: 'rc-hint is-error', role: 'alert' }, feedback) : null,
+          scanCard,
+          accessCard,
+          devicesCard,
+          filesCard,
+          h('p', { className: 'rc-foot' }, tx('localOnly')),
+        ),
+        removeDialog,
       );
     }
 
@@ -1237,16 +1557,18 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (!isLocalPage()) {
-
           installPhoneDirectoryPicker(ctx);
           return;
         }
+        installPanelCss();
         try {
           ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',
             id: 'phone-remote-control',
             order: 110,
-            label: () => LABEL,
+            // Re-read on each projection so the nav label follows the host's
+            // locale (Settings re-projects rows when the locale revision moves).
+            label: () => translate(currentLang(), 'navTitle'),
           }, Panel));
         } catch (err) {
           try { console.warn('[phone-remote] register settings section failed', err); } catch { /* ignore */ }
