@@ -1,8 +1,8 @@
 // Cut a GitHub Release for this plugin with per-platform artefact notes.
 //
 //   node scripts/release.mjs v3.2.1            # tag + release
-//   node scripts/release.mjs v3.4.1 --dry-run  # show what would happen
-//   node scripts/release.mjs v3.4.1 --skip-fetch  # trust origin/main as-is (right after a push)
+//   node scripts/release.mjs v3.4.2 --dry-run  # show what would happen
+//   node scripts/release.mjs v3.4.2 --skip-fetch  # trust origin/main as-is (right after a push)
 //
 // What it guarantees, every time (so nobody has to remember):
 //   - the version in the tag matches package.json and core/Cargo.toml

@@ -44,7 +44,7 @@ export const name = 'phone-remote-control';
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.4.1';
+export const VERSION = '3.4.2';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
