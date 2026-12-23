@@ -61,8 +61,8 @@ while parent_alive; do
   PORT="$(get_port)"
   [ -n "$PORT" ] || PORT=18765
   STAMP="$(date +%Y%m%d-%H%M%S)"
-  OUT_FILE="$LOG_DIR/hk-ssh-$STAMP.out.log"
-  ERR_FILE="$LOG_DIR/hk-ssh-$STAMP.err.log"
+  OUT_FILE="$LOG_DIR/ssh-$STAMP.out.log"
+  ERR_FILE="$LOG_DIR/ssh-$STAMP.err.log"
   log "connecting: $SSH_TARGET 127.0.0.1:$REMOTE_PORT -> $LOCAL_HOST:$PORT"
   "$SSH_BIN" -N -T \
     -o BatchMode=yes -o ConnectTimeout=15 \
