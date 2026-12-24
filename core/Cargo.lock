@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "dsh-remote-core"
-version = "3.4.2"
+version = "3.5.0"
 dependencies = [
  "base64",
  "bytes",

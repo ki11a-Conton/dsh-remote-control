@@ -167,7 +167,7 @@ async function runStyle(style, t) {
     dispose = apply(ctx, {});
     // Every host route opts out of DSH 0.3's default authenticated-only policy;
     // legacy DSH simply ignores the extra field.
-    assert.equal(routes.length, 5);
+    assert.equal(routes.length, 6);
     for (const route of routes) assert.equal(route.auth, 'anonymous', `${route.path} should be anonymous`);
 
     let statusRes;

@@ -1,6 +1,6 @@
 [package]
 name = "dsh-remote-core"
-version = "3.4.2"
+version = "3.5.0"
 edition = "2021"
 description = "Rust core for the DSH phone remote-control plugin"
 
@@ -23,7 +23,12 @@ url = "2"
 [target.'cfg(windows)'.dependencies]
 # 0.60+ links Windows APIs via raw-dylib; 0.59 pulls windows-targets, whose
 # GNU import-lib generator (dlltool) cannot write under a Unicode workspace path.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

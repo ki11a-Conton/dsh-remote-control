@@ -177,7 +177,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 
 ## 9. 日常维护
 
-- **保持电脑在线且不睡眠**：合盖/休眠/断网/退出 Tailscale 后，手机都会访问失败；远程使用期间把电源计划设为不睡眠，并保持联网。
+- **保持电脑唤醒（仅 Windows）**：在「设置 → 远程控制」打开该开关（默认关闭）后，远程控制运行期间电脑不会因闲置睡眠，屏幕照常熄灭；关闭开关或退出后恢复。只保证接电源且未主动合盖或睡眠；合盖、主动睡眠、电池供电、断网或退出 Tailscale 时，手机仍可能访问失败。
 - **保持 DSH 运行**：插件和 18765 端口随 DSH 启动；关闭 DSH 后 Funnel URL 仍在，但访问会看到 502/无法连接。
 - **保持 Tailscale 在线**：Windows 托盘客户端需随登录启动；Linux `systemctl status tailscaled`。
 - **保持 Funnel 常驻**：用 `--bg` 开启的 Funnel 在重启电脑/Tailscale 后会自动恢复；如果当初是前台运行（没加 `--bg`），重启后需要重新执行常驻命令。电脑需登录且 Tailscale 在运行。
@@ -238,6 +238,6 @@ Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<h
 5. 电脑侧验证：`tailscale funnel status` 显示 Funnel on 且指向 `127.0.0.1:<实际端口>`；`curl -I https://<host>[:端口]/` 能返回配对页（通常 200）；若 502，先查 `tailscale funnel status` 与 `http://127.0.0.1:<插件端口>/`。
 6. 让用户关闭手机 Wi-Fi（用蜂窝），在面板刷新后用系统相机扫「Tailscale Funnel」入口二维码；提醒用户直接打开根网址看到“还没有获得访问权限”是正常的。
 7. 验证 `status.devices` 增加（首次在该主机名配对时；如果用户之前已经在该主机名配对过，可能不增加，以手机能打开为准）、手机能打开会话并刷新后仍登录；只撤销你自己的测试设备。
-8. 汇报并交代：电脑需开机不睡眠、保持 Tailscale 和 DSH 运行、`--bg` 才能重启后自动恢复、节点密钥过期风险、如何用原命令 + `off` 关闭入口、如何更新配置。不要声称成功除非实际验证过。
+8. 汇报并交代：电脑需开机且未睡眠（Windows 可提示用户在「设置 → 远程控制」打开「保持电脑唤醒」，默认关闭，仅接电源且未主动合盖或睡眠时有效）、保持 Tailscale 和 DSH 运行、`--bg` 才能重启后自动恢复、节点密钥过期风险、如何用原命令 + `off` 关闭入口、如何更新配置。不要声称成功除非实际验证过。
 
 **完成标准**：手机在**蜂窝数据**下通过 `https://….ts.net` 打开 DSH 并完成操作；刷新后不掉登录；`tailscale funnel status` 正常、公网 URL 可访问。**不要**要求 `tunnel.active: true`（Tailscale Funnel 没有插件管理的隧道）。
