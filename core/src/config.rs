@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::{DateTime, SecondsFormat, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
@@ -36,6 +37,10 @@ pub struct Config {
     pub tunnels: Vec<TunnelConfig>,
     /// Optional display labels for public origins, keyed by hostname.
     pub public_labels: std::collections::HashMap<String, String>,
+    /// Keep the computer awake (prevent idle sleep) while remote control is
+    /// running. Default off; only consulted on Windows. The display still
+    /// turns off on its own schedule.
+    pub keep_awake: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -65,6 +70,7 @@ impl Default for Config {
             tunnel_pwsh: String::new(),
             tunnels: Vec::new(),
             public_labels: std::collections::HashMap::new(),
+            keep_awake: false,
         }
     }
 }
@@ -263,6 +269,89 @@ pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
     }
 }
 
+/// Merge `keepAwake` into an already parsed config document, preserving every
+/// other field, unknown keys and the `version` / `updatedAt` bookkeeping.
+/// Old flat documents (config fields at the top level) are wrapped into the
+/// nested form written at startup. Legacy aliases already in the flat file
+/// (for example `hkTunnelScript`) win over canonical fallback names so the
+/// result never carries both spellings of one setting: serde would reject the
+/// duplicate field on the next start and silently reset the whole config.
+pub fn apply_keep_awake(root: &mut Value, enabled: bool, fallback: &Config) -> Value {
+    if !root.is_object() {
+        *root = serde_json::json!({});
+    }
+    let obj = root.as_object_mut().unwrap();
+    let nested = obj.get("config").map(|v| v.is_object()).unwrap_or(false);
+    if nested {
+        let cfg = obj.get_mut("config").unwrap().as_object_mut().unwrap();
+        cfg.insert("keepAwake".to_string(), Value::Bool(enabled));
+    } else {
+        // An old flat document: its keys are the config fields. Fill fields
+        // the file does not mention from the in-memory config (so absent
+        // values keep their effective defaults), letting the file's own keys
+        // win. A legacy alias in the file suppresses its canonical fallback.
+        let mut file: serde_json::Map<String, Value> = serde_json::Map::new();
+        obj.remove("config");
+        for (k, v) in std::mem::take(obj) {
+            if k != "version" && k != "updatedAt" {
+                file.insert(k, v);
+            }
+        }
+        let mut cfg = fallback
+            .serialize_for_fallback()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        // Legacy aliases map to the canonical key they deserialize into.
+        for (alias, canonical) in FLAT_ALIASES {
+            if file.contains_key(*alias) {
+                cfg.remove(*canonical);
+            }
+        }
+        for (k, v) in file {
+            cfg.insert(k, v);
+        }
+        cfg.insert("keepAwake".to_string(), Value::Bool(enabled));
+        obj.insert("version".to_string(), serde_json::json!(1));
+        obj.insert("updatedAt".to_string(), serde_json::json!(iso_now()));
+        obj.insert("config".to_string(), Value::Object(cfg));
+    }
+    obj.insert("updatedAt".to_string(), serde_json::json!(iso_now()));
+    if !obj.contains_key("version") {
+        obj.insert("version".to_string(), serde_json::json!(1));
+    }
+    root.clone()
+}
+
+/// The only legacy field aliases Config still accepts (see its serde
+/// attributes). Each entry is `(old name, canonical name)`.
+const FLAT_ALIASES: &[(&str, &str)] = &[("hkTunnelScript", "tunnelScript"), ("hkTunnelPwsh", "tunnelPwsh")];
+
+impl Config {
+    /// A plain JSON object of this config, used only as the fallback seed
+    /// when an old flat config document has to be rewritten.
+    fn serialize_for_fallback(&self) -> Option<Value> {
+        serde_json::to_value(self).ok()
+    }
+}
+
+/// Persist a keepAwake toggle: re-read the file so edits made after startup
+/// survive, patch only this field, and write atomically. If the file cannot
+/// be read or parsed, return an error and leave it untouched: a toggle must
+/// never overwrite a config the user is still editing (for example a
+/// temporary syntax error or a UTF-8 BOM from Notepad).
+pub fn persist_keep_awake(path: &Path, fallback: &Config, enabled: bool) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
+    // Tolerate the BOM Windows Notepad writes; everything else must parse.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let mut root: Value = serde_json::from_str(text).map_err(|e| format!("parse config: {e}"))?;
+    if !root.is_object() {
+        return Err("config root is not a JSON object".to_string());
+    }
+    let merged = apply_keep_awake(&mut root, enabled, fallback);
+    let text = format!("{}\n", serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?);
+    write_atomic(path, &text).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +456,122 @@ mod tests {
         assert!(!h.contains('=') && !h.contains('+') && !h.contains('/'));
         assert!(safe_equal("abc", "abc"));
         assert!(!safe_equal("abc", "abd"));
+    }
+
+    #[test]
+    fn keep_awake_defaults_off_and_serializes_camel_case() {
+        let missing = serde_json::from_value::<Config>(serde_json::json!({})).unwrap();
+        assert!(!missing.keep_awake);
+        let on = serde_json::from_value::<Config>(serde_json::json!({ "keepAwake": true })).unwrap();
+        assert!(on.keep_awake);
+        let saved = serde_json::to_value(&on).unwrap();
+        assert_eq!(saved["keepAwake"], true);
+        assert!(saved.get("keep_awake").is_none());
+        assert!(!Config::default().keep_awake);
+    }
+
+    #[test]
+    fn apply_keep_awake_preserves_nested_fields() {
+        let mut root = serde_json::json!({
+            "version": 1,
+            "customTop": "keep me",
+            "config": {
+                "port": 18765,
+                "accessCode": "123456",
+                "futureField": [1, 2],
+                "keepAwake": false
+            }
+        });
+        let cfg = Config::default();
+        let out = apply_keep_awake(&mut root, true, &cfg);
+        assert_eq!(out["config"]["keepAwake"], true);
+        assert_eq!(out["config"]["port"], 18765);
+        assert_eq!(out["config"]["accessCode"], "123456");
+        assert_eq!(out["config"]["futureField"], serde_json::json!([1, 2]));
+        assert_eq!(out["customTop"], "keep me");
+        assert_eq!(out["version"], 1);
+        assert!(out["updatedAt"].is_string());
+    }
+
+    #[test]
+    fn apply_keep_awake_wraps_flat_document() {
+        let mut root = serde_json::json!({ "port": 19000, "accessCode": "654321", "keepAwake": true });
+        let cfg = Config { upstream: "http://127.0.0.1:5173".into(), ..Config::default() };
+        let out = apply_keep_awake(&mut root, false, &cfg);
+        assert_eq!(out["config"]["keepAwake"], false);
+        assert_eq!(out["config"]["port"], 19000);
+        assert_eq!(out["config"]["accessCode"], "654321");
+        // Fields absent from the flat file come from the effective config.
+        assert_eq!(out["config"]["upstream"], "http://127.0.0.1:5173");
+        assert_eq!(out["version"], 1);
+        assert!(out.get("port").is_none());
+    }
+
+    #[test]
+    fn persist_keep_awake_round_trips_and_keeps_unknown_fields() {
+        let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-test-{}-{}", std::process::id(), random_b64url(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote-control-config.json");
+        std::fs::write(&path, serde_json::to_string(&serde_json::json!({
+            "version": 1,
+            "config": { "port": 18765, "accessCode": "111111", "keepAwake": false, "note": "manual" }
+        })).unwrap()).unwrap();
+        let cfg = Config::default();
+        persist_keep_awake(&path, &cfg, true).unwrap();
+        let first: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(first["config"]["keepAwake"], true);
+        assert_eq!(first["config"]["note"], "manual");
+        assert_eq!(first["config"]["accessCode"], "111111");
+        assert_eq!(first["config"]["port"], 18765);
+        persist_keep_awake(&path, &cfg, false).unwrap();
+        let second: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(second["config"]["keepAwake"], false);
+        assert_eq!(second["config"]["note"], "manual");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn flat_legacy_aliases_do_not_collide_with_canonical_fallback() {
+        // An old flat file using the hk-prefixed aliases, while the in-memory
+        // config already carries canonical names. The migrated document must
+        // deserialize after the toggle (no duplicate-field reset).
+        let cfg = Config::default();
+        let mut root = serde_json::json!({
+            "hkTunnelScript": "C:\\old\\start-tunnel.ps1",
+            "hkTunnelPwsh": "pwsh.exe",
+            "port": 19000
+        });
+        let out = apply_keep_awake(&mut root, true, &cfg);
+        assert_eq!(out["config"]["hkTunnelScript"], "C:\\old\\start-tunnel.ps1");
+        assert_eq!(out["config"]["hkTunnelPwsh"], "pwsh.exe");
+        assert!(out["config"].get("tunnelScript").is_none());
+        assert!(out["config"].get("tunnelPwsh").is_none());
+        assert_eq!(out["config"]["port"], 19000);
+        let parsed: Config = serde_json::from_value(out["config"].clone()).unwrap();
+        assert_eq!(parsed.tunnel_script, "C:\\old\\start-tunnel.ps1");
+        assert_eq!(parsed.tunnel_pwsh, "pwsh.exe");
+        assert!(parsed.keep_awake);
+        assert_eq!(parsed.port, 19000);
+    }
+
+    #[test]
+    fn persist_keep_awake_refuses_corrupt_or_unreadable_config() {
+        let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-bad-{}-{}", std::process::id(), random_b64url(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote-control-config.json");
+        // Trailing comma: what a user mid-edit might leave behind.
+        let corrupt = "{ \"config\": { \"port\": 18765, \"keepAwake\": false, }, \"note\": \"manual\" }";
+        std::fs::write(&path, corrupt).unwrap();
+        let cfg = Config::default();
+        assert!(persist_keep_awake(&path, &cfg, true).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt, "a failed toggle must not rewrite the file");
+        assert!(persist_keep_awake(&dir.join("missing.json"), &cfg, true).is_err());
+        // A UTF-8 BOM (Notepad) is tolerated and preserved as parseable JSON.
+        std::fs::write(&path, "\u{feff}{ \"config\": { \"port\": 18765, \"keepAwake\": false } }").unwrap();
+        persist_keep_awake(&path, &cfg, true).unwrap();
+        let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["config"]["keepAwake"], true);
+        assert_eq!(after["config"]["port"], 18765);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -732,12 +732,14 @@ window.__ModuleLoader__.load({
     let HostModal = null;
     let HostTag = null;
     let HostStateDot = null;
+    let HostSwitch = null;
     try {
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
       if (primitives && primitives.Button) HostButton = primitives.Button;
       if (primitives && primitives.Modal) HostModal = primitives.Modal;
       if (primitives && primitives.Tag) HostTag = primitives.Tag;
       if (primitives && primitives.StateDot) HostStateDot = primitives.StateDot;
+      if (primitives && primitives.Switch) HostSwitch = primitives.Switch;
     } catch (err) {
       try { console.warn('[phone-remote] host primitives unavailable', err); } catch (ignore) { /* ignore */ }
     }
@@ -767,6 +769,22 @@ window.__ModuleLoader__.load({
       if (HostButton) return h(HostButton, props);
       const { variant, size, className, children, ...rest } = props;
       return h('button', Object.assign({ type: 'button', className: 'rc-btn-fallback' + (className ? ' ' + className : '') }, rest), children);
+    }
+
+    // Host Switch when the host runtime is present (the common case); the
+    // bare-DOM fallback keeps the same role, ARIA state and token palette.
+    function RcSwitch(props) {
+      if (HostSwitch) return h(HostSwitch, props);
+      return h('button', {
+        type: 'button', role: 'switch',
+        'aria-checked': props.checked ? 'true' : 'false',
+        'aria-label': props.label,
+        'aria-describedby': props.describedBy,
+        title: props.title,
+        disabled: !!props.disabled,
+        className: 'rc-switch-fallback' + (props.className ? ' ' + props.className : ''),
+        onClick: function () { if (!props.disabled) props.onChange(!props.checked); },
+      }, h('span', { className: 'rc-switch-fallback-thumb', 'aria-hidden': 'true' }));
     }
 
     // Fallback confirmation dialog for bare DOMs without the host Modal. The
@@ -800,8 +818,8 @@ window.__ModuleLoader__.load({
         loading: '读取中…',
         loadFailed: '读取状态失败：{error}',
         retry: '重试',
-        scanTitle: '扫码连接',
-        scanHint: '用手机相机扫码，一次有效。',
+        scanTitle: '连接入口',
+        scanHint: '扫码或打开链接，一次有效。',
         refresh: '刷新',
         expiresAt: '有效至 {time}',
         copy: '复制',
@@ -824,6 +842,7 @@ window.__ModuleLoader__.load({
         emptyAddresses: '没有手机可达的地址。请检查配置里的 bind 和 publicBaseUrl。',
         multiEntryHint: '出门在外用外网入口；同一 Wi-Fi 用局域网入口。',
         filesTitle: '文件',
+        powerTitle: '电源',
         configLabel: '配置文件',
         stateLabel: '状态文件',
         localOnly: '此页面仅在本机可见。',
@@ -831,6 +850,12 @@ window.__ModuleLoader__.load({
         refreshFailed: '刷新失败：{error}',
         removeFailed: '移除失败：{error}',
         copyFailed: '复制失败，请手动选择文本复制。',
+        awakeLabel: '保持电脑唤醒',
+        awakeDesc: '远程控制运行期间，电脑不会因闲置睡眠。屏幕照常熄灭；用电池时仍可能休眠。',
+        awakeUnsupported: '仅 Windows 可用。',
+        awakeInactive: '尚未生效',
+        awakeFailed: '设置失败，请重试。',
+        awakeSaveFailed: '无法保存设置，请检查配置文件。',
         yesterday: '昨日 {time}',
         tomorrow: '明日 {time}',
       },
@@ -843,8 +868,8 @@ window.__ModuleLoader__.load({
         loading: 'Loading…',
         loadFailed: "Couldn't load status: {error}",
         retry: 'Retry',
-        scanTitle: 'Scan to connect',
-        scanHint: "Scan with your phone's camera. Each code works once.",
+        scanTitle: 'Connection',
+        scanHint: 'Scan the code or open the link. Each entry works once.',
         refresh: 'Refresh',
         expiresAt: 'Valid until {time}',
         copy: 'Copy',
@@ -867,6 +892,7 @@ window.__ModuleLoader__.load({
         emptyAddresses: 'No address your phone can reach. Check bind and publicBaseUrl in the config.',
         multiEntryHint: 'Use the public entry when away; the LAN entry works on the same Wi-Fi.',
         filesTitle: 'Files',
+        powerTitle: 'Power',
         configLabel: 'Config file',
         stateLabel: 'State file',
         localOnly: 'This page is visible on this computer only.',
@@ -874,6 +900,12 @@ window.__ModuleLoader__.load({
         refreshFailed: "Couldn't refresh: {error}",
         removeFailed: "Couldn't remove: {error}",
         copyFailed: "Couldn't copy. Select the text and copy it manually.",
+        awakeLabel: 'Keep this computer awake',
+        awakeDesc: "While remote control is running, this computer won't sleep when idle. The screen still turns off as usual; on battery, it may still sleep.",
+        awakeUnsupported: 'Available on Windows only.',
+        awakeInactive: 'Not in effect yet',
+        awakeFailed: "Couldn't save. Try again.",
+        awakeSaveFailed: "Couldn't save. Check the config file.",
         yesterday: 'Yesterday {time}',
         tomorrow: 'Tomorrow {time}',
       },
@@ -1037,6 +1069,20 @@ window.__ModuleLoader__.load({
 .rc-file:last-child { padding-bottom: 0; }
 .rc-file-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
 .rc-file-path { min-width: 0; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+/* A setting row inside a card (not a card head): same left text / right
+   control rhythm as the host's General settings rows. */
+.rc-awake-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; }
+.rc-awake-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.rc-switch-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-switch-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+/* Bare-DOM fallback only; the host Switch brings its own stylesheet. */
+.rc-switch-fallback { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; corner-shape: round; background: var(--dsw-alias-border-l3); cursor: pointer; }
+.rc-switch-fallback[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
+.rc-switch-fallback:disabled { cursor: default; opacity: 0.5; }
+.rc-switch-fallback:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.rc-switch-fallback-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-label-primary-foreground); transition: transform 120ms ease; }
+.rc-switch-fallback[aria-checked='false'] .rc-switch-fallback-thumb { background: var(--dsw-alias-switch-thumb); }
+.rc-switch-fallback[aria-checked='true'] .rc-switch-fallback-thumb { transform: translateX(16px); }
 .rc-foot { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 /* Confirm-dialog body (rendered inside the host Modal). */
 .rc-confirm-text { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
@@ -1084,8 +1130,11 @@ window.__ModuleLoader__.load({
       const [revoking, setRevoking] = useState('');
       const [pendingRemove, setPendingRemove] = useState(null);
       const [copiedKey, setCopiedKey] = useState('');
+      const [awakeBusy, setAwakeBusy] = useState(false);
+      const [awakeError, setAwakeError] = useState('');
       const alive = useRef(true);
       const copyTimer = useRef(null);
+      const awakeBusyRef = useRef(false);
 
       const load = useCallback(async function () {
         try {
@@ -1093,8 +1142,20 @@ window.__ModuleLoader__.load({
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const data = await res.json();
           if (alive.current) {
-            setStatus(data);
+            // A write in flight owns keepAwake; let its response win instead
+            // of an older poll overwriting the switch with a stale value.
+            if (awakeBusyRef.current) {
+              setStatus(function (prev) {
+                return prev && prev.keepAwake && data
+                  ? Object.assign({}, data, { keepAwake: prev.keepAwake })
+                  : data;
+              });
+            } else {
+              setStatus(data);
+            }
             setError('');
+            // A stale local toggle error clears once the core reports none.
+            if (data && data.keepAwake && !data.keepAwake.error) setAwakeError('');
           }
         } catch (err) {
           if (alive.current) setError(String(err && err.message ? err.message : err));
@@ -1112,6 +1173,14 @@ window.__ModuleLoader__.load({
         };
       }, [load]);
 
+      function postErrorMessage(data, status) {
+        // Backend errors may carry a short machine code or a human message;
+        // keep the panel honest about why a write failed without dumping a
+        // Win32 stack into a settings row.
+        const raw = data && (data.message || data.detail || data.error);
+        return typeof raw === 'string' && raw ? raw : 'HTTP ' + status;
+      }
+
       async function post(path, body) {
         const res = await window.fetch(NS + '/' + path, {
           method: 'POST',
@@ -1119,8 +1188,10 @@ window.__ModuleLoader__.load({
           headers: { accept: 'application/json', 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
           body: JSON.stringify(body || {}),
         });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
+        let data = null;
+        try { data = await res.json(); } catch (err) { data = null; }
+        if (!res.ok) throw Object.assign(new Error(postErrorMessage(data, res.status)), { status: res.status, data: data });
+        return data;
       }
 
       async function onRefresh() {
@@ -1152,6 +1223,30 @@ window.__ModuleLoader__.load({
           setPendingRemove(null);
         } finally {
           setRevoking('');
+        }
+      }
+
+      async function onToggleAwake(next) {
+        if (awakeBusyRef.current) return;
+        awakeBusyRef.current = true;
+        setAwakeBusy(true);
+        setAwakeError('');
+        try {
+          const data = await post('keep-awake', { enabled: !!next });
+          if (alive.current) {
+            if (data && data.keepAwake) { setStatus(data); setError(''); }
+            else { await load(); }
+            setAwakeError('');
+          }
+        } catch (err) {
+          if (alive.current) {
+            if (err && err.status === 501) setAwakeError(tx('awakeUnsupported'));
+            else if (err && err.data && err.data.detail === 'persist-failed') setAwakeError(tx('awakeSaveFailed'));
+            else setAwakeError(tx('awakeFailed'));
+          }
+        } finally {
+          awakeBusyRef.current = false;
+          if (alive.current) setAwakeBusy(false);
         }
       }
 
@@ -1194,6 +1289,7 @@ window.__ModuleLoader__.load({
       const devices = status.devices || [];
       const warnings = status.errors || [];
       const accessCodeOn = status.accessCodeEnabled && status.accessCode;
+      const awake = status.keepAwake && typeof status.keepAwake === 'object' ? status.keepAwake : null;
       const expires = formatExpiry(status.pairExpiresAt, lang);
       const alert = warnings.length ? warnings.join(' / ') : error;
       const feedback = note || (alert ? tx('loadFailed', { error: alert }) : '');
@@ -1290,6 +1386,39 @@ window.__ModuleLoader__.load({
         ),
       );
 
+      // Keep-awake preference. Hidden on an older core that reports no
+      // keepAwake, so the panel never shows a switch that cannot work.
+      let awakeCard = null;
+      if (awake) {
+        const unsupported = awake.supported === false;
+        const awakeOn = !!awake.enabled;
+        const active = !!awake.active;
+        const descId = 'rc-awake-desc';
+        const lockedReason = unsupported ? tx('awakeUnsupported') : '';
+        const inactive = awakeOn && !active && !unsupported;
+        awakeCard = h('section', { className: 'rc-card', 'aria-label': tx('powerTitle') },
+          h('div', { className: 'rc-card-head' },
+            h('h3', { className: 'rc-card-title' }, tx('powerTitle')),
+          ),
+          h('div', { className: 'rc-awake-row' },
+            h('div', { className: 'rc-awake-text' },
+              h('div', { className: 'rc-file-label' }, tx('awakeLabel')),
+              h('p', { id: descId, className: 'rc-switch-desc' }, unsupported ? lockedReason : tx('awakeDesc')),
+            ),
+            h(RcSwitch, {
+              checked: awakeOn,
+              disabled: awakeBusy || unsupported,
+              label: tx('awakeLabel'),
+              title: lockedReason || undefined,
+              describedBy: descId,
+              onChange: function (next) { onToggleAwake(next); },
+            }),
+          ),
+          inactive ? h('p', { className: 'rc-switch-note', role: 'status' }, tx('awakeInactive')) : null,
+          awakeError ? h('p', { className: 'rc-hint is-error', role: 'alert' }, awakeError) : null,
+        );
+      }
+
       const removeDialog = pendingRemove ? h(RcModal, {
         open: true,
         onClose: function () { if (!revoking) setPendingRemove(null); },
@@ -1323,6 +1452,7 @@ window.__ModuleLoader__.load({
           scanCard,
           accessCard,
           devicesCard,
+          awakeCard,
           filesCard,
           h('p', { className: 'rc-foot' }, tx('localOnly')),
         ),

@@ -196,6 +196,36 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     });
     assert.equal(dirsRes.status, 404);
 
+    // Keep-awake toggle: method and header guard, payload validation, and a
+    // round trip whose persisted intent survives in the status document.
+    const keepHeaders = { 'content-type': 'application/json', 'x-dsh-remote-control': '1' };
+    let awakeRes = await request(hostPort, { method: 'GET', path: '/__remote_control__/keep-awake' });
+    assert.equal(awakeRes.status, 405);
+    awakeRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/keep-awake', headers: { 'content-type': 'application/json' }, body: '{"enabled":true}' });
+    assert.equal(awakeRes.status, 403);
+    awakeRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/keep-awake', headers: keepHeaders, body: '{"enabled":"yes"}' });
+    assert.equal(awakeRes.status, 400);
+    assert.equal(typeof status.keepAwake, 'object');
+    assert.equal(status.keepAwake.enabled, false);
+    assert.equal(status.keepAwake.active, false);
+    if (process.platform === 'win32') {
+      awakeRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/keep-awake', headers: keepHeaders, body: '{"enabled":true}' });
+      assert.equal(awakeRes.status, 200, awakeRes.body);
+      const on = JSON.parse(awakeRes.body);
+      assert.equal(on.keepAwake.enabled, true);
+      assert.equal(on.keepAwake.active, true);
+      assert.equal(on.keepAwake.supported, true);
+      const onDisk = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+      assert.equal(onDisk.config.keepAwake, true);
+      awakeRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/keep-awake', headers: keepHeaders, body: '{"enabled":false}' });
+      assert.equal(awakeRes.status, 200, awakeRes.body);
+      const off = JSON.parse(awakeRes.body);
+      assert.equal(off.keepAwake.enabled, false);
+      assert.equal(off.keepAwake.active, false);
+      const offDisk = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+      assert.equal(offDisk.config.keepAwake, false);
+    }
+
     // Phone listener is up before dispose.
     assert.equal(await canConnect(phonePort), true);
 

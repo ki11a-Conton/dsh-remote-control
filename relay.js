@@ -10,7 +10,8 @@
  *      webserver/entry-url event on newer ones. It is exposed to the core via
  *      a short-lived loopback HTTP callback protected by a secret.
  *   2. host routes registered on the DSH loopback web server: /status, /admin,
- *      /refresh, /revoke. Status responses get QR SVGs added here (qrcode).
+ *      /refresh, /revoke, /keep-awake. Status responses get QR SVGs added here
+ *      (qrcode).
  *
  * Version tolerance: the plugin deliberately declares no engines.dsh range,
  * requires only the webServer service and looks up every other service
@@ -44,7 +45,7 @@ export const name = 'phone-remote-control';
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.4.2';
+export const VERSION = '3.5.0';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -543,6 +544,27 @@ export function apply(ctx, rawConfig) {
       await waitForCore();
       const status = await coreJson('POST', '/revoke', JSON.stringify({ id }));
       sendJson(res, 200, await withQr(status));
+    }),
+  }));
+
+  // Toggle "keep this computer awake". The power request lives in the core;
+  // this route only forwards the intent. Unlike coreJson, coreRequest keeps
+  // the core's status and error body so the panel can explain a failure.
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/keep-awake`,
+    auth: 'anonymous',
+    handler: requirePost(async (req, res) => {
+      let body;
+      try { body = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8') || '{}'); }
+      catch { sendJson(res, 400, { error: 'bad-json' }); return; }
+      if (typeof body?.enabled !== 'boolean') { sendJson(res, 400, { error: 'missing-enabled' }); return; }
+      await waitForCore();
+      const r = await coreRequest('POST', '/keep-awake', JSON.stringify({ enabled: body.enabled }));
+      let payload;
+      try { payload = JSON.parse(r.body); } catch { sendJson(res, 502, { error: 'bad-core-response' }); return; }
+      if (r.status >= 200 && r.status < 300) sendJson(res, r.status, await withQr(payload));
+      else sendJson(res, r.status, payload);
     }),
   }));
 

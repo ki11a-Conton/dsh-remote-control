@@ -330,7 +330,7 @@ pub(crate) fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.4.2",
+        "version": "3.5.0",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -351,6 +351,7 @@ pub(crate) fn status_value(app: &App) -> Value {
             "parentPid": std::process::id(), "spawnCount": 0, "lastExit": null, "lastError": ""
         })),
         "tunnels": app.tunnels.iter().map(|t| t.status()).collect::<Vec<_>>(),
+        "keepAwake": crate::power::status_json(&app.power),
     })
 }
 
@@ -381,7 +382,35 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
             revoke_device(&app, id);
             json_response(StatusCode::OK, &status_value(&app))
         }
-        (_, "/status") | (_, "/refresh") | (_, "/revoke") => {
+        (Method::POST, "/keep-awake") => {
+            let (_parts, body) = req.into_parts();
+            let bytes = match Limited::new(body, MAX_PAIR_BODY).collect().await {
+                Ok(collected) => collected.to_bytes(),
+                Err(_) => return json_response(StatusCode::BAD_REQUEST, &json!({"error": "bad-body"})),
+            };
+            let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            let enabled = match value.get("enabled").and_then(|v| v.as_bool()) {
+                Some(v) => v,
+                None => return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-enabled"})),
+            };
+            match app.power.set_keep_awake(enabled) {
+                Ok(()) => json_response(StatusCode::OK, &status_value(&app)),
+                Err(err) => {
+                    let status = match err {
+                        crate::power::PowerError::Unsupported => StatusCode::NOT_IMPLEMENTED,
+                        _ => StatusCode::INTERNAL_SERVER_ERROR,
+                    };
+                    let snap = app.power.snapshot();
+                    json_response(status, &json!({
+                        "error": err.code(),
+                        "detail": err.detail(),
+                        "message": snap.error,
+                        "keepAwake": crate::power::status_json(&app.power),
+                    }))
+                }
+            }
+        }
+        (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/keep-awake") => {
             json_response(StatusCode::METHOD_NOT_ALLOWED, &json!({"error": "method-not-allowed"}))
         }
         _ => json_response(StatusCode::NOT_FOUND, &json!({"error": "not-found"})),
@@ -602,4 +631,3 @@ pub(crate) async fn handle_phone(req: Request<Incoming>, peer: std::net::SocketA
     }
     proxy_http(req, app).await
 }
-

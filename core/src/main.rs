@@ -1,5 +1,6 @@
 mod config;
 mod pages;
+mod power;
 mod proxy;
 mod request;
 mod state;
@@ -80,6 +81,7 @@ pub(crate) struct App {
     pub(crate) config_path: PathBuf,
     pub(crate) state_path: PathBuf,
     pub(crate) config: Config,
+    pub(crate) power: power::PowerManager,
     pub(crate) upstream: Upstream,
     pub(crate) state: Mutex<State>,
     pub(crate) failures: Mutex<HashMap<String, FailEntry>>,
@@ -368,6 +370,7 @@ async fn main() {
     let public_entries = build_public_entries(&config);
     let state_mutex = Mutex::new(state);
     let errors: Vec<String> = Vec::new();
+    let power = power::PowerManager::new(config_write_path.clone(), config.clone());
 
     // We need an App to save configs; build a provisional tunnel-independent
     // piece first, then fill binding state. Simpler: create the tunnel and App
@@ -483,6 +486,16 @@ async fn main() {
         }
     }
 
+    // Apply the persisted keep-awake intent once the listeners and the
+    // config are final. Never writes the config and never blocks startup.
+    if config.enabled && running && config.keep_awake {
+        power.acquire_startup();
+        let err = power.snapshot().error;
+        if !err.is_empty() {
+            eprintln!("[core] keep-awake unavailable: {err}");
+        }
+    }
+
     // ---- admin listener (loopback only) ---------------------------------
     let admin_listener = match TcpListener::bind(("127.0.0.1", 0)).await {
         Ok(l) => l,
@@ -498,6 +511,7 @@ async fn main() {
         config_path,
         state_path,
         config,
+        power,
         upstream,
         state: state_mutex,
         failures: Mutex::new(HashMap::new()),

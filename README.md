@@ -31,6 +31,7 @@
 - **四种入口**：局域网、Tailscale Funnel、自建 VPS + SSH 隧道 + nginx、Cloudflare Tunnel，可同时启用。
 - **隧道随 DSH 启停**：配置 `tunnelScript` / `tunnels` 后由内核拉起监督脚本，DSH/插件退出时回收进程树。
 - **设备管理与中英文界面**：设置面板可查看已配对设备、刷新二维码、按设备移除；设置面板随 DSH 界面语言实时切换。管理页与手机配对页目前只有中文。
+- **保持电脑唤醒（仅 Windows，默认关闭）**：设置面板打开后，远程控制运行期间电脑不会因闲置睡眠，屏幕照常熄灭；关闭或退出后恢复。只保证接电源且未主动合盖或睡眠；电池供电时仍可能休眠。
 - **手机端可用性**：手机端「添加工作区」改用插件自带的目录浏览器；手机端 PDF 放大按浏览器真实画布上限渲染。
 
 ## 工作原理
@@ -88,6 +89,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`。旧字段名 `hkTunnelPwsh` 仍兼容 |
 | `tunnels` | `[]` | 额外的独立隧道监督器列表，每项 `{name, script, pwsh}`，与主隧道同时运行、各自重启、插件退出时统一回收；`script` 为空的项忽略 |
 | `publicLabels` | `{}` | 可选，公网入口显示名映射，键为主机名（如 `"dsh.example.com"`），值为短标签；未命中时 `*.ts.net` 显示「Tailscale Funnel」、`*.sslip.io` 显示「自建服务器」，其它显示主机名 |
+| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠，屏幕照常熄灭；只在面板切换即可实时生效（一般无需手改本项）。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠 |
 
 **契约常量**（代码中的默认值，仅此处为权威说明）：配对 token 为 32 字节随机值（base64url，43 字符）、一次有效、默认 30 分钟过期，配对成功后立即轮换；设备 Cookie 默认 30 天滑动续期；访问码 6 位数字，同一客户端 IP 10 分钟内连续输错 5 次锁定 10 分钟；请求体上限 128 MiB；默认手机入口端口 18765，示例 SSH 隧道远端端口 18766；设备 secret 只以 SHA-256 哈希形式保存。
 
@@ -114,8 +116,9 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `/__remote_control__/status` | GET | 机器可读状态（JSON）：运行状态、版本、端口、地址、设备、隧道状态与 `statePath` |
 | `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码；需要请求头 `x-dsh-remote-control: 1` |
 | `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要请求头 `x-dsh-remote-control: 1` |
+| `/__remote_control__/keep-awake` | POST | 切换「保持电脑唤醒」，body 为 `{"enabled":true\|false}`；需要请求头 `x-dsh-remote-control: 1`，返回完整状态。非 Windows 返回 501 |
 
-这些路由只注册在 DSH 自己的本机网页服务上，**不会**经手机反代暴露（手机代理对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 的 `tunnel` 是主隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等），`tunnels` 按同样格式列出所有通道（含 `name`）。
+这些路由只注册在 DSH 自己的本机网页服务上，**不会**经手机反代暴露（手机代理对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 的 `tunnel` 是主隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等），`tunnels` 按同样格式列出所有通道（含 `name`）。`keepAwake` 报告开关状态：`supported`（平台是否支持）、`enabled`（已保存的开关）、`active`（内核已成功申请且尚未释放电源请求；系统可能因电池或用户主动睡眠提前撤销，不代表当前一定生效）、`error`、`acLine`（`ac` / `dc` / `unknown`）。
 
 > `status` 输出包含访问码与带一次性 token 的配对链接，**不要**发到公开场合。自检步骤见[总览 · 安装后的自检](docs/README.md#24-安装后的自检)。
 
@@ -132,6 +135,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 - 请求体在内存中完整缓冲（上限见[配置说明](#配置说明)的契约常量），响应体流式透传；上游连接不做连接池，单用户场景足够，但不适合高并发。
 - Tailscale Funnel 或 Cloudflare Token 服务不由插件托管，`tunnel.active` 不反映它们的状态（未配置其它主隧道时为 `false` 属正常）；`active: true` 也只代表监督脚本进程存活，不代表隧道已连通。
 - 未发布 npm 包，也没有自动更新机制；升级请拉取最新代码并重启 DSH。
+- **保持电脑唤醒**仅 Windows、默认关闭，只避免电脑因闲置睡眠；屏幕仍按系统设置熄灭。不保证电池供电场景：Modern Standby 机型在系统睡眠超时后约 5 分钟会被强制休眠；用户主动睡眠、合盖、低电量/过热保护、系统更新重启均不拦截，也不会唤醒已睡眠的电脑。用户主动睡眠或合盖唤醒后，需要在面板把开关关一下再开（或重启 DSH）才会重新生效。关闭开关、退出 DSH 或插件后恢复原本的睡眠行为。
 
 ## 参与开发
 
