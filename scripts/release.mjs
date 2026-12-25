@@ -93,6 +93,10 @@ if (branch !== 'main') fail(`releases are cut from main, not "${branch}"`);
 // --skip-fetch trusts the existing origin/main (use right after a push, when
 // GitHub is unreachable); the comparison itself still happens.
 const skipFetch = args.includes('--skip-fetch');
+// Optional hand-written highlight block: --notes <file> puts it above the
+// compatibility block so users see what actually changed first.
+const notesAt = args.indexOf('--notes');
+const extraNotes = notesAt >= 0 && args[notesAt + 1] ? fs.readFileSync(args[notesAt + 1], 'utf8').trim() : '';
 if (!skipFetch) {
   const fetched = netRetry(() => ['fetch', 'origin', 'main']);
   if (fetched.status !== 0) fail('fetch origin/main failed after retries (pass --skip-fetch if you just pushed): ' + fetched.stderr);
@@ -135,7 +139,7 @@ const shortLog = prevTag
   ? sh('git', ['log', '--oneline', `${prevTag}..HEAD`])
   : sh('git', ['log', '--oneline']);
 const fmt = (n) => (n / 1024 / 1024).toFixed(2) + ' MB';
-const body = `## 适配的 DSH 版本
+const body = `${extraNotes ? `## 本版更新\n\n${extraNotes}\n\n` : ''}## 适配的 DSH 版本
 
 - **插件接口**：DSH 0.2.x / 0.3.x / 0.4.x（不写 \`engines.dsh\`，也不绑定 \`@deepseek-ai/dsh*\` peer 依赖，DSH 升级不会把插件判为不兼容）
 - **本次验证**：${DSH_TESTED}——手机入口、设置面板、配对、换票与隧道均已在该版本上实测
