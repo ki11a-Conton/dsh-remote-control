@@ -1775,13 +1775,20 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     const PHONE_CSS = `
 html.rc-mobile body { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
-html.rc-mobile .rcx-drawer { width: min(88vw, 380px) !important; max-width: 88vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+html.rc-mobile .rcx-drawer { width: min(84vw, 320px) !important; max-width: 84vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+/* The settings nav is a single scrollable row; on a phone it silently clips the
+   last tabs (including this plugin's). Let it wrap instead. */
+html.rc-mobile .rcx-navlist { flex-wrap: wrap !important; overflow-x: visible !important; height: auto !important; min-height: 0 !important; row-gap: 8px; padding-block: 2px; }
+html.rc-mobile .rcx-navlist > * { flex: 0 0 auto; }
+/* The floating phone button must not sit on top of the settings page (its
+   nav list only exists there); the sidebar drawer is dimmed content anyway. */
+html.rc-mobile body:has(.rcx-navlist) .rcx-fab { display: none; }
 html.rc-mobile .rcx-mask { backdrop-filter: blur(1px); }
 html.rc-mobile .rcx-composer { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 html.rc-kb-open .rcx-composer { padding-bottom: calc(var(--rc-kb, 0px) + 10px) !important; }
 html.rc-mobile button, html.rc-mobile [role='button'], html.rc-mobile [role='tab'] { touch-action: manipulation; }
 html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-.rcx-fab { position: fixed; right: 12px; bottom: calc(112px + env(safe-area-inset-bottom)); z-index: 2147482000; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
+.rcx-fab { position: fixed; right: 10px; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 2147482000; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; opacity: 0.92; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
 .rcx-fab[data-open='1'] { color: var(--dsw-alias-label-primary, #111); }
 .rcx-sheet-mask { position: fixed; inset: 0; z-index: 2147482100; background: rgba(0, 0, 0, 0.32); display: flex; align-items: flex-end; }
 .rcx-sheet { width: 100%; max-height: 88dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 14px; padding: 16px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.22); font-family: inherit; }
@@ -1814,7 +1821,12 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       if (window.__dshPhoneExperience) return;
       window.__dshPhoneExperience = true;
 
-      const zh = currentLang() === 'zh';
+      // The proxied page keeps DSH's own <html lang> (often "en" even for a
+      // Chinese UI), so prefer the device languages for this sheet's labels.
+      const deviceLangs = [].concat(navigator.languages || [], navigator.language || []);
+      const zh = deviceLangs.length
+        ? deviceLangs.some((tag) => /^zh/i.test(String(tag)))
+        : currentLang() === 'zh';
       const T = (z, e) => (zh ? z : e);
       const MQ = window.matchMedia('(max-width: 820px)');
       const MODE_KEY = 'dsh-rc-layout';
@@ -1846,6 +1858,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         mark('_sidebarCol', 'rcx-drawer');
         mark('_drawerMask', 'rcx-mask');
         mark('_frame', 'rcx-frame');
+        mark('_navList', 'rcx-navlist');
       }
       tagHostNodes();
       try {
