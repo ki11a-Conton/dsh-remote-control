@@ -4,8 +4,11 @@
  * Covers the two ticket-provider shapes the wrapper must support without
  * requiring either one to exist:
  *   - DSH 0.2.x: connection.authenticatedUrl(origin), no entry-url event.
- *   - DSH 0.3.x: no connection.authenticatedUrl; a webserver/entry-url event
- *     publishes an authenticated entry URL.
+ *   - DSH 0.3.x / 0.4.x: no connection.authenticatedUrl; a
+ *     webserver/entry-url event publishes an authenticated entry URL.
+ *     DSH 0.4 keeps this path and adds associated-service `:` keys; this
+ *     wrapper only reads `webServer` and listens to the event, so both lines
+ *     share the same assertions.
  * Also pins the manifest invariants that keep DSH from rejecting the plugin
  * on newer versions (no engines.dsh, no @deepseek-ai/dsh* peer deps).
  */
@@ -249,7 +252,7 @@ test('compat: DSH 0.2.x connection.authenticatedUrl ticket path', { timeout: 600
   await runStyle('connection', t);
 });
 
-test('compat: DSH 0.3.x webserver/entry-url ticket path (no connection required)', { timeout: 60000 }, async (t) => {
+test('compat: DSH 0.3.x / 0.4.x webserver/entry-url ticket path (no connection required)', { timeout: 60000 }, async (t) => {
   await runStyle('entry-url', t);
 });
 
