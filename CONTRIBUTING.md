@@ -102,11 +102,11 @@ dsh-remote-control/
 
 ### DSH 版本兼容性
 
-插件通过 DSH 插件机制加载，面向 DSH 0.2.x / 0.3.x 插件接口，不绑定具体版本：
+插件通过 DSH 插件机制加载，面向 DSH 0.2.x / 0.3.x / 0.4.x 插件接口，不绑定具体版本：
 
-- **无版本硬约束**：`package.json` 不写 `engines.dsh`，也不写 `@deepseek-ai/dsh*` peer 依赖。DSH 0.3 的兼容性检查只读这两处，不会因 DSH 版本变化把插件判为不兼容而跳过加载。
+- **无版本硬约束**：`package.json` 不写 `engines.dsh`，也不写 `@deepseek-ai/dsh*` peer 依赖。DSH 0.3 / 0.4 的兼容性检查只读这两处，不会因 DSH 版本变化把插件判为不兼容而跳过加载。
 - **宿主只强依赖 `webServer`**：`inject = ['webServer']`；`connection`、`logger`、`ctx.on` 在运行时按存在与否懒读取，读不到就降级、不抛异常。
-- **票据来源双通道**：优先用旧版 `connection.authenticatedUrl(origin)`（DSH 0.2.x）；不存在时监听 `webserver/entry-url` 事件，从 DSH 发布的入口列表里取带 `token` 的鉴权 URL（DSH 0.3.x）。
+- **票据来源双通道**：优先用旧版 `connection.authenticatedUrl(origin)`（DSH 0.2.x）；不存在时监听 `webserver/entry-url` 事件，从 DSH 发布的入口列表里取带 `token` 的鉴权 URL（DSH 0.3.x / 0.4.x）。
 - **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke}` 与目录浏览路由 `/__phone_remote__/dirs` 都显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段；插件自己在处理器内做门禁（`/__phone_remote__/dirs` 同样要求 `x-dsh-remote-control: 1`，且不在 `/__remote_control__/` 命名空间下）。
 - **客户端清单**：`dsh.client` 声明 `platform: "web"`、`immediately: true`，并显式声明 `external: ["react", "@deepseek-ai/dsh-client-ui-primitives"]`（0.3 用模块表提供；0.2.x 静态表里已有 `react`，多余声明会被忽略）。设置面板用 `slots.inject`/`register`，标签用函数型 thunk，两版均支持；`Button` / `Modal` / `Tag` / `StateDot` 取不到时 `client.js` 退回内置轻量按钮、弹窗、标签与圆点样式，面板仍可打开。
 - **失败不拖垮 DSH**：插件启动失败只记录到 `coreError` / `/status`，不会让 DSH 启动失败；设置面板与 `/status` 仍可打开查看原因。

@@ -62,7 +62,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 ## 环境要求
 
 - **电脑**：Windows 10 / 11 x64，或 Linux x64（glibc ≥ 2.31）。仓库随附这两个平台的预编译内核，正常使用不需要 Rust 工具链；其它架构或 musl 需[从源码构建](CONTRIBUTING.md#从源码构建)。
-- **DSH**：正在运行并带插件管理器与网页端，兼容 DSH 0.2.x / 0.3.x 插件接口（详见 [CONTRIBUTING · DSH 版本兼容性](CONTRIBUTING.md#dsh-版本兼容性)）。插件不是系统服务，DSH 关闭后手机入口随之停止。
+- **DSH**：正在运行并带插件管理器与网页端，兼容 DSH 0.2.x / 0.3.x / 0.4.x 插件接口（详见 [CONTRIBUTING · DSH 版本兼容性](CONTRIBUTING.md#dsh-版本兼容性)）。插件不是系统服务，DSH 关闭后手机入口随之停止。
 - **Node.js ≥ 22 与 npm**：安装插件依赖时执行一次 `npm install --omit=dev`。上游 DSH 对 Node 的要求以所装 DSH 为准（`dsh web --help` 或官方说明）。
 - **手机**：现代手机浏览器（Safari / Chrome），不需要安装 App。
 - **可选**：Windows 上使用自建服务器 / Cloudflare Tunnel 的隧道监督脚本需要 PowerShell 7（脚本要求 `#requires -Version 7.0`）。
