@@ -1775,7 +1775,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------
     const PHONE_CSS = `
 html.rc-mobile body { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
-html.rc-mobile .rcx-drawer { width: min(84vw, 320px) !important; max-width: 84vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+html.rc-mobile .rcx-drawer { width: 100vw !important; max-width: 100vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
 /* The settings nav is a single scrollable row; on a phone it silently clips the
    last tabs (including this plugin's). Let it wrap instead. */
 html.rc-mobile .rcx-navlist { flex-wrap: wrap !important; overflow-x: visible !important; height: auto !important; min-height: 0 !important; row-gap: 8px; padding-block: 2px; }
@@ -1783,12 +1783,15 @@ html.rc-mobile .rcx-navlist > * { flex: 0 0 auto; }
 /* The floating phone button must not sit on top of the settings page (its
    nav list only exists there); the sidebar drawer is dimmed content anyway. */
 html.rc-mobile body:has(.rcx-navlist) .rcx-fab { display: none; }
+/* Desktop-only telemetry row (tok/s, cache hit, context) is noise on a phone. */
+html.rc-mobile .rcx-hide { display: none !important; }
+html.rc-mobile kbd { display: none !important; }
 html.rc-mobile .rcx-mask { backdrop-filter: blur(1px); }
 html.rc-mobile .rcx-composer { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
 html.rc-kb-open .rcx-composer { padding-bottom: calc(var(--rc-kb, 0px) + 10px) !important; }
 html.rc-mobile button, html.rc-mobile [role='button'], html.rc-mobile [role='tab'] { touch-action: manipulation; }
 html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
-.rcx-fab { position: fixed; right: 10px; bottom: calc(86px + env(safe-area-inset-bottom)); z-index: 2147482000; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; opacity: 0.92; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
+.rcx-fab { position: fixed; left: 8px; bottom: calc(148px + env(safe-area-inset-bottom)); z-index: 2147482000; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; opacity: 0.92; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
 .rcx-fab[data-open='1'] { color: var(--dsw-alias-label-primary, #111); }
 .rcx-sheet-mask { position: fixed; inset: 0; z-index: 2147482100; background: rgba(0, 0, 0, 0.32); display: flex; align-items: flex-end; }
 .rcx-sheet { width: 100%; max-height: 88dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 14px; padding: 16px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.22); font-family: inherit; }
@@ -1859,11 +1862,30 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         mark('_drawerMask', 'rcx-mask');
         mark('_frame', 'rcx-frame');
         mark('_navList', 'rcx-navlist');
+        tagTelemetry();
+      }
+      // The composer footer shows tok/s, cache hit and context usage — desktop
+      // telemetry that just eats a phone row. Tag its row so CSS can drop it.
+      function tagTelemetry() {
+        const nodes = document.querySelectorAll('span, div');
+        for (const node of nodes) {
+          if (node.children.length) continue;
+          const text = (node.textContent || '').trim();
+          if (!/tok\/s|缓存命中|tokens?\/s/i.test(text)) continue;
+          let row = node;
+          for (let i = 0; i < 5 && row.parentElement; i += 1) {
+            row = row.parentElement;
+            const rect = row.getBoundingClientRect();
+            if (rect.height > 0 && rect.height <= 44 && rect.width > 200) break;
+          }
+          if (row && !row.classList.contains('rcx-hide')) row.classList.add('rcx-hide');
+        }
       }
       tagHostNodes();
       try {
-        new MutationObserver(tagHostNodes).observe(document.body, { childList: true, subtree: true });
+        new MutationObserver(() => { tagHostNodes(); tagTelemetry(); }).observe(document.body, { childList: true, subtree: true });
       } catch (err) { /* ignore */ }
+      window.setInterval(() => { tagHostNodes(); tagTelemetry(); }, 4000);
 
       // Keyboard: iOS keeps the layout viewport tall, so the composer can end up
       // under the keyboard. Track the visual viewport and offset the composer,
