@@ -89,7 +89,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_PHONE_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`。旧字段名 `hkTunnelPwsh` 仍兼容 |
 | `tunnels` | `[]` | 额外的独立隧道监督器列表，每项 `{name, script, pwsh}`，与主隧道同时运行、各自重启、插件退出时统一回收；`script` 为空的项忽略 |
 | `publicLabels` | `{}` | 可选，公网入口显示名映射，键为主机名（如 `"dsh.example.com"`），值为短标签；未命中时 `*.ts.net` 显示「Tailscale Funnel」、`*.sslip.io` 显示「自建服务器」，其它显示主机名 |
-| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠，屏幕照常熄灭；只在面板切换即可实时生效（一般无需手改本项）。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠 |
+| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠，屏幕照常熄灭；只在面板切换即可实时生效（一般无需手改本项）。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠。配置文件对内核只读（沙箱启动）时，开关状态存于可写数据目录的 `remote-control-keep-awake.json`，启动时优先于本项 |
 
 **契约常量**（代码中的默认值，仅此处为权威说明）：配对 token 为 32 字节随机值（base64url，43 字符）、一次有效、默认 30 分钟过期，配对成功后立即轮换；设备 Cookie 默认 30 天滑动续期；访问码 6 位数字，同一客户端 IP 10 分钟内连续输错 5 次锁定 10 分钟；请求体上限 128 MiB；默认手机入口端口 18765，示例 SSH 隧道远端端口 18766；设备 secret 只以 SHA-256 哈希形式保存。
 
@@ -98,6 +98,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 - `remote-control-state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳与设备 secret 的哈希）。**不要外传**；删除它会让所有手机需要重新配对。
 - `remote-control-url.txt`：启动时写入的人读状态（管理页地址、手机入口、配置文件与状态文件路径、诊断信息）。不含访问码与配对 token，但仍包含入口地址，谨慎分享。
 - 若 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）对内核不可写，内核改用插件目录的 `.runtime/` 保存状态与配置（仍不可写时回退系统临时目录 `dsh-plugin-phone-remote`）；状态接口的 `statePath` 显示实际路径，下次启动会合并两处设备。
+- `remote-control-keep-awake.json`：仅当配置目录对内核只读时出现在可写数据目录，内容为 `{"enabled": true|false}`，保存「保持电脑唤醒」开关状态；启动时优先于配置文件里的 `keepAwake`。配置可写时不会生成此文件。
 - 配置文件包含访问码与隧道脚本路径，请视为敏感文件（已在 `.gitignore` 中排除）。
 
 **重置**：

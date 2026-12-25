@@ -13,7 +13,7 @@ mod tunnel;
 mod auth;
 
 use bytes::Bytes;
-use config::{iso_now, now_ms, parse_iso_ms, random_digits6, write_atomic, Config, State};
+use config::{iso_now, now_ms, parse_iso_ms, random_digits6, read_keep_awake_override, write_atomic, Config, State};
 use http::Request;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
@@ -310,6 +310,13 @@ async fn main() {
     };
     let mut config: Config = serde_json::from_value(config_value).unwrap_or_default();
     config = config.normalize(&fallback_upstream);
+    // Sandboxed DSH launches may give the core read-only access to the home
+    // config file; in that case the panel toggle is stored in the writable
+    // data directory and applied over the config here.
+    let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
+    if let Some(enabled) = read_keep_awake_override(&keep_awake_override_path) {
+        config.keep_awake = enabled;
+    }
     if !config_root.is_object() || config_root.get("config").is_none() {
         config_root = json!({});
         config_existed = false;
@@ -370,7 +377,6 @@ async fn main() {
     let public_entries = build_public_entries(&config);
     let state_mutex = Mutex::new(state);
     let errors: Vec<String> = Vec::new();
-    let power = power::PowerManager::new(config_write_path.clone(), config.clone());
 
     // We need an App to save configs; build a provisional tunnel-independent
     // piece first, then fill binding state. Simpler: create the tunnel and App
@@ -485,6 +491,13 @@ async fn main() {
             eprintln!("[core] write state failed: {err}");
         }
     }
+
+    // Resolve the config file actually in effect: when the DSH home is
+    // read-only and had no config, startup just wrote it to the data dir.
+    if !config_path.exists() && config_write_path.exists() {
+        config_path = config_write_path.clone();
+    }
+    let power = power::PowerManager::new(config_path.clone(), keep_awake_override_path.clone(), config.clone());
 
     // Apply the persisted keep-awake intent once the listeners and the
     // config are final. Never writes the config and never blocks startup.

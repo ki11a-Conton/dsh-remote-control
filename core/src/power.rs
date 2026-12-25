@@ -57,7 +57,12 @@ pub(crate) trait Lease: Send {}
 pub(crate) struct PowerManager {
     inner: Mutex<Inner>,
     backend: Box<dyn Backend>,
-    write_path: PathBuf,
+    /// The config file in effect (read at startup); the toggle patches this
+    /// file when it is writable.
+    config_path: PathBuf,
+    /// Writable-data-dir fallback used when the config file is read-only
+    /// (sandboxed DSH launches); `main` applies it at startup.
+    override_path: PathBuf,
     /// Snapshot of the in-memory config, used as a fallback when the on-disk
     /// file cannot be read or parsed.
     fallback: Config,
@@ -72,24 +77,25 @@ struct Inner {
 impl PowerManager {
     /// Create a manager without acquiring anything. `fallback` is the config
     /// the manager may serialize if the on-disk file is unreadable.
-    pub(crate) fn new(write_path: PathBuf, fallback: Config) -> Self {
+    pub(crate) fn new(config_path: PathBuf, override_path: PathBuf, fallback: Config) -> Self {
         let enabled = fallback.keep_awake;
-        Self::with_backend(write_path, fallback, platform_backend(), enabled)
+        Self::with_backend(config_path, override_path, fallback, platform_backend(), enabled)
     }
 
-    fn with_backend(write_path: PathBuf, fallback: Config, backend: Box<dyn Backend>, enabled: bool) -> Self {
+    fn with_backend(config_path: PathBuf, override_path: PathBuf, fallback: Config, backend: Box<dyn Backend>, enabled: bool) -> Self {
         Self {
             inner: Mutex::new(Inner { enabled, lease: None, error: String::new() }),
             backend,
-            write_path,
+            config_path,
+            override_path,
             fallback,
         }
     }
 
     #[cfg(test)]
-    fn for_test(write_path: PathBuf, fallback: Config, backend: Box<dyn Backend>) -> Self {
+    fn for_test(config_path: PathBuf, override_path: PathBuf, fallback: Config, backend: Box<dyn Backend>) -> Self {
         let enabled = fallback.keep_awake;
-        Self::with_backend(write_path, fallback, backend, enabled)
+        Self::with_backend(config_path, override_path, fallback, backend, enabled)
     }
 
     pub(crate) fn snapshot(&self) -> PowerSnapshot {
@@ -156,7 +162,7 @@ impl PowerManager {
             inner.lease = None;
         }
 
-        match persist_keep_awake(&self.write_path, &self.fallback, want) {
+        match persist_keep_awake(&self.config_path, &self.override_path, &self.fallback, want) {
             Ok(()) => {
                 inner.enabled = want;
                 inner.error.clear();
@@ -380,7 +386,7 @@ mod tests {
         }
     }
 
-    fn temp_write_path(tag: &str) -> PathBuf {
+    fn temp_paths(tag: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!(
             "dsh-remote-power-test-{}-{}-{}",
             std::process::id(),
@@ -392,7 +398,8 @@ mod tests {
         // Startup always writes the config before the UI can toggle; mirror
         // that here so persist_keep_awake has a real document to patch.
         std::fs::write(&path, r#"{"version":1,"config":{"keepAwake":false}}"#).unwrap();
-        path
+        let override_path = dir.join(crate::config::KEEP_AWAKE_OVERRIDE_FILE);
+        (path, override_path)
     }
 
     fn counters(supported: bool) -> Arc<Counters> {
@@ -401,12 +408,13 @@ mod tests {
 
     fn manager(tag: &str, c: &Arc<Counters>) -> PowerManager {
         let cfg = Config { keep_awake: false, ..Default::default() };
-        PowerManager::for_test(temp_write_path(tag), cfg, Box::new(FakeBackend(c.clone())))
+        let (path, override_path) = temp_paths(tag);
+        PowerManager::for_test(path, override_path, cfg, Box::new(FakeBackend(c.clone())))
     }
 
-    /// Remove the per-test temp directory created by `temp_write_path`.
+    /// Remove the per-test temp directory created by `temp_paths`.
     fn cleanup(m: &PowerManager) {
-        if let Some(dir) = m.write_path.parent() {
+        if let Some(dir) = m.config_path.parent() {
             std::fs::remove_dir_all(dir).ok();
         }
     }
@@ -454,9 +462,9 @@ mod tests {
         let m = manager("rollback", &c);
         m.set_keep_awake(true).unwrap();
         // Make the write path unwritable: a directory where the file must go.
-        let dir = m.write_path.parent().unwrap().to_path_buf();
-        std::fs::remove_file(&m.write_path).ok();
-        std::fs::create_dir(&m.write_path).unwrap();
+        let dir = m.config_path.parent().unwrap().to_path_buf();
+        std::fs::remove_file(&m.config_path).ok();
+        std::fs::create_dir(&m.config_path).unwrap();
         // Turning off cannot persist -> the old request must be restored.
         assert_eq!(m.set_keep_awake(false), Err(PowerError::PersistFailed));
         let snap = m.snapshot();
@@ -471,10 +479,10 @@ mod tests {
     fn persist_failure_on_enable_drops_the_new_request() {
         let c = counters(true);
         let m = manager("rollback-enable", &c);
-        let dir = m.write_path.parent().unwrap().to_path_buf();
+        let dir = m.config_path.parent().unwrap().to_path_buf();
         // A directory where the file must go makes the persisted write fail.
-        std::fs::remove_file(&m.write_path).ok();
-        std::fs::create_dir(&m.write_path).unwrap();
+        std::fs::remove_file(&m.config_path).ok();
+        std::fs::create_dir(&m.config_path).unwrap();
         assert_eq!(m.set_keep_awake(true), Err(PowerError::PersistFailed));
         let snap = m.snapshot();
         assert!(!snap.enabled, "persisted intent stays off");
@@ -498,7 +506,8 @@ mod tests {
     fn startup_acquires_only_when_persisted_on() {
         let c = counters(true);
         let cfg = Config { keep_awake: true, ..Default::default() };
-        let m = PowerManager::for_test(temp_write_path("startup"), cfg, Box::new(FakeBackend(c.clone())));
+        let (path, override_path) = temp_paths("startup");
+        let m = PowerManager::for_test(path, override_path, cfg, Box::new(FakeBackend(c.clone())));
         m.acquire_startup();
         let snap = m.snapshot();
         assert!(snap.enabled && snap.active);

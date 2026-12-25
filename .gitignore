@@ -10,6 +10,7 @@ examples/logs/
 remote-control-config.json
 remote-control-state.json
 remote-control-url.txt
+remote-control-keep-awake.json
 *.pem
 *.key
 .id_rsa

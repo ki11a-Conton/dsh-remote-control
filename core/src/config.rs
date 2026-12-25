@@ -339,7 +339,20 @@ impl Config {
 /// be read or parsed, return an error and leave it untouched: a toggle must
 /// never overwrite a config the user is still editing (for example a
 /// temporary syntax error or a UTF-8 BOM from Notepad).
-pub fn persist_keep_awake(path: &Path, fallback: &Config, enabled: bool) -> Result<(), String> {
+///
+/// Sandboxed DSH launches can give the core read-only access to the DSH home
+/// (the writable data directory is then the plugin's `.runtime`). If the
+/// config file cannot be written, the intent is stored in `override_path`
+/// inside that writable data directory instead; `main` applies it on top of
+/// the config at startup. A later successful config write removes the override.
+pub fn persist_keep_awake(path: &Path, override_path: &Path, fallback: &Config, enabled: bool) -> Result<(), String> {
+    persist_keep_awake_with(path, override_path, fallback, enabled, write_atomic)
+}
+
+fn persist_keep_awake_with<F>(path: &Path, override_path: &Path, fallback: &Config, enabled: bool, write: F) -> Result<(), String>
+where
+    F: Fn(&Path, &str) -> io::Result<()>,
+{
     let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
     // Tolerate the BOM Windows Notepad writes; everything else must parse.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -349,7 +362,32 @@ pub fn persist_keep_awake(path: &Path, fallback: &Config, enabled: bool) -> Resu
     }
     let merged = apply_keep_awake(&mut root, enabled, fallback);
     let text = format!("{}\n", serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?);
-    write_atomic(path, &text).map_err(|e| e.to_string())
+    match write(path, &text) {
+        Ok(()) => {
+            let _ = fs::remove_file(override_path);
+            Ok(())
+        }
+        Err(err) => write_keep_awake_override(override_path, enabled)
+            .map_err(|override_err| format!("write config: {err}; write override: {override_err}")),
+    }
+}
+
+/// Name of the writable-data-dir file holding the keepAwake toggle when the
+/// config file itself cannot be written.
+pub const KEEP_AWAKE_OVERRIDE_FILE: &str = "remote-control-keep-awake.json";
+
+/// Read the keepAwake override written by [`persist_keep_awake`] when the
+/// config file was read-only. Missing, malformed or non-boolean files are ignored.
+pub fn read_keep_awake_override(path: &Path) -> Option<bool> {
+    let text = fs::read_to_string(path).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value: Value = serde_json::from_str(text).ok()?;
+    value.get("enabled").and_then(|v| v.as_bool())
+}
+
+fn write_keep_awake_override(path: &Path, enabled: bool) -> io::Result<()> {
+    let body = serde_json::json!({ "enabled": enabled });
+    write_atomic(path, &format!("{body}\n"))
 }
 
 #[cfg(test)]
@@ -517,13 +555,14 @@ mod tests {
             "config": { "port": 18765, "accessCode": "111111", "keepAwake": false, "note": "manual" }
         })).unwrap()).unwrap();
         let cfg = Config::default();
-        persist_keep_awake(&path, &cfg, true).unwrap();
+        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
+        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
         let first: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(first["config"]["keepAwake"], true);
         assert_eq!(first["config"]["note"], "manual");
         assert_eq!(first["config"]["accessCode"], "111111");
         assert_eq!(first["config"]["port"], 18765);
-        persist_keep_awake(&path, &cfg, false).unwrap();
+        persist_keep_awake(&path, &ovr, &cfg, false).unwrap();
         let second: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(second["config"]["keepAwake"], false);
         assert_eq!(second["config"]["note"], "manual");
@@ -563,15 +602,47 @@ mod tests {
         let corrupt = "{ \"config\": { \"port\": 18765, \"keepAwake\": false, }, \"note\": \"manual\" }";
         std::fs::write(&path, corrupt).unwrap();
         let cfg = Config::default();
-        assert!(persist_keep_awake(&path, &cfg, true).is_err());
+        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
+        assert!(persist_keep_awake(&path, &ovr, &cfg, true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt, "a failed toggle must not rewrite the file");
-        assert!(persist_keep_awake(&dir.join("missing.json"), &cfg, true).is_err());
+        assert!(!ovr.exists(), "a parse error must not fall back to an override");
+        assert!(persist_keep_awake(&dir.join("missing.json"), &ovr, &cfg, true).is_err());
+        assert!(!ovr.exists(), "a missing config must not fall back to an override");
         // A UTF-8 BOM (Notepad) is tolerated and preserved as parseable JSON.
         std::fs::write(&path, "\u{feff}{ \"config\": { \"port\": 18765, \"keepAwake\": false } }").unwrap();
-        persist_keep_awake(&path, &cfg, true).unwrap();
+        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["config"]["keepAwake"], true);
         assert_eq!(after["config"]["port"], 18765);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn persist_keep_awake_falls_back_to_override_and_clears_it() {
+        let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-ovr-{}-{}", std::process::id(), random_b64url(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("remote-control-config.json");
+        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
+        let doc = serde_json::json!({ "version": 1, "config": { "port": 18765, "keepAwake": false } });
+        std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
+        let cfg = Config::default();
+        // Simulate a config file the core can read but not write (read-only home).
+        let res = persist_keep_awake_with(&path, &ovr, &cfg, true, |_, _| {
+            Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"))
+        });
+        assert!(res.is_ok(), "{res:?}");
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["config"]["keepAwake"], false, "config must stay untouched when the write fails");
+        assert_eq!(read_keep_awake_override(&ovr), Some(true));
+        // A later successful config write clears the stale override.
+        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
+        let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["config"]["keepAwake"], true);
+        assert_eq!(read_keep_awake_override(&ovr), None);
+        // Missing or malformed override files are ignored at startup.
+        assert_eq!(read_keep_awake_override(&dir.join("missing.json")), None);
+        std::fs::write(&ovr, "{not json").unwrap();
+        assert_eq!(read_keep_awake_override(&ovr), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }
