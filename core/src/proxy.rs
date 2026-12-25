@@ -21,6 +21,10 @@ use tokio::net::TcpStream;
 /// Upper bound for buffering the document-preview chunk while its PDF canvas budget is patched.
 const MAX_PDF_CHUNK_BODY: usize = 64 * 1024 * 1024;
 
+/// Upper bound for buffering DSH's sign-in page when it answers a document
+/// request with 401 before the core retries with a forced ticket.
+const MAX_SIGN_IN_PAGE: usize = 1024 * 1024;
+
 pub(crate) async fn connect_upstream(app: &Arc<App>) -> std::io::Result<TcpStream> {
     let stream = tokio::time::timeout(
         Duration::from_secs(10),
@@ -53,26 +57,14 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
         Err(_) => return text_response(StatusCode::PAYLOAD_TOO_LARGE, "Payload Too Large\n"),
     };
 
-    let stream = match connect_upstream(&app).await {
-        Ok(s) => s,
-        Err(err) => {
-            eprintln!("[core] upstream connect failed: {err}");
-            return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
-        }
-    };
-    let io = TokioIo::new(stream);
-    let (mut sender, conn) = match hyper::client::conn::http1::handshake::<_, Full<Bytes>>(io).await {
-        Ok(pair) => pair,
-        Err(err) => {
-            eprintln!("[core] upstream handshake failed: {err}");
-            return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
-        }
-    };
-    let conn_task = tokio::spawn(async move {
-        let _ = conn.await;
-    });
-
     let mut attempt = 0;
+    // A document request that reaches DSH without a valid session gets 401 plus
+    // the sign-in page. The core retries once with a freshly forced ticket,
+    // which exchanges for a new dsh-auth cookie. Every attempt uses its own
+    // loopback connection: an HTTP/1.1 connection cannot be reused after a
+    // response body was dropped, and dropping the 401 body used to turn the
+    // retry into a 502 page instead of either the app or DSH's sign-in page.
+    let mut sign_in_page: Option<Response<BoxBodyType>> = None;
     let final_res: Response<Incoming> = loop {
         let force = attempt > 0;
         let target = with_ticket(&app, &raw_path, &cookie, force).await;
@@ -80,6 +72,30 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
             Some(uri) => uri,
             None => return server_error("DSH 上游不可用", "请求路径无效。"),
         };
+        let stream = match connect_upstream(&app).await {
+            Ok(s) => s,
+            Err(err) => {
+                if let Some(page) = sign_in_page {
+                    return page;
+                }
+                eprintln!("[core] upstream connect failed: {err}");
+                return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
+            }
+        };
+        let io = TokioIo::new(stream);
+        let (mut sender, conn) = match hyper::client::conn::http1::handshake::<_, Full<Bytes>>(io).await {
+            Ok(pair) => pair,
+            Err(err) => {
+                if let Some(page) = sign_in_page {
+                    return page;
+                }
+                eprintln!("[core] upstream handshake failed: {err}");
+                return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
+            }
+        };
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
         let mut fwd = forwarded_headers(&app.upstream, &headers, &cookie);
         if pdf_chunk_path {
             // Ask for the JS uncompressed: it is rewritten in place below.
@@ -95,18 +111,38 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
         let res = match sender.send_request(up_req).await {
             Ok(res) => res,
             Err(err) => {
+                if let Some(page) = sign_in_page {
+                    return page;
+                }
                 eprintln!("[core] upstream request failed: {err}");
                 return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
             }
         };
         if res.status() == StatusCode::UNAUTHORIZED && navigation && attempt == 0 {
+            // Buffer the sign-in page so it can still be served when the
+            // forced-ticket retry cannot reach DSH for any reason.
+            let (sign_in_parts, sign_in_body) = res.into_parts();
+            let body = match Limited::new(sign_in_body, MAX_SIGN_IN_PAGE).collect().await {
+                Ok(collected) => collected.to_bytes(),
+                Err(_) => Bytes::new(),
+            };
+            let mut page = Response::new(full_body(body));
+            *page.status_mut() = sign_in_parts.status;
+            let mut page_headers = HeaderMap::new();
+            for (name, value) in sign_in_parts.headers.iter() {
+                let lower = name.as_str().to_lowercase();
+                if ["connection", "keep-alive", "transfer-encoding", "te", "trailer"].contains(&lower.as_str()) {
+                    continue;
+                }
+                page_headers.append(name.clone(), value.clone());
+            }
+            *page.headers_mut() = page_headers;
+            sign_in_page = Some(page);
             attempt += 1;
-            drop(res);
             continue;
         }
         break res;
     };
-    drop(conn_task);
 
     let (up_parts, up_body) = final_res.into_parts();
     let mut out_headers = HeaderMap::new();

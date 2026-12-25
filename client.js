@@ -1034,11 +1034,13 @@ window.__ModuleLoader__.load({
 .rc-btn-fallback:disabled { opacity: 0.4; cursor: not-allowed; }
 .rc-hint { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .rc-hint.is-error { font-size: 13px; color: var(--dsw-alias-state-error-primary); }
-.rc-entries { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+.rc-tabs { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.rc-tab { box-sizing: border-box; max-width: 100%; height: 28px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.rc-tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.rc-tab.is-on { border-color: transparent; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); font-weight: 500; }
+.rc-tab:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .rc-entry { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
-.rc-entry + .rc-entry { padding-top: 20px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.rc-entry-label { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-secondary); text-align: center; overflow-wrap: anywhere; }
-.rc-qr { flex: none; width: 200px; height: 200px; padding: 10px; border-radius: var(--dsw-radius-lg); background: #ffffff; overflow: hidden; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3); }
+.rc-qr { flex: none; width: 176px; height: 176px; padding: 10px; border-radius: var(--dsw-radius-lg); background: #ffffff; overflow: hidden; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3); }
 .rc-qr > div { width: 100%; height: 100%; }
 .rc-qr svg { display: block; width: 100%; height: 100%; }
 .rc-qr-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 8px; color: #555; font-size: 12px; line-height: 18px; text-align: center; }
@@ -1130,6 +1132,7 @@ window.__ModuleLoader__.load({
       const [revoking, setRevoking] = useState('');
       const [pendingRemove, setPendingRemove] = useState(null);
       const [copiedKey, setCopiedKey] = useState('');
+      const [entryIndex, setEntryIndex] = useState(0);
       const [awakeBusy, setAwakeBusy] = useState(false);
       const [awakeError, setAwakeError] = useState('');
       const alive = useRef(true);
@@ -1305,27 +1308,43 @@ window.__ModuleLoader__.load({
         h('p', { className: 'rc-hint' }, tx('scanHint')),
         addresses.length === 0
           ? h('p', { className: 'rc-hint' }, tx('emptyAddresses'))
-          : h('div', { className: 'rc-entries' }, addresses.map(function (a, i) {
-            const url = a && a.url ? a.url : '';
-            const key = 'addr-' + (a.address || i);
-            const label = entryLabel(a.label, a.address, lang);
-            return h('div', { className: 'rc-entry', key: a.address || i },
-              h('div', { className: 'rc-entry-label' }, label),
-              h('div', { className: 'rc-qr' },
-                a.qrSvg
-                  ? h('div', { dangerouslySetInnerHTML: { __html: a.qrSvg } })
-                  : h('div', { className: 'rc-qr-fallback' }, tx('qrMissing')),
-              ),
-              h('div', { className: 'rc-link' },
-                h('div', { className: 'rc-link-box' }, h('code', {}, url)),
-                h(RcButton, {
-                  variant: 'outline', className: 'rc-copy', disabled: !url,
-                  'aria-label': tx('copyEntryLabel', { entry: label }),
-                  onClick: function () { onCopy(key, url); },
-                }, copiedKey === key ? tx('copied') : tx('copy')),
+          : (function () {
+            // One QR at a time: four stacked QR codes made the card ~1.8k px
+            // tall. The tabs keep every entry one tap away and the panel
+            // matches the host's compact settings rhythm.
+            const index = Math.min(entryIndex, addresses.length - 1);
+            const current = addresses[index];
+            const url = current && current.url ? current.url : '';
+            const key = 'addr-' + (current.address || index);
+            const label = entryLabel(current.label, current.address, lang);
+            const tabs = addresses.map(function (a, i) {
+              const tabLabel = entryLabel(a.label, a.address, lang).split(' · ').pop();
+              return h('button', {
+                type: 'button', key: 'tab-' + (a.address || i),
+                className: 'rc-tab' + (i === index ? ' is-on' : ''),
+                role: 'tab', 'aria-selected': i === index ? 'true' : 'false',
+                onClick: function () { setEntryIndex(i); },
+              }, tabLabel);
+            });
+            return h(React.Fragment, null,
+              h('div', { className: 'rc-tabs', role: 'tablist', 'aria-label': tx('scanTitle') }, tabs),
+              h('div', { className: 'rc-entry' },
+                h('div', { className: 'rc-qr', role: 'img', 'aria-label': label },
+                  current.qrSvg
+                    ? h('div', { dangerouslySetInnerHTML: { __html: current.qrSvg } })
+                    : h('div', { className: 'rc-qr-fallback' }, tx('qrMissing')),
+                ),
+                h('div', { className: 'rc-link' },
+                  h('div', { className: 'rc-link-box' }, h('code', {}, url)),
+                  h(RcButton, {
+                    variant: 'outline', className: 'rc-copy', disabled: !url,
+                    'aria-label': tx('copyEntryLabel', { entry: label }),
+                    onClick: function () { onCopy(key, url); },
+                  }, copiedKey === key ? tx('copied') : tx('copy')),
+                ),
               ),
             );
-          })),
+          })(),
         addresses.length > 1 ? h('p', { className: 'rc-hint' }, tx('multiEntryHint')) : null,
       );
 

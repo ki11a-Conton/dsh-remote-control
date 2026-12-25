@@ -330,7 +330,7 @@ pub(crate) fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.5.0",
+        "version": "3.5.1",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
