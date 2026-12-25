@@ -209,8 +209,8 @@ impl PowerError {
     }
 }
 
-/// Only Windows is implemented. Other targets report unsupported and never
-/// fail; the trait keeps a place for future logind/macOS backends.
+/// Windows holds a Power Request; Linux holds a systemd inhibitor lock through
+/// `systemd-inhibit`. Other targets report unsupported and never fail.
 fn platform_backend() -> Box<dyn Backend> {
     Box::new(PlatformBackend)
 }
@@ -219,7 +219,7 @@ struct PlatformBackend;
 
 impl Backend for PlatformBackend {
     fn supported(&self) -> bool {
-        imp::SUPPORTED
+        imp::supported()
     }
     fn acquire(&self) -> Result<Box<dyn Lease>, String> {
         imp::acquire()
@@ -245,7 +245,9 @@ mod imp {
     /// Shown by `powercfg /requests` as the reason the system stays awake.
     const REASON: &str = "DSH Remote Control: keeping this computer awake while remote control is running";
 
-    pub(super) const SUPPORTED: bool = true;
+    pub(super) fn supported() -> bool {
+        true
+    }
 
     struct WindowsLease {
         handle: HANDLE,
@@ -333,15 +335,85 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Lease;
+    use std::process::{Child, Command, Stdio};
 
-    pub(super) const SUPPORTED: bool = false;
-
-    pub(super) fn acquire() -> Result<Box<dyn Lease>, String> {
-        Err("unsupported-platform".to_string())
+    /// Linux uses systemd-inhibit: the inhibitor lock lives exactly as long as
+    /// the helper child, so dropping the lease (or the process dying) releases
+    /// it without any persistent change.
+    pub(super) fn supported() -> bool {
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
+        std::process::Command::new("systemd-inhibit")
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
     }
 
+    pub(super) fn acquire() -> Result<Box<dyn Lease>, String> {
+        if !supported() {
+            return Err("unsupported-platform".to_string());
+        }
+        let child = Command::new("systemd-inhibit")
+            .args([
+                "--what=idle",
+                "--who=DSH Remote Control",
+                "--why=Remote control is running",
+                "--mode=block",
+                "sleep",
+                "infinity",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| format!("systemd-inhibit: {err}"))?;
+        Ok(Box::new(ChildLease { child: Some(child) }))
+    }
+
+    /// AC state from sysfs: every mains adapter reports its own online flag.
     pub(super) fn ac_line() -> &'static str {
-        "unknown"
+        let dir = std::path::Path::new("/sys/class/power_supply");
+        let mut saw_battery = false;
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_uppercase();
+                let online = std::fs::read_to_string(entry.path().join("online")).ok();
+                if name.starts_with("AC") || name.starts_with("ADP") || name.starts_with("MAINS") {
+                    match online.as_deref().map(str::trim) {
+                        Some("1") => return "ac",
+                        Some("0") => saw_battery = true,
+                        _ => {}
+                    }
+                } else if name.starts_with("BAT") {
+                    saw_battery = true;
+                }
+            }
+        }
+        if saw_battery {
+            "dc"
+        } else {
+            "unknown"
+        }
+    }
+
+    struct ChildLease {
+        child: Option<Child>,
+    }
+
+    impl Lease for ChildLease {}
+
+    impl Drop for ChildLease {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 }
 

@@ -141,6 +141,8 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 **不要**把完整 `status` 输出发到公开场合：里面有访问码和带一次性 token 的配对链接。
 
+**连接不通时先跑「一键诊断」**：设置面板的「连接诊断」会逐项检查 DSH 网页服务、局域网入口、配对状态、隧道监督与每个公网入口（诊断会真的向公网地址发一次 HTTPS 请求，所以「隧道进程活着但没打通」会显示为警告/失败，并给出下一步建议）。手机端也有同样入口：页面右下角「手机」按钮 → 一键诊断。
+
 **保持电脑唤醒是否生效？** 面板里的开关只代表已开启；`status.keepAwake.active: true` 只表示内核已经申请到电源请求，不能证明系统当前没有撤销它。真正的确认方式是 Windows 管理员终端执行 `powercfg /requests`：打开后应在 `SYSTEM`（以及 `执行`）下看到 `dsh-remote-core.exe`，并带有「DSH Remote Control: keeping this computer awake…」；关闭开关或退出 DSH 后该行消失。`DISPLAY` 下为「无」是正常的——插件有意不申请保持屏幕常亮，屏幕仍按系统设置熄灭。电池供电、主动睡眠或合盖后，请求可能被系统撤销，需要关一下再开（或重启 DSH）重新生效。
 
 ---

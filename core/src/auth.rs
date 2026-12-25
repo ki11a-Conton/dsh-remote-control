@@ -330,7 +330,7 @@ pub(crate) fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.5.1",
+        "version": "3.6.0",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -419,12 +419,18 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
 
 pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: Option<&str>, locked: bool, status: StatusCode) -> Response<BoxBodyType> {
     let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, headers, peer);
+    let lang = if header_str(headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en") {
+        "en"
+    } else {
+        "zh-CN"
+    };
     let opts = PairPageOptions {
         access_code_enabled,
         public_only,
         message: message.unwrap_or("").to_string(),
         message_kind: "bad".to_string(),
         locked,
+        lang: lang.to_string(),
     };
     html_response(status, pair_page(&opts), true)
 }
@@ -545,8 +551,15 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
     if code.is_empty() || !safe_equal(&code, &app.config.access_code) {
         let entry = record_pin_failure(&app, &ip);
         let locked = entry.until_ms > now_ms();
+        let en = header_str(&headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en");
         let message = if locked {
-            "尝试次数过多，这个地址已被暂时锁定 10 分钟。".to_string()
+            if en {
+                "Too many attempts. This address is locked for 10 minutes.".to_string()
+            } else {
+                "尝试次数过多，这个地址已被暂时锁定 10 分钟。".to_string()
+            }
+        } else if en {
+            format!("Wrong access code. {} attempts left.", PIN_MAX_FAILURES.saturating_sub(entry.count))
         } else {
             format!("访问码不对，还可以再试 {} 次。", PIN_MAX_FAILURES.saturating_sub(entry.count))
         };
@@ -556,6 +569,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
             message,
             message_kind: "bad".to_string(),
             locked,
+            lang: if en { "en".to_string() } else { "zh-CN".to_string() },
         };
         return html_response(StatusCode::UNAUTHORIZED, pair_page(&opts), true);
     }
@@ -598,6 +612,15 @@ pub(crate) async fn handle_phone(req: Request<Incoming>, peer: std::net::SocketA
     }
     if path == format!("{NS}/pair") {
         return handle_pair_route(req, peer, app).await;
+    }
+    // Paired devices may ask for the diagnostics document. The host route runs
+    // the end-to-end checks; the core only lets an authenticated device through
+    // and proxies it like any other page.
+    if path == format!("{NS}/doctor") {
+        if authenticate(&app, req.headers()).is_none() {
+            return text_response(StatusCode::UNAUTHORIZED, "Unauthorized\n");
+        }
+        return proxy_http(req, app).await;
     }
     if path.starts_with(&format!("{NS}/")) {
         return text_response(StatusCode::NOT_FOUND, "Not Found\n");

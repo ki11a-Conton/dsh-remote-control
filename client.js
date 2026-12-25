@@ -843,6 +843,14 @@ window.__ModuleLoader__.load({
         multiEntryHint: '出门在外用外网入口；同一 Wi-Fi 用局域网入口。',
         filesTitle: '文件',
         powerTitle: '电源',
+        diagTitle: '连接诊断',
+        diagHint: '检查 DSH 网页服务、局域网入口、配对状态与各个公网入口。',
+        diagRun: '运行诊断',
+        diagRerun: '重新检查',
+        diagBusy: '检查中…',
+        diagFailed: '诊断失败：{error}',
+        diagEmpty: '还没有诊断结果。',
+        diagOk: '全部通过',
         configLabel: '配置文件',
         stateLabel: '状态文件',
         localOnly: '此页面仅在本机可见。',
@@ -893,6 +901,14 @@ window.__ModuleLoader__.load({
         multiEntryHint: 'Use the public entry when away; the LAN entry works on the same Wi-Fi.',
         filesTitle: 'Files',
         powerTitle: 'Power',
+        diagTitle: 'Connectivity',
+        diagHint: 'Checks the DSH web service, the LAN entry, pairing and every public entry.',
+        diagRun: 'Run diagnosis',
+        diagRerun: 'Check again',
+        diagBusy: 'Checking…',
+        diagFailed: "Diagnosis failed: {error}",
+        diagEmpty: 'No results yet.',
+        diagOk: 'All checks passed',
         configLabel: 'Config file',
         stateLabel: 'State file',
         localOnly: 'This page is visible on this computer only.',
@@ -1071,6 +1087,19 @@ window.__ModuleLoader__.load({
 .rc-file:last-child { padding-bottom: 0; }
 .rc-file-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
 .rc-file-path { min-width: 0; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+/* Diagnostics rows: a state dot, the check and its advice. */
+.rc-diag { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
+.rc-diag-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-diag-item:first-child { border-top: 0; padding-top: 0; }
+.rc-diag-item:last-child { padding-bottom: 0; }
+.rc-diag-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
+.rc-diag-item[data-state='ok'] .rc-diag-dot { background: var(--dsw-alias-state-success-primary); }
+.rc-diag-item[data-state='warn'] .rc-diag-dot { background: var(--dsw-alias-state-warning-primary, #c98a00); }
+.rc-diag-item[data-state='fail'] .rc-diag-dot { background: var(--dsw-alias-state-error-primary); }
+.rc-diag-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rc-diag-title { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-diag-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+
 /* A setting row inside a card (not a card head): same left text / right
    control rhythm as the host's General settings rows. */
 .rc-awake-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; }
@@ -1133,6 +1162,7 @@ window.__ModuleLoader__.load({
       const [pendingRemove, setPendingRemove] = useState(null);
       const [copiedKey, setCopiedKey] = useState('');
       const [entryIndex, setEntryIndex] = useState(0);
+      const [diag, setDiag] = useState({ busy: false, data: null, error: '' });
       const [awakeBusy, setAwakeBusy] = useState(false);
       const [awakeError, setAwakeError] = useState('');
       const alive = useRef(true);
@@ -1391,6 +1421,31 @@ window.__ModuleLoader__.load({
           })),
       );
 
+      const diagItems = diag.data && Array.isArray(diag.data.items) ? diag.data.items : [];
+      const diagCard = h('section', { className: 'rc-card', 'aria-label': tx('diagTitle') },
+        h('div', { className: 'rc-card-head' },
+          h('h3', { className: 'rc-card-title' }, tx('diagTitle')),
+          diag.data && diag.data.ok ? h(RcTag, { tone: 'success', className: 'rc-count' }, tx('diagOk')) : null,
+          h('div', { className: 'rc-card-actions' },
+            h(RcButton, { variant: 'outline', onClick: runDiagnosis, disabled: diag.busy }, diag.busy ? tx('diagBusy') : (diag.data ? tx('diagRerun') : tx('diagRun'))),
+          ),
+        ),
+        h('p', { className: 'rc-hint' }, tx('diagHint')),
+        diag.error ? h('p', { className: 'rc-hint is-error', role: 'alert' }, tx('diagFailed', { error: diag.error })) : null,
+        diag.busy && diagItems.length === 0 ? h('p', { className: 'rc-hint' }, tx('diagBusy')) : null,
+        diagItems.length === 0
+          ? (diag.data ? h('p', { className: 'rc-hint' }, tx('diagEmpty')) : null)
+          : h('ul', { className: 'rc-diag' }, diagItems.map(function (item) {
+            return h('li', { className: 'rc-diag-item', key: item.id, 'data-state': item.status },
+              h('span', { className: 'rc-diag-dot', 'aria-hidden': 'true' }),
+              h('div', { className: 'rc-diag-body' },
+                h('div', { className: 'rc-diag-title' }, (item.title || '') + (item.detail ? ' · ' + item.detail : '')),
+                item.hint ? h('div', { className: 'rc-diag-hint' }, item.hint) : null,
+              ),
+            );
+          })),
+      );
+
       const filesCard = h('section', { className: 'rc-card', 'aria-label': tx('filesTitle') },
         h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('filesTitle'))),
         h('ul', { className: 'rc-file-list' },
@@ -1438,6 +1493,19 @@ window.__ModuleLoader__.load({
         );
       }
 
+      async function runDiagnosis() {
+        if (diag.busy) return;
+        setDiag({ busy: true, data: diag.data, error: '' });
+        try {
+          const res = await window.fetch(NS + '/doctor', { cache: 'no-store', headers: { accept: 'application/json' } });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          const data = await res.json();
+          if (alive.current) setDiag({ busy: false, data, error: '' });
+        } catch (err) {
+          if (alive.current) setDiag({ busy: false, data: null, error: String(err && err.message ? err.message : err) });
+        }
+      }
+
       const removeDialog = pendingRemove ? h(RcModal, {
         open: true,
         onClose: function () { if (!revoking) setPendingRemove(null); },
@@ -1471,6 +1539,7 @@ window.__ModuleLoader__.load({
           scanCard,
           accessCard,
           devicesCard,
+          diagCard,
           awakeCard,
           filesCard,
           h('p', { className: 'rc-foot' }, tx('localOnly')),
@@ -1701,12 +1770,282 @@ window.__ModuleLoader__.load({
       }
     }
 
+    // ------------------------------------------------------------------
+    // Phone experience: mobile layout, layout switch, diagnostics, reconnect
+    // ------------------------------------------------------------------
+    const PHONE_CSS = `
+html.rc-mobile body { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
+html.rc-mobile .rcx-drawer { width: min(88vw, 380px) !important; max-width: 88vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+html.rc-mobile .rcx-mask { backdrop-filter: blur(1px); }
+html.rc-mobile .rcx-composer { padding-bottom: calc(10px + env(safe-area-inset-bottom)); }
+html.rc-kb-open .rcx-composer { padding-bottom: calc(var(--rc-kb, 0px) + 10px) !important; }
+html.rc-mobile button, html.rc-mobile [role='button'], html.rc-mobile [role='tab'] { touch-action: manipulation; }
+html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.rcx-fab { position: fixed; right: 12px; bottom: calc(112px + env(safe-area-inset-bottom)); z-index: 2147482000; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12); }
+.rcx-fab[data-open='1'] { color: var(--dsw-alias-label-primary, #111); }
+.rcx-sheet-mask { position: fixed; inset: 0; z-index: 2147482100; background: rgba(0, 0, 0, 0.32); display: flex; align-items: flex-end; }
+.rcx-sheet { width: 100%; max-height: 88dvh; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 14px; padding: 16px 16px calc(18px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 -8px 32px rgba(0, 0, 0, 0.22); font-family: inherit; }
+.rcx-sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rcx-sheet-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
+.rcx-sheet-sub { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, #888); overflow-wrap: anywhere; }
+.rcx-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.rcx-label { font-size: 14px; line-height: 22px; }
+.rcx-seg { display: inline-flex; padding: 2px; border-radius: 999px; background: var(--dsw-alias-bg-module-platform, rgba(0, 0, 0, 0.06)); }
+.rcx-seg button { border: 0; background: transparent; color: var(--dsw-alias-label-secondary, #555); font: inherit; font-size: 12px; line-height: 18px; padding: 4px 12px; border-radius: 999px; }
+.rcx-seg button[aria-pressed='true'] { background: var(--dsw-alias-bg-layer-1, #fff); color: var(--dsw-alias-label-primary, #111); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+.rcx-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rcx-btn { flex: 1 1 auto; min-width: 120px; height: 40px; padding: 0 14px; border: 0.5px solid var(--dsw-alias-border-l3, rgba(0, 0, 0, 0.16)); border-radius: 10px; background: transparent; color: inherit; font: inherit; font-size: 14px; }
+.rcx-btn[data-primary='1'] { border-color: transparent; background: var(--dsw-alias-brand-primary, #2f6fed); color: #fff; }
+.rcx-items { display: flex; flex-direction: column; gap: 10px; }
+.rcx-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12)); border-radius: 12px; }
+.rcx-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: #bbb; }
+.rcx-item[data-state='ok'] .rcx-dot { background: #1b7f3b; }
+.rcx-item[data-state='warn'] .rcx-dot { background: #c98a00; }
+.rcx-item[data-state='fail'] .rcx-dot { background: #c62828; }
+.rcx-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rcx-item-title { font-size: 13px; line-height: 20px; font-weight: 500; }
+.rcx-item-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, #888); overflow-wrap: anywhere; }
+.rcx-item-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #555); overflow-wrap: anywhere; }
+.rcx-empty { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-tertiary, #888); }
+`;
+
+    function installPhoneExperience() {
+      if (typeof window === 'undefined' || typeof document === 'undefined') return;
+      if (window.__dshPhoneExperience) return;
+      window.__dshPhoneExperience = true;
+
+      const zh = currentLang() === 'zh';
+      const T = (z, e) => (zh ? z : e);
+      const MQ = window.matchMedia('(max-width: 820px)');
+      const MODE_KEY = 'dsh-rc-layout';
+      const meta = document.querySelector('meta[name="viewport"]');
+      const originalViewport = meta ? (meta.getAttribute('content') || 'width=device-width,initial-scale=1') : '';
+
+      function applyMode(mode) {
+        document.documentElement.classList.toggle('rc-mobile', mode !== 'desktop' && MQ.matches);
+        document.documentElement.classList.toggle('rc-desktop-layout', mode === 'desktop');
+        if (meta) meta.setAttribute('content', mode === 'desktop' ? 'width=1280' : originalViewport);
+      }
+      let mode = 'auto';
+      try { mode = localStorage.getItem(MODE_KEY) === 'desktop' ? 'desktop' : 'auto'; } catch (err) { mode = 'auto'; }
+      applyMode(mode);
+
+      const style = document.createElement('style');
+      style.setAttribute('data-dsh-phone-remote', 'phone');
+      style.textContent = PHONE_CSS;
+      document.head.appendChild(style);
+
+      // The host layout uses hashed class names; the semantic suffixes are what
+      // survive a DSH patch release. Tag the few nodes the phone CSS touches.
+      function tagHostNodes() {
+        const mark = (suffix, cls) => {
+          const el = document.querySelector('[class*="' + suffix + '"]');
+          if (el && !el.classList.contains(cls)) el.classList.add(cls);
+        };
+        mark('_composerSeat', 'rcx-composer');
+        mark('_sidebarCol', 'rcx-drawer');
+        mark('_drawerMask', 'rcx-mask');
+        mark('_frame', 'rcx-frame');
+      }
+      tagHostNodes();
+      try {
+        new MutationObserver(tagHostNodes).observe(document.body, { childList: true, subtree: true });
+      } catch (err) { /* ignore */ }
+
+      // Keyboard: iOS keeps the layout viewport tall, so the composer can end up
+      // under the keyboard. Track the visual viewport and offset the composer,
+      // and scroll the focused field into view when the keyboard opens.
+      const vv = window.visualViewport;
+      if (vv) {
+        const applyKeyboard = () => {
+          const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+          document.documentElement.style.setProperty('--rc-kb', kb + 'px');
+          document.documentElement.classList.toggle('rc-kb-open', kb > 80);
+        };
+        vv.addEventListener('resize', applyKeyboard, { passive: true });
+        vv.addEventListener('scroll', applyKeyboard, { passive: true });
+        applyKeyboard();
+      }
+      document.addEventListener('focusin', (event) => {
+        const el = event.target;
+        if (!el) return;
+        const editable = el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable || el.getAttribute('role') === 'textbox';
+        if (!editable) return;
+        window.setTimeout(() => {
+          try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (err) { try { el.scrollIntoView(); } catch (ignore) { /* ignore */ } }
+        }, 320);
+      }, true);
+
+      // Reconnect: keep a handle on the host sockets; when the phone comes back
+      // from background and nothing is open any more, reload once.
+      const sockets = new Set();
+      const NativeWS = window.WebSocket;
+      if (typeof NativeWS === 'function' && !NativeWS.__rcTracked) {
+        const Tracked = function (url, protocols) {
+          const socket = protocols === undefined ? new NativeWS(url) : new NativeWS(url, protocols);
+          sockets.add(socket);
+          socket.addEventListener('close', () => sockets.delete(socket));
+          return socket;
+        };
+        Tracked.prototype = NativeWS.prototype;
+        try { Object.setPrototypeOf(Tracked, NativeWS); } catch (err) { /* ignore */ }
+        try { Object.defineProperty(Tracked, '__rcTracked', { value: true }); } catch (err) { /* ignore */ }
+        try { window.WebSocket = Tracked; } catch (err) { /* ignore */ }
+      }
+      let hiddenAt = 0;
+      function maybeReconnect() {
+        if (!hiddenAt) return;
+        const away = Date.now() - hiddenAt;
+        hiddenAt = 0;
+        if (away < 15000) return;
+        window.setTimeout(() => {
+          const open = Array.from(sockets).some((socket) => socket.readyState === 1);
+          if (!open) { try { window.location.reload(); } catch (err) { /* ignore */ } }
+        }, 900);
+      }
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') hiddenAt = Date.now();
+        else maybeReconnect();
+      });
+      window.addEventListener('online', () => { if (!Array.from(sockets).some((socket) => socket.readyState === 1)) { try { window.location.reload(); } catch (err) { /* ignore */ } } });
+
+      // Floating entry + bottom sheet: layout switch, live status, diagnostics.
+      const fab = document.createElement('button');
+      fab.type = 'button';
+      fab.className = 'rcx-fab';
+      fab.setAttribute('aria-haspopup', 'dialog');
+      fab.textContent = T('手机', 'Phone');
+      document.body.appendChild(fab);
+
+      let sheet = null;
+      let busy = false;
+      function closeSheet() {
+        if (!sheet) return;
+        sheet.remove();
+        sheet = null;
+        fab.setAttribute('data-open', '0');
+        fab.setAttribute('aria-expanded', 'false');
+      }
+      function openSheet() {
+        if (sheet) return;
+        fab.setAttribute('data-open', '1');
+        fab.setAttribute('aria-expanded', 'true');
+        sheet = document.createElement('div');
+        sheet.className = 'rcx-sheet-mask';
+        const card = document.createElement('div');
+        card.className = 'rcx-sheet';
+        card.setAttribute('role', 'dialog');
+        card.setAttribute('aria-modal', 'true');
+        card.innerHTML = ''
+          + '<div class="rcx-sheet-head"><h2 class="rcx-sheet-title">' + T('手机访问', 'Phone access') + '</h2>'
+          + '<button type="button" class="rcx-btn" data-close="1" style="flex:0 0 auto;min-width:0;padding:0 12px;height:32px">' + T('关闭', 'Close') + '</button></div>'
+          + '<div class="rcx-row"><span class="rcx-label">' + T('布局', 'Layout') + '</span>'
+          + '<span class="rcx-seg"><button type="button" data-mode="auto" aria-pressed="' + (mode === 'auto') + '">' + T('自动重排', 'Reflow') + '</button>'
+          + '<button type="button" data-mode="desktop" aria-pressed="' + (mode === 'desktop') + '">' + T('桌面布局', 'Desktop') + '</button></span></div>'
+          + '<p class="rcx-sheet-sub">' + T('自动重排适合大多数情况；桌面布局按 1280 宽显示，需要双指缩放。', 'Reflow fits most screens; Desktop renders at 1280 px, pinch to zoom.') + '</p>'
+          + '<div class="rcx-actions"><button type="button" class="rcx-btn" data-primary="1" data-doctor="1">' + T('一键诊断', 'Run diagnostics') + '</button>'
+          + '<button type="button" class="rcx-btn" data-reload="1">' + T('重新连接', 'Reconnect') + '</button></div>'
+          + '<div class="rcx-items" data-items="1"><p class="rcx-empty">' + T('点「一键诊断」检查 DSH、局域网、配对与公网入口。', 'Run diagnostics to check DSH, LAN, pairing and public entries.') + '</p></div>';
+        sheet.appendChild(card);
+        document.body.appendChild(sheet);
+        sheet.addEventListener('click', (event) => {
+          if (event.target === sheet) closeSheet();
+        });
+        card.addEventListener('click', (event) => {
+          const el = event.target instanceof Element ? event.target.closest('button') : null;
+          if (!el) return;
+          if (el.hasAttribute('data-close')) { closeSheet(); return; }
+          if (el.hasAttribute('data-reload')) { window.location.reload(); return; }
+          if (el.hasAttribute('data-doctor')) { runDoctor(card); return; }
+          const next = el.getAttribute('data-mode');
+          if (next) {
+            mode = next === 'desktop' ? 'desktop' : 'auto';
+            try { localStorage.setItem(MODE_KEY, mode); } catch (err) { /* ignore */ }
+            applyMode(mode);
+            card.querySelectorAll('[data-mode]').forEach((button) => button.setAttribute('aria-pressed', String(button.getAttribute('data-mode') === mode)));
+          }
+        });
+      }
+      fab.addEventListener('click', () => { if (sheet) closeSheet(); else openSheet(); });
+
+      function renderDoctor(card, data) {
+        const wrap = card.querySelector('[data-items]');
+        if (!wrap) return;
+        wrap.textContent = '';
+        const items = (data && data.items) || [];
+        if (!items.length) {
+          const empty = document.createElement('p');
+          empty.className = 'rcx-empty';
+          empty.textContent = T('没有检查结果。', 'No results.');
+          wrap.appendChild(empty);
+          return;
+        }
+        for (const item of items) {
+          const row = document.createElement('div');
+          row.className = 'rcx-item';
+          row.setAttribute('data-state', item.status);
+          const dot = document.createElement('span');
+          dot.className = 'rcx-dot';
+          const body = document.createElement('div');
+          body.className = 'rcx-item-body';
+          const title = document.createElement('div');
+          title.className = 'rcx-item-title';
+          title.textContent = item.title;
+          const detail = document.createElement('div');
+          detail.className = 'rcx-item-detail';
+          detail.textContent = item.detail;
+          body.appendChild(title);
+          body.appendChild(detail);
+          if (item.hint) {
+            const hint = document.createElement('div');
+            hint.className = 'rcx-item-hint';
+            hint.textContent = item.hint;
+            body.appendChild(hint);
+          }
+          row.appendChild(dot);
+          row.appendChild(body);
+          wrap.appendChild(row);
+        }
+      }
+
+      async function runDoctor(card) {
+        if (busy) return;
+        busy = true;
+        const wrap = card.querySelector('[data-items]');
+        if (wrap) {
+          wrap.textContent = '';
+          const loading = document.createElement('p');
+          loading.className = 'rcx-empty';
+          loading.textContent = T('检查中…', 'Checking…');
+          wrap.appendChild(loading);
+        }
+        try {
+          const res = await window.fetch(NS + '/doctor', { cache: 'no-store', headers: { accept: 'application/json' } });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          renderDoctor(card, await res.json());
+        } catch (err) {
+          if (wrap) {
+            wrap.textContent = '';
+            const fail = document.createElement('p');
+            fail.className = 'rcx-empty';
+            fail.textContent = T('诊断失败：', 'Diagnostics failed: ') + String(err && err.message ? err.message : err);
+            wrap.appendChild(fail);
+          }
+        } finally {
+          busy = false;
+        }
+      }
+
+      MQ.addEventListener('change', () => applyMode(mode));
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (!isLocalPage()) {
           installPhoneDirectoryPicker(ctx);
+          installPhoneExperience();
           return;
         }
         installPanelCss();

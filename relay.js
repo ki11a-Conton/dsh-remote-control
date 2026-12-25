@@ -25,6 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +46,7 @@ export const name = 'phone-remote-control';
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.5.1';
+export const VERSION = '3.6.0';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -105,6 +106,119 @@ function readBody(req, limit = MAX_BODY_BYTES) {
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
+}
+
+
+// One reachability probe for the diagnostics route. TLS verification is off on
+// purpose: the question is whether the tunnel reaches this DSH, not whether a
+// self-signed certificate would pass. The phone still validates normally.
+function probeUrl(target, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const finish = (value) => resolve({ ms: Date.now() - started, ...value });
+    let parsed;
+    try { parsed = new URL(target); } catch { finish({ status: 0, error: 'bad-url' }); return; }
+    const secure = parsed.protocol === 'https:';
+    const mod = secure ? https : http;
+    let req;
+    try {
+      req = mod.request({
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (secure ? 443 : 80),
+        path: parsed.pathname || '/',
+        method: 'GET',
+        timeout: timeoutMs,
+        rejectUnauthorized: false,
+        // Some public entries resolve to IPv6 first; race both families so a
+        // broken IPv6 path does not look like a dead tunnel.
+        autoSelectFamily: true,
+        headers: { 'user-agent': 'dsh-phone-remote-doctor', accept: '*/*', connection: 'close' },
+      }, (res) => { res.resume(); finish({ status: res.statusCode || 0, error: '' }); });
+    } catch (err) {
+      finish({ status: 0, error: String(err?.code || err?.message || err) });
+      return;
+    }
+    req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch { /* ignore */ } });
+    req.on('error', (err) => finish({ status: 0, error: String(err?.code || err?.message || err) }));
+    req.end();
+  });
+}
+
+// A short, human answer to "why can't my phone connect": every check reports
+// ok / warn / fail plus what to do next. Public entries are probed end to end,
+// so a live supervisor process no longer looks like a working tunnel.
+async function runDoctor(status) {
+  const items = [];
+  const add = (id, title, state, detail, hint) => items.push({ id, title, status: state, detail: detail || '', hint: hint || '' });
+
+  const upstream = status.upstream || '';
+  if (!upstream) {
+    add('upstream', 'DSH 网页服务', 'fail', '没有可用的上游地址', '重启 DSH；如果仍为空，确认插件随 DSH 启动');
+  } else {
+    const up = await probeUrl(upstream, 4000);
+    if (up.status > 0) add('upstream', 'DSH 网页服务', 'ok', 'HTTP ' + up.status + ' · ' + up.ms + ' ms');
+    else add('upstream', 'DSH 网页服务', 'fail', '连不上 ' + upstream + '（' + up.error + '）', 'DSH 可能已退出或换了端口；重启 DSH 后重试');
+  }
+
+  const lan = (status.addresses || []).find((a) => a.kind === 'lan' && a.address);
+  if (!lan) {
+    add('lan', '局域网入口', 'warn', '没有发现手机可达的局域网地址', '检查电脑是否连着局域网，或把 bind 改成具体的网卡 IP');
+  } else {
+    const target = 'http://' + lan.address + ':' + status.port + '/';
+    const probe = await probeUrl(target, 3000);
+    if (probe.status === 200) add('lan', '局域网入口', 'ok', target + ' · ' + probe.ms + ' ms');
+    else if (probe.status > 0) add('lan', '局域网入口', 'warn', target + ' 返回 HTTP ' + probe.status, '端口被其它程序占用？重启 DSH 让插件重新选端口');
+    else add('lan', '局域网入口', 'fail', '连不上 ' + target + '（' + probe.error + '）', '检查 Windows 防火墙是否放行该端口的专用网络，或手机是否在同一局域网');
+  }
+
+  const devices = Array.isArray(status.devices) ? status.devices.length : 0;
+  if (devices > 0) add('pairing', '配对状态', 'ok', '已配对 ' + devices + ' 台设备' + (status.accessCodeEnabled ? '，访问码已启用' : '，访问码已关闭'));
+  else add('pairing', '配对状态', 'warn', '还没有手机完成配对', '用手机扫面板上的二维码，或在局域网入口输入访问码');
+
+  const tunnels = Array.isArray(status.tunnels) ? status.tunnels : [];
+  for (const tunnel of tunnels) {
+    const name = tunnel.name || 'tunnel';
+    if (tunnel.configured === false) continue;
+    if (tunnel.active) add('tunnel-' + name, '隧道监督 · ' + name, 'ok', 'supervisor 运行中（pid ' + (tunnel.pid || '?') + '）');
+    else add('tunnel-' + name, '隧道监督 · ' + name, 'warn', 'supervisor 未运行' + (tunnel.lastError ? '：' + tunnel.lastError : ''), '在面板刷新或重启 DSH；看脚本同目录的 logs/ 是否可写');
+  }
+
+  const publics = (status.addresses || []).filter((a) => a.kind === 'public' && a.address);
+  if (publics.length === 0) {
+    add('public', '公网入口', 'warn', '没有配置公网入口', '只在局域网用可以忽略；出门使用请配置 Tailscale Funnel / Cloudflare / 自建服务器');
+  }
+  await Promise.all(publics.map(async (entry) => {
+    const host = entry.address;
+    const label = entry.label || host;
+    let origin;
+    try { origin = new URL(entry.url || ('https://' + host + '/')).origin; } catch { origin = 'https://' + host; }
+    const res = await probeUrl(origin + '/', 15000);
+    if (res.status === 0) {
+      const timeout = /timeout|ETIMEDOUT/i.test(res.error);
+      if (timeout) {
+        add('public-' + host, label, 'warn', origin + ' 探测超时（' + res.ms + ' ms）', '公网链路较慢或 IPv6 优先导致：用手机蜂窝网络再试一次；局域网正常时可先不管');
+      } else {
+        add('public-' + host, label, 'fail', origin + ' 不可达（' + res.error + '）', '公网入口没通：检查隧道进程、域名解析与证书；局域网正常时优先用局域网入口');
+      }
+    } else if (res.status >= 500) {
+      add('public-' + host, label, 'warn', origin + ' 返回 HTTP ' + res.status + ' · ' + res.ms + ' ms', '隧道已通但没打到插件：确认隧道目标是本机 127.0.0.1 的插件端口');
+    } else {
+      add('public-' + host, label, 'ok', 'HTTP ' + res.status + ' · ' + res.ms + ' ms');
+    }
+  }));
+
+  const awake = status.keepAwake;
+  if (awake && awake.supported && awake.enabled && !awake.active) {
+    add('keepawake', '保持电脑唤醒', 'warn', '开关已打开但没有持有电源请求', '在面板把开关关一下再打开；电池供电时系统可能撤销');
+  }
+
+  return {
+    ok: items.every((item) => item.status !== 'fail'),
+    checkedAt: new Date().toISOString(),
+    version: status.version || '',
+    items,
+  };
 }
 
 function resolveCorePath() {
@@ -565,6 +679,21 @@ export function apply(ctx, rawConfig) {
       try { payload = JSON.parse(r.body); } catch { sendJson(res, 502, { error: 'bad-core-response' }); return; }
       if (r.status >= 200 && r.status < 300) sendJson(res, r.status, await withQr(payload));
       else sendJson(res, r.status, payload);
+    }),
+  }));
+
+
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/doctor`,
+    auth: 'anonymous',
+    handler: guard(async (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method-not-allowed' }, { allow: 'GET, HEAD' });
+        return;
+      }
+      await waitForCore();
+      sendJson(res, 200, await runDoctor(await coreJson('GET', '/status')));
     }),
   }));
 
