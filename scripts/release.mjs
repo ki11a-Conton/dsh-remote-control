@@ -27,6 +27,10 @@ const version = args.find((a) => !a.startsWith('--'));
 if (!version) { console.error('usage: node scripts/release.mjs <version> [--dry-run]'); process.exit(2); }
 const tag = version.startsWith('v') ? version : `v${version}`;
 
+// The DSH build this release was verified against. Keep it in one place: the
+// release body states it so users can tell whether an update is for them.
+const DSH_TESTED = 'DSH Desktop 44.11.5（DSH 0.4 插件接口）';
+
 // fileURLToPath, not `.pathname`: the checkout path may contain spaces or
 // non-ASCII characters, and `pathname` is still percent-encoded.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -131,7 +135,14 @@ const shortLog = prevTag
   ? sh('git', ['log', '--oneline', `${prevTag}..HEAD`])
   : sh('git', ['log', '--oneline']);
 const fmt = (n) => (n / 1024 / 1024).toFixed(2) + ' MB';
-const body = `## 下载（按平台选择）
+const body = `## 适配的 DSH 版本
+
+- **插件接口**：DSH 0.2.x / 0.3.x / 0.4.x（不写 \`engines.dsh\`，也不绑定 \`@deepseek-ai/dsh*\` peer 依赖，DSH 升级不会把插件判为不兼容）
+- **本次验证**：${DSH_TESTED}——手机入口、设置面板、配对、换票与隧道均已在该版本上实测
+- 从更早的 DSH 升级上来时请同时更新本插件：旧内核在 DSH 升级后可能因登录 Cookie 失效而报错，本版会自动用新票据重新登录
+- 低于 0.2 的 DSH 不在支持范围内；macOS 与 arm64 无预编译内核，需从源码构建
+
+## 下载（按平台选择）
 
 两个平台的预编译内核**都在同一个源码包里**，\`relay.js\` 会按运行平台自动选用。解压后按 [README → 安装](https://github.com/ki11a-Conton/dsh-remote-control/blob/${tag}/README.md#安装) 操作。
 
