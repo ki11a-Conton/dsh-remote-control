@@ -9,7 +9,7 @@ Cloudflare Tunnel 让你**不用公网 IP、不用在路由器开端口**，就�
 ## 1. 它是怎么工作的
 
 ```text
-手机浏览器（蜂窝/Wi-Fi） ── HTTPS ──> https://dsh.example.com（DNS 托管在 Cloudflare，CNAME 指向隧道）
+另一台设备的浏览器（蜂窝/Wi-Fi） ── HTTPS ──> https://dsh.example.com（DNS 托管在 Cloudflare，CNAME 指向隧道）
    └─> Cloudflare 边缘（TLS 终止）
         └─> cloudflared（电脑上的连接器，主动出站，无需公网 IP）
              └─> 127.0.0.1:18765（插件 Rust 内核）──> DSH 网页端
@@ -25,7 +25,7 @@ Cloudflare Tunnel 让你**不用公网 IP、不用在路由器开端口**，就�
 - [ ] 一个**你自己的域名**（推荐），或一个 Cloudflare 认可的免费子域名（见下方说明）
 - [ ] Cloudflare 账号（免费套餐即可）；能修改域名的 DNS nameserver（在域名注册商处）
 - [ ] 电脑安装 `cloudflared`；电脑已按[总览 · 安装插件](README.md#2-所有入口共用安装插件)装好最新版插件，局域网入口已配好
-- [ ] Windows 需 PowerShell 7（示例脚本需要 7.x）；Linux 用 bash；手机浏览器无需安装 Cloudflare App
+- [ ] Windows 需 PowerShell 7（示例脚本需要 7.x）；Linux 用 bash；另一台设备的浏览器无需安装 Cloudflare App
 
 > **关于免费二级域名：** Cloudflare 的 “Add a site” 只接受处于 Public Suffix List（PSL）的域名。免费注册的二级/三级域名常不在 PSL 中，或者服务商不允许改 NS，会提示 “not a registered domain” / 无法激活。**如果你的域名加不进 Cloudflare，就不能走这个渠道**——换一个自己的域名，或改用 Tailscale Funnel / 自建服务器。不要买陌生人的“代托管”域名。
 >
@@ -213,9 +213,9 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 3. **Cloudflare 后台**：Zero Trust → Networks → Tunnels → 你的隧道显示 **Healthy**；DNS 里 `dsh.example.com` 的 CNAME 指向 `<UUID>.cfargotunnel.com` 且已代理。
 4. **日志**：`C:\dsh-remote\logs\cf-tunnel.log` / `cf-run-*.err.log`（或 `/opt/dsh-remote/logs/`）应看到正常注册连接的日志（例如 `Registered tunnel connection`）。Linux 上目录归 root、日志为空但 `active:true` 时见排查表。
 5. **公网测试**：`curl -I https://dsh.example.com/` 应返回 200（配对页）而不是 1033/502/404。
-6. **WebSocket/实时**：手机扫码进入 DSH 后实际打开会话发消息，确认能实时输出（Cloudflare 支持 WebSocket；页面 JS 被优化规则影响时见排查表）。
+6. **WebSocket/实时**：另一台设备的浏览器扫码进入 DSH 后实际打开会话发消息，确认能实时输出（Cloudflare 支持 WebSocket；页面 JS 被优化规则影响时见排查表）。
 
-## 7. 第五步：手机配对
+## 7. 第五步：另一台设备配对
 
 按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **外网入口 · Cloudflare Tunnel**，点刷新后用系统相机扫码（直接打开 `https://dsh.example.com/` 会提示需一次性配对链接，属正常）；配对成功后把地址加入书签；每个入口 Cookie 独立，局域网、Tailscale、Cloudflare、VPS 域名分别配对；建议用蜂窝数据验收。
 
@@ -227,8 +227,8 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 2. 在连接器安装页面复制它给出的安装命令（Windows 是安装服务，Linux 是 `cloudflared service install <token>` 一类命令；以页面显示为准），按提示安装并启动；或在电脑上手动运行它给出的 `cloudflared tunnel run --token <token>`（不建议长期手动，重启会断）。
 3. 在隧道配置里添加 Public hostname：`dsh.example.com` → Service：`http://127.0.0.1:18765`；保存后 Cloudflare 会自动创建 DNS 记录。
 4. 只改插件配置的 `publicBaseUrls`（加 `https://dsh.example.com`，需要的话加 `publicLabels`）；**不要**在 `tunnels` 里再启动一份配置驱动的 cloudflared，也不要重复创建同名路由。
-5. 重启 DSH；面板出现 Cloudflare 入口二维码；手机扫码配对。
-6. 验证：Cloudflare 后台看连接器是否 **Healthy**、`curl -I https://dsh.example.com/` 返回配对页、手机蜂窝扫码后能打开并操作；排查看 Cloudflare 后台和 `cloudflared` 服务日志。区别是：DSH 关闭时 `cloudflared` 服务仍可能在运行，需要单独停它的服务；**没有插件管理的隧道，`tunnel.active` 为 `false` 属正常**，不要用它判断成功/失败。
+5. 重启 DSH；面板出现 Cloudflare 入口二维码；另一台设备的浏览器扫码配对。
+6. 验证：Cloudflare 后台看连接器是否 **Healthy**、`curl -I https://dsh.example.com/` 返回配对页、另一台设备蜂窝扫码后能打开并操作；排查看 Cloudflare 后台和 `cloudflared` 服务日志。区别是：DSH 关闭时 `cloudflared` 服务仍可能在运行，需要单独停它的服务；**没有插件管理的隧道，`tunnel.active` 为 `false` 属正常**，不要用它判断成功/失败。
 
 > 面板 token 等同于隧道凭据，**不要发到聊天/提交到 Git**。不熟悉系统服务时优先用第 5 节的 `config.yml` 方式（示例脚本即按该方式编写）。
 
@@ -260,7 +260,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 | **运行** 隧道能连但 Cloudflare 后台看不到 Healthy | 连接器连接到别的账号/token；账号 zone 不匹配 | 确认 `cloudflared tunnel login` 选对了账号/域名；`cloudflared tunnel list` 看隧道；重新 login 或检查凭据文件；面板 token 方式确认 token 属于该隧道 |
 | **运行** 连接很慢 | Cloudflare 边缘节点/线路；家庭上行；套餐 | 先换网络测试；第三方链路速度不作保证；重要使用可保留局域网或 Tailscale/VPS 作为备用入口 |
 | **运行** 使用 `trycloudflare.com` 临时地址 | quick tunnel 会被限流/每次地址变化 | 不要用于长期；按本手册创建命名隧道并绑定自己的域名 |
-| **应用** 403 / 重定向太多次 | 插件版本旧（早期版本的 iOS/WebKit 问题）；SSL 模式/重定向规则异常；缓存 | 升级到最新版并重启 DSH；清除手机该域名 Cookie 后重扫；Cloudflare SSL/TLS 设为 **Full / Full (strict)**（不要 Flexible）；检查是否有 Page Rules / Redirect Rules / Always Use HTTPS 造成循环；关闭 Rocket Loader/自动压缩测试 |
+| **应用** 403 / 重定向太多次 | 插件版本旧（早期版本的 iOS/WebKit 问题）；SSL 模式/重定向规则异常；缓存 | 升级到最新版并重启 DSH；清除该设备该域名 Cookie 后重扫；Cloudflare SSL/TLS 设为 **Full / Full (strict)**（不要 Flexible）；检查是否有 Page Rules / Redirect Rules / Always Use HTTPS 造成循环；关闭 Rocket Loader/自动压缩测试 |
 | **应用** 页面加载但 JS 报错/无法交互 | Rocket Loader / Auto Minify / WAF 干扰；缓存了旧资源 | 针对该 hostname 关闭 Rocket Loader、Auto Minify；创建 WAF/Bot 跳过规则；清除 Cloudflare 缓存；确认 WebSocket 没被拦截 |
 | **应用** 上传文件失败（413 / 请求体过大） | 第三方入口请求体上限或插件上限 | 大文件改走局域网/自建 VPS；压缩文件；第三方限额以 Cloudflare 当前规则为准；插件上限见 [README → 配置说明](../README.md#配置说明) |
 
@@ -274,7 +274,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 - Cloudflare 终止 TLS，能接触请求内容（与 Tailscale Funnel 类似）；Cloudflare 账号请开启 2FA。
 - 保护好这些文件，**不要提交到 Git、不要发聊天**：`.cloudflared/cert.pem`（账号级证书）、`.cloudflared/<UUID>.json`（隧道凭据）、Zero Trust 面板的 connector token。面板 token 与凭据泄露后别人可以用你的隧道接入；泄露时立刻在 Cloudflare 后台删除/重建隧道或轮换 token。
 - 不要给隧道配置其它端口/其它本地服务；`config.yml` 只保留 `dsh.example.com -> http://127.0.0.1:18765` 和兜底 404。
-- 想再加一层保护可启用 **Cloudflare Access**（Zero Trust → Access → Applications），但需要额外登录流程；启用前先确认手机端能完成 Access + DSH 两步配对。不是必须。
+- 想再加一层保护可启用 **Cloudflare Access**（Zero Trust → Access → Applications），但需要额外登录流程；启用前先确认另一台设备的浏览器能完成 Access + DSH 两步配对。不是必须。
 - 免费子域名/合租域名可能被原持有人回收或修改 DNS；长期使用建议自己买域名并把 NS 放在自己的 Cloudflare 账号下。
 
 ## 12. 给 AI Agent 的执行清单（Cloudflare Tunnel）
@@ -287,8 +287,8 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 4. 先盘点、再创建/复用：`cloudflared tunnel list`；查看现有 `.cloudflared/config.yml` 以及插件配置里已有的 `tunnelScript`/`tunnels`。已有隧道时只有确认它没承载其它服务且用户同意才复用；不要删除或修改无关隧道。`cloudflared tunnel route dns <隧道> <主机名>` 若记录已存在，先核对归属，冲突时优先换专用子域名，不要直接删旧记录；记下 UUID 与 credentials JSON 路径。
 5. 写配置（默认路径只在文件不存在或仅服务本入口时使用）：已有 `.cloudflared/config.yml` 且含其它 hostname 时先备份，把本入口写入独立文件（如 `dsh-remote-config.yml`），并修改复制后脚本的默认配置路径（Windows ps1 的 `param()` 中 `-ConfigPath` 默认值；Linux sh 的 `CF_CONFIG` 默认值或 `DSH_CF_CONFIG` 环境变量；插件只传 `-ParentPid`）；或保留原 `ingress` 项，仅追加本入口并保持最后一条 `http_status:404`。从零开始时写 `tunnel: <UUID>`、`credentials-file`、`ingress`（本入口 + `http_status:404`），确认 YAML 缩进/引号，可先手动 `cloudflared tunnel --config <path> run` 验证注册连接后停止。
 6. 复制 `examples/start-cloudflare-tunnel.ps1`/`.sh` 到固定路径（Windows `C:\dsh-remote\`、Linux `/opt/dsh-remote/` 并 chown 给运行 DSH 的用户，确认该用户能写 `logs/`）；确认脚本默认配置路径与第 5 步一致。先完全退出 DSH、备份插件配置，合并 `publicBaseUrls`、`publicLabels` 和 `tunnels` 项：已有 `tunnelScript` 时不覆盖，把 Cloudflare 作为新项追加进 `tunnels`；没有其它隧道时可用 `tunnels` 新项，或用 `tunnelScript` + `tunnelPwsh`；Windows JSON 路径双反斜杠，校验 JSON，重启 DSH。
-7. 验证：命名隧道（config.yml，插件管理）需 `tunnels[].active: true` **且**日志有 `Registered tunnel connection`、Cloudflare 后台 Healthy、`curl -I https://<主机名>/` 返回 2xx；Token 服务模式没有 `tunnels[].active`（`tunnel.active` 为 `false` 正常），查 Cloudflare 后台 Healthy、DNS/公网 URL、手机；`active:true` 但日志为空（尤其 Linux）先查脚本目录/logs 属主与写权限；失败按错误码（1033/502/1016/404）定位，不要反复重建隧道。
-8. 手机蜂窝数据下扫面板 Cloudflare 入口二维码；首次在该主机名配对时确认 `devices` 增加；只撤销测试设备；提醒用户每个入口分别配对。
+7. 验证：命名隧道（config.yml，插件管理）需 `tunnels[].active: true` **且**日志有 `Registered tunnel connection`、Cloudflare 后台 Healthy、`curl -I https://<主机名>/` 返回 2xx；Token 服务模式没有 `tunnels[].active`（`tunnel.active` 为 `false` 正常），查 Cloudflare 后台 Healthy、DNS/公网 URL、另一台设备的浏览器；`active:true` 但日志为空（尤其 Linux）先查脚本目录/logs 属主与写权限；失败按错误码（1033/502/1016/404）定位，不要反复重建隧道。
+8. 另一台设备的浏览器用蜂窝数据下扫面板 Cloudflare 入口二维码；首次在该主机名配对时确认 `devices` 增加；只撤销测试设备；提醒用户每个入口分别配对。
 9. 汇报域名、配对方式、维护（电脑在线/DSH/cloudflared）、隧道状态与日志证据、凭据文件位置（不输出内容）、如何关闭/删除本次入口、备份路径；不要在公开场合泄露凭据；没有实际验证不要声称可用。
 
 **回退/卸载**：完全退出 DSH → 从配置移除本次新增的 `tunnels` 项/`tunnelScript`（原有主隧道恢复原配置/备份）、`publicBaseUrls` 中的域名和 `publicLabels` → 重启 DSH；删除本次复制/修改的脚本副本（复用了脚本则恢复备份）。Cloudflare 侧只清理**本次部署新建且无其它 ingress 的隧道/主机名**：复用隧道时只移除本入口的 ingress 与对应 DNS（原本不属于你创建的主机名/记录不要删）；删除前确认没有其它服务/记录依赖，并先备份 config.yml 与 Cloudflare DNS 记录；不要删除与本次隧道无关的 Cloudflare 记录或用户其它隧道。
