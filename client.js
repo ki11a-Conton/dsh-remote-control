@@ -1,16 +1,16 @@
 /**
- * dsh-plugin-phone-remote — browser half.
+ * dsh-remote-control — browser half.
  *
  * Adds a "Remote Control" settings section on the desktop page. The section
  * reads the host routes under /__remote_control__/ and renders, per entry, the
  * pairing QR code, the full pairing link with a copy button and its expiry,
  * then the access code, paired devices (removal asks for confirmation in a
  * host Modal) and the on-disk config/state paths. Copy follows the host's
- * locale (zh / en, tracking <html lang>). On phone pages (served through the
- * proxy) the section is not registered: the phone does not need the admin
+ * locale (zh / en, tracking <html lang>). On remote pages (served through the
+ * proxy) the section is not registered: remote devices do not need the admin
  * surface.
  *
- * The module itself IS served to phone pages (it ships as top-level code in
+ * The module itself IS served to remote pages (it ships as top-level code in
  * the host's /plugins/?? combo), which is what lets the file-preview
  * compatibility layer below run there. Only the settings section is
  * desktop-only.
@@ -43,7 +43,7 @@
  * reach it. `installDshWorkerCompat` does that wrapping, and only on engines
  * that were missing at least one API above.
  */
-(function installDshPhoneRemoteBrowserCompat() {
+(function installDshRemoteControlBrowserCompat() {
   'use strict';
 
   /**
@@ -614,7 +614,7 @@
    */
   function installDshWorkerCompat(g) {
     var NativeWorker = g.Worker;
-    if (typeof NativeWorker !== 'function' || NativeWorker.__dshPhoneRemoteCompat) return;
+    if (typeof NativeWorker !== 'function' || NativeWorker.__dshRemoteControlCompat) return;
     var workerPrelude = '(' + installDshLegacyApis.toString() + ')(self);\n';
 
     function readBlobSource(url) {
@@ -666,7 +666,7 @@
     }
     CompatWorker.prototype = NativeWorker.prototype;
     try { Object.setPrototypeOf(CompatWorker, NativeWorker); } catch (ignore) { /* ignore */ }
-    CompatWorker.__dshPhoneRemoteCompat = true;
+    CompatWorker.__dshRemoteControlCompat = true;
     try {
       Object.defineProperty(g, 'Worker', { value: CompatWorker, writable: true, enumerable: false, configurable: true });
     } catch (err) {
@@ -701,23 +701,23 @@
   if (!root) return;
   var apisChanged = false;
   try { apisChanged = installDshLegacyApis(root) === true; } catch (err) {
-    try { console.warn('[phone-remote] legacy API compatibility failed', err); } catch (ignore) { /* ignore */ }
+    try { console.warn('[remote-control] legacy API compatibility failed', err); } catch (ignore) { /* ignore */ }
   }
   try { installDshUrlCompat(root); } catch (err) {
-    try { console.warn('[phone-remote] URL compatibility failed', err); } catch (ignore) { /* ignore */ }
+    try { console.warn('[remote-control] URL compatibility failed', err); } catch (ignore) { /* ignore */ }
   }
   if (apisChanged) {
     try { installDshWorkerCompat(root); } catch (err) {
-      try { console.warn('[phone-remote] module Worker compatibility failed', err); } catch (ignore) { /* ignore */ }
+      try { console.warn('[remote-control] module Worker compatibility failed', err); } catch (ignore) { /* ignore */ }
     }
   }
   try { installPdfCanvasBudget(root); } catch (err) {
-    try { console.warn('[phone-remote] pdf canvas budget failed', err); } catch (ignore) { /* ignore */ }
+    try { console.warn('[remote-control] pdf canvas budget failed', err); } catch (ignore) { /* ignore */ }
   }
 })();
 
 window.__ModuleLoader__.load({
-  id: 'dsh-plugin-phone-remote',
+  id: 'dsh-remote-control',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -733,6 +733,7 @@ window.__ModuleLoader__.load({
     let HostTag = null;
     let HostStateDot = null;
     let HostSwitch = null;
+    let HostSegmentedControl = null;
     try {
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
       if (primitives && primitives.Button) HostButton = primitives.Button;
@@ -740,8 +741,9 @@ window.__ModuleLoader__.load({
       if (primitives && primitives.Tag) HostTag = primitives.Tag;
       if (primitives && primitives.StateDot) HostStateDot = primitives.StateDot;
       if (primitives && primitives.Switch) HostSwitch = primitives.Switch;
+      if (primitives && primitives.SegmentedControl) HostSegmentedControl = primitives.SegmentedControl;
     } catch (err) {
-      try { console.warn('[phone-remote] host primitives unavailable', err); } catch (ignore) { /* ignore */ }
+      try { console.warn('[remote-control] host primitives unavailable', err); } catch (ignore) { /* ignore */ }
     }
 
     // Read-only capsule facts (the device count) are the host's Tag, so they
@@ -763,6 +765,18 @@ window.__ModuleLoader__.load({
         ? h(HostStateDot, { state: props.on ? 'done' : 'idle', size: 10 })
         : h('span', { className: 'rc-dot-fallback', 'data-on': props.on ? '1' : '0', 'aria-hidden': 'true' });
       return h('span', { className: 'rc-status' + (props.on ? '' : ' is-off'), role: 'status' }, dot, h('span', null, props.children));
+    }
+
+    // Host StateDot states are done / warning / error / idle; our checks map
+    // ok -> done, warn -> warning, fail -> error so colour, size and geometry
+    // match the rest of DSH. Fallback keeps the same palette without the host.
+    function RcStateDot(props) {
+      if (HostStateDot) return h(HostStateDot, { state: props.state, size: props.size || 10 });
+      return h('span', {
+        className: 'rc-dot-fallback rc-dot-fallback-state',
+        'data-state': props.state,
+        'aria-hidden': 'true',
+      });
     }
 
     function RcButton(props) {
@@ -811,8 +825,8 @@ window.__ModuleLoader__.load({
     const DICT = {
       zh: {
         navTitle: '远程控制',
-        title: '手机远程控制',
-        subtitle: '用手机浏览器访问这台电脑上的 DSH。',
+        title: '远程控制',
+        subtitle: '从另一台设备的浏览器远程访问这台电脑上的 DSH。',
         statusOn: '运行中',
         statusOff: '未运行',
         loading: '读取中…',
@@ -839,18 +853,51 @@ window.__ModuleLoader__.load({
         pairedOn: '配对于 {date}',
         lastUsed: '最近使用 {time}',
         codeLoginOff: '访问码登录已关闭，请扫码配对。',
-        emptyAddresses: '没有手机可达的地址。请检查配置里的 bind 和 publicBaseUrl。',
+        emptyAddresses: '没有可用的访问地址。请检查配置里的 bind 和 publicBaseUrl。',
         multiEntryHint: '出门在外用外网入口；同一 Wi-Fi 用局域网入口。',
         filesTitle: '文件',
         powerTitle: '电源',
-        diagTitle: '连接诊断',
-        diagHint: '检查 DSH 网页服务、局域网入口、配对状态与各个公网入口。',
+        diagTitle: '连通性',
+        diagHint: '检查 DSH 网页服务、局域网入口、配对状态、公网入口与保持唤醒。',
         diagRun: '运行诊断',
         diagRerun: '重新检查',
         diagBusy: '检查中…',
         diagFailed: '诊断失败：{error}',
         diagEmpty: '还没有诊断结果。',
         diagOk: '全部通过',
+        diagWarn: '{count} 项需注意',
+        diagFail: '{count} 项异常',
+        diagStateOk: '正常',
+        diagStateWarn: '注意',
+        diagStateFail: '异常',
+        diagItems: {
+          'upstream.ok': { title: 'DSH 网页服务', detail: '可访问（需登录）· {ms} ms' },
+          'upstream.missing': { title: 'DSH 网页服务', detail: '没有可用的上游地址', hint: '重启 DSH；如果仍为空，确认插件随 DSH 启动' },
+          'upstream.fail': { title: 'DSH 网页服务', detail: '连不上 {target}（{error}）', hint: 'DSH 可能已退出或换了端口；重启 DSH 后重试' },
+          'lan.ok': { title: '局域网入口', detail: '{target} · {ms} ms' },
+          'lan.missing': { title: '局域网入口', detail: '没有发现可用的局域网地址', hint: '检查电脑是否连着局域网，或把 bind 改成具体的网卡 IP' },
+          'lan.http': { title: '局域网入口', detail: '{target} 返回 HTTP {status}', hint: '端口被其它程序占用？重启 DSH 让插件重新选端口' },
+          'lan.fail': { title: '局域网入口', detail: '连不上 {target}（{error}）', hint: '检查 Windows 防火墙是否放行该端口的专用网络，或访问设备是否在同一局域网' },
+          'pairing.ok': { title: '配对状态', detail: '已配对 {count} 台设备 · {code}' },
+          'pairing.empty': { title: '配对状态', detail: '还没有设备完成配对', hint: '用另一台设备扫面板上的二维码，或在局域网入口输入访问码' },
+          'tunnel.ok': { title: '公网隧道 · {name}', detail: '运行中' },
+          'tunnel.stopped': { title: '公网隧道 · {name}', detail: '未运行', hint: '在面板刷新或重启 DSH；看脚本同目录的 logs/ 是否可写' },
+          'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
+          'public.http': { title: '{label}', detail: '返回 HTTP {status} · {ms} ms', hint: '隧道已通但没打到插件：确认隧道目标是本机 127.0.0.1 的插件端口' },
+          'public.timeout': { title: '{label}', detail: '探测超时（{ms} ms）', hint: '公网链路较慢或 IPv6 优先导致：换一个网络再试一次；局域网正常时可先不管' },
+          'public.fail': { title: '{label}', detail: '不可达（{error}）', hint: '公网入口没通：检查隧道进程、域名解析与证书；局域网正常时优先用局域网入口' },
+          'public.missing': { title: '公网入口', status: 'warn', detail: '没有配置公网入口', hint: '只在局域网用可以忽略；出门使用请配置 Tailscale Funnel / Cloudflare / 自建服务器' },
+          'awake.inactive': { title: '保持电脑唤醒', detail: '开关已打开但没有持有电源请求', hint: '在面板把开关关一下再打开；电池供电时系统可能撤销' },
+        },
+        diagAccessOn: '访问码已启用',
+        diagAccessOff: '访问码已关闭',
+        fab: '远程',
+        sheetTitle: '远程访问',
+        sheetLayout: '布局',
+        sheetAuto: '自动重排',
+        sheetDesktop: '桌面布局',
+        sheetLayoutHint: '自动重排适合大多数情况；桌面布局按 1280 宽显示，需要双指缩放。',
+        sheetReconnect: '重新连接',
         configLabel: '配置文件',
         stateLabel: '状态文件',
         localOnly: '此页面仅在本机可见。',
@@ -869,8 +916,8 @@ window.__ModuleLoader__.load({
       },
       en: {
         navTitle: 'Remote Control',
-        title: 'Phone remote control',
-        subtitle: 'Access DSH on this computer from your phone browser.',
+        title: 'Remote Control',
+        subtitle: "Access DSH on this computer remotely from another device's browser.",
         statusOn: 'Running',
         statusOff: 'Stopped',
         loading: 'Loading…',
@@ -897,18 +944,51 @@ window.__ModuleLoader__.load({
         pairedOn: 'Paired {date}',
         lastUsed: 'Last used {time}',
         codeLoginOff: 'Access-code sign-in is off. Scan a QR code to pair instead.',
-        emptyAddresses: 'No address your phone can reach. Check bind and publicBaseUrl in the config.',
+        emptyAddresses: 'No reachable address. Check bind and publicBaseUrl in the config.',
         multiEntryHint: 'Use the public entry when away; the LAN entry works on the same Wi-Fi.',
         filesTitle: 'Files',
         powerTitle: 'Power',
         diagTitle: 'Connectivity',
-        diagHint: 'Checks the DSH web service, the LAN entry, pairing and every public entry.',
+        diagHint: 'Checks the DSH web service, the LAN entry, pairing, public entries and keep-awake.',
         diagRun: 'Run diagnosis',
         diagRerun: 'Check again',
         diagBusy: 'Checking…',
         diagFailed: "Diagnosis failed: {error}",
         diagEmpty: 'No results yet.',
         diagOk: 'All checks passed',
+        diagWarn: '{count} to check',
+        diagFail: '{count} failed',
+        diagStateOk: 'OK',
+        diagStateWarn: 'Note',
+        diagStateFail: 'Failed',
+        diagItems: {
+          'upstream.ok': { title: 'DSH web service', detail: 'Reachable (sign-in required) · {ms} ms' },
+          'upstream.missing': { title: 'DSH web service', detail: 'No upstream address', hint: 'Restart DSH; if it stays empty, check that the plugin starts with DSH' },
+          'upstream.fail': { title: 'DSH web service', detail: "Can't reach {target} ({error})", hint: 'DSH may have exited or changed ports; restart DSH and try again' },
+          'lan.ok': { title: 'LAN entry', detail: '{target} · {ms} ms' },
+          'lan.missing': { title: 'LAN entry', detail: 'No reachable LAN address', hint: 'Check that this computer is on a LAN, or set bind to a specific network interface IP' },
+          'lan.http': { title: 'LAN entry', detail: '{target} returned HTTP {status}', hint: 'Another program may hold the port; restart DSH so the plugin picks a new one' },
+          'lan.fail': { title: 'LAN entry', detail: "Can't reach {target} ({error})", hint: 'Check that Windows Firewall allows the port on the private network, or that the device is on the same LAN' },
+          'pairing.ok': { title: 'Pairing', detail: '{count} paired device(s) · {code}' },
+          'pairing.empty': { title: 'Pairing', detail: 'No device paired yet', hint: 'Scan the QR code from the other device, or enter the access code on the LAN entry' },
+          'tunnel.ok': { title: 'Public tunnel · {name}', detail: 'Running' },
+          'tunnel.stopped': { title: 'Public tunnel · {name}', detail: 'Not running', hint: 'Refresh the panel or restart DSH; check that logs/ beside the script is writable' },
+          'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
+          'public.http': { title: '{label}', detail: 'Returned HTTP {status} · {ms} ms', hint: "The tunnel is up but didn't reach the plugin: point it at the plugin port on 127.0.0.1" },
+          'public.timeout': { title: '{label}', detail: 'Probe timed out ({ms} ms)', hint: 'Slow public path or IPv6 preference: try again on cellular; ignore if LAN works' },
+          'public.fail': { title: '{label}', detail: 'Unreachable ({error})', hint: "The public entry isn't working: check the tunnel, DNS and certificate; use the LAN entry when it works" },
+          'public.missing': { title: 'Public entry', status: 'warn', detail: 'No public entry configured', hint: 'Ignore if you only use LAN; for away use, configure Tailscale Funnel / Cloudflare / a self-hosted server' },
+          'awake.inactive': { title: 'Keep this computer awake', detail: "On, but doesn't hold a power request", hint: 'Turn the switch off and on again in the panel; the system may revoke it on battery' },
+        },
+        diagAccessOn: 'access code on',
+        diagAccessOff: 'access code off',
+        fab: 'Remote',
+        sheetTitle: 'Remote access',
+        sheetLayout: 'Layout',
+        sheetAuto: 'Reflow',
+        sheetDesktop: 'Desktop',
+        sheetLayoutHint: 'Reflow fits most screens; Desktop renders at 1280 px, pinch to zoom.',
+        sheetReconnect: 'Reconnect',
         configLabel: 'Config file',
         stateLabel: 'State file',
         localOnly: 'This page is visible on this computer only.',
@@ -975,6 +1055,59 @@ window.__ModuleLoader__.load({
       return label.split(' · ').map(function (part) { return EN_LABEL_PARTS[part] || part; }).join(' · ');
     }
 
+    // The host returns language-neutral diagnosis items ({ code, status, params });
+    // the dictionary above turns them into the panel's sentences. Unknown codes
+    // pass through rather than rendering empty rows.
+    function fillTemplate(template, params) {
+      if (!template) return '';
+      return String(template).replace(/\{(\w+)\}/g, function (match, name) {
+        return params && name in params ? String(params[name]) : match;
+      });
+    }
+
+    function diagnosisView(lang, item) {
+      const code = item && item.code ? String(item.code) : '';
+      const table = (DICT[lang] && DICT[lang].diagItems) || {};
+      const entry = table[code] || DICT.en.diagItems[code];
+      const params = Object.assign({}, (item && item.params) || {});
+      if (code === 'pairing.ok' && 'accessCode' in params) {
+        params.code = translate(lang, params.accessCode ? 'diagAccessOn' : 'diagAccessOff');
+      }
+      if (!entry) {
+        return {
+          status: (item && item.status) || 'warn',
+          title: code || '—',
+          detail: params.detail ? String(params.detail) : '',
+          hint: '',
+        };
+      }
+      // Entry labels come from the core in the default (Chinese) wording; map
+      // the same words the Connection tabs map so an English UI stays English
+      // for public entries too.
+      if (typeof params.label === 'string') params.label = entryLabel(params.label, '', lang);
+      return {
+        status: (item && item.status) || 'ok',
+        title: fillTemplate(entry.title, params),
+        detail: fillTemplate(entry.detail, params),
+        hint: fillTemplate(entry.hint, params),
+      };
+    }
+
+    function diagnosisSummary(lang, data) {
+      const items = (data && Array.isArray(data.items)) ? data.items : [];
+      const failed = items.filter(function (i) { return i.status === 'fail'; }).length;
+      const warned = items.filter(function (i) { return i.status === 'warn'; }).length;
+      if (failed > 0) return { tone: 'danger', label: translate(lang, 'diagFail', { count: failed }) };
+      if (warned > 0) return { tone: 'warning', label: translate(lang, 'diagWarn', { count: warned }) };
+      return { tone: 'success', label: translate(lang, 'diagOk') };
+    }
+
+    function diagnosisStateLabel(lang, status) {
+      if (status === 'fail') return translate(lang, 'diagStateFail');
+      if (status === 'warn') return translate(lang, 'diagStateWarn');
+      return translate(lang, 'diagStateOk');
+    }
+
     function pad2(n) { return n < 10 ? '0' + n : String(n); }
     function clockOf(d) { return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
     function dayStart(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
@@ -1025,6 +1158,8 @@ window.__ModuleLoader__.load({
 /* Header rhythm mirrors the host's own Remote connection settings card:
    a 16px title, a 6px gap, then a 14px tertiary intro. */
 .rc-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+/* The plugin detail page already shows the title, description and status tag. */
+[data-plugin-detail] [data-plugin-config] .rc-head[data-rc-settings-only='1'] { display: none; }
 .rc-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rc-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 /* Same rhythm as the host plugin rows' StateDot + label (gap 6, 12.5/18). */
@@ -1032,6 +1167,11 @@ window.__ModuleLoader__.load({
 .rc-dot-fallback { position: relative; display: inline-block; flex: none; width: 10px; height: 10px; }
 .rc-dot-fallback::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
 .rc-dot-fallback[data-on='1']::after { background: var(--dsw-alias-state-success-primary); }
+.rc-dot-fallback-state { flex: none; display: inline-block; position: relative; width: 10px; height: 10px; }
+.rc-dot-fallback-state::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
+.rc-dot-fallback-state[data-state='done']::after { background: var(--dsw-alias-state-success-primary); }
+.rc-dot-fallback-state[data-state='warning']::after { background: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-dot-fallback-state[data-state='error']::after { background: var(--dsw-alias-state-error-primary); }
 .rc-sub { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 .rc-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; border: 0.5px solid var(--dsw-alias-settings-card-stroke); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); }
 .rc-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 36px; }
@@ -1044,6 +1184,8 @@ window.__ModuleLoader__.load({
 .rc-tag-fallback[data-tone='outline'] { border: 0.5px solid var(--dsw-alias-border-l4); color: var(--dsw-alias-label-tertiary); }
 .rc-tag-fallback[data-tone='neutral'] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
 .rc-tag-fallback[data-tone='success'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); color: var(--dsw-alias-state-success-primary); }
+.rc-tag-fallback[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 12%, transparent); color: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-tag-fallback[data-tone='danger'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); color: var(--dsw-alias-state-error-primary); }
 .rc-copy { min-width: 96px; }
 .rc-danger { color: var(--dsw-alias-state-error-primary); }
 .rc-btn-fallback { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }
@@ -1092,12 +1234,13 @@ window.__ModuleLoader__.load({
 .rc-diag-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .rc-diag-item:first-child { border-top: 0; padding-top: 0; }
 .rc-diag-item:last-child { padding-bottom: 0; }
-.rc-diag-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); }
-.rc-diag-item[data-state='ok'] .rc-diag-dot { background: var(--dsw-alias-state-success-primary); }
-.rc-diag-item[data-state='warn'] .rc-diag-dot { background: var(--dsw-alias-state-warning-primary, #c98a00); }
-.rc-diag-item[data-state='fail'] .rc-diag-dot { background: var(--dsw-alias-state-error-primary); }
-.rc-diag-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rc-diag-title { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-diag-item > .rc-dot-fallback-state { margin-top: 5px; }
+.rc-diag-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rc-diag-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-diag-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rc-diag-state { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; }
+.rc-diag-name { font-weight: 500; }
+.rc-diag-detail { color: var(--dsw-alias-label-secondary); }
 .rc-diag-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
 
 /* A setting row inside a card (not a card head): same left text / right
@@ -1138,7 +1281,7 @@ window.__ModuleLoader__.load({
         }
         style.textContent = PANEL_CSS;
       } catch (err) {
-        try { console.warn('[phone-remote] panel styles failed', err); } catch (ignore) { /* ignore */ }
+        try { console.warn('[remote-control] panel styles failed', err); } catch (ignore) { /* ignore */ }
       }
     }
 
@@ -1298,7 +1441,7 @@ window.__ModuleLoader__.load({
         } catch (err) { setNote(tx('copyFailed')); }
       }
 
-      const title = h('div', { className: 'rc-head' },
+      const title = h('div', { className: 'rc-head', 'data-rc-settings-only': '1' },
         h('div', { className: 'rc-title-row' },
           h('h2', { className: 'rc-title' }, tx('title')),
           status ? h(RcStatus, { on: !!status.running }, status.running ? tx('statusOn') : tx('statusOff')) : null,
@@ -1347,18 +1490,38 @@ window.__ModuleLoader__.load({
             const url = current && current.url ? current.url : '';
             const key = 'addr-' + (current.address || index);
             const label = entryLabel(current.label, current.address, lang);
-            const tabs = addresses.map(function (a, i) {
-              const tabLabel = entryLabel(a.label, a.address, lang).split(' · ').pop();
-              return h('button', {
-                type: 'button', key: 'tab-' + (a.address || i),
-                className: 'rc-tab' + (i === index ? ' is-on' : ''),
-                role: 'tab', 'aria-selected': i === index ? 'true' : 'false',
-                onClick: function () { setEntryIndex(i); },
-              }, tabLabel);
-            });
+            const entryTabs = addresses.length > 1
+              ? (function () {
+                const options = addresses.map(function (a, i) {
+                  return { value: 'entry-' + i, label: entryLabel(a.label, a.address, lang).split(' · ').pop() };
+                });
+                if (HostSegmentedControl) {
+                  return h(HostSegmentedControl, {
+                    id: 'rc-entry', label: tx('scanTitle'),
+                    value: 'entry-' + index,
+                    options: options,
+                    onChange: function (next) {
+                      const i = parseInt(String(next).slice('entry-'.length), 10);
+                      if (Number.isFinite(i)) setEntryIndex(i);
+                    },
+                    className: 'rc-tabs',
+                  });
+                }
+                return h('div', { className: 'rc-tabs', role: 'tablist', 'aria-label': tx('scanTitle') },
+                  options.map(function (o, i) {
+                    return h('button', {
+                      type: 'button', key: o.value,
+                      className: 'rc-tab' + (i === index ? ' is-on' : ''),
+                      role: 'tab', 'aria-selected': i === index ? 'true' : 'false',
+                      onClick: function () { setEntryIndex(i); },
+                    }, o.label);
+                  }));
+              })()
+              : null;
             return h(React.Fragment, null,
-              h('div', { className: 'rc-tabs', role: 'tablist', 'aria-label': tx('scanTitle') }, tabs),
+              entryTabs,
               h('div', { className: 'rc-entry' },
+                addresses.length === 1 ? h('p', { className: 'rc-entry-name' }, label) : null,
                 h('div', { className: 'rc-qr', role: 'img', 'aria-label': label },
                   current.qrSvg
                     ? h('div', { dangerouslySetInnerHTML: { __html: current.qrSvg } })
@@ -1422,10 +1585,11 @@ window.__ModuleLoader__.load({
       );
 
       const diagItems = diag.data && Array.isArray(diag.data.items) ? diag.data.items : [];
+      const diagSummary = diag.data ? diagnosisSummary(lang, diag.data) : null;
       const diagCard = h('section', { className: 'rc-card', 'aria-label': tx('diagTitle') },
         h('div', { className: 'rc-card-head' },
           h('h3', { className: 'rc-card-title' }, tx('diagTitle')),
-          diag.data && diag.data.ok ? h(RcTag, { tone: 'success', className: 'rc-count' }, tx('diagOk')) : null,
+          diagSummary ? h(RcTag, { tone: diagSummary.tone }, diagSummary.label) : null,
           h('div', { className: 'rc-card-actions' },
             h(RcButton, { variant: 'outline', onClick: runDiagnosis, disabled: diag.busy }, diag.busy ? tx('diagBusy') : (diag.data ? tx('diagRerun') : tx('diagRun'))),
           ),
@@ -1436,11 +1600,19 @@ window.__ModuleLoader__.load({
         diagItems.length === 0
           ? (diag.data ? h('p', { className: 'rc-hint' }, tx('diagEmpty')) : null)
           : h('ul', { className: 'rc-diag' }, diagItems.map(function (item) {
-            return h('li', { className: 'rc-diag-item', key: item.id, 'data-state': item.status },
-              h('span', { className: 'rc-diag-dot', 'aria-hidden': 'true' }),
+            const view = diagnosisView(lang, item);
+            const stateName = diagnosisStateLabel(lang, view.status);
+            return h('li', { className: 'rc-diag-item', key: item.id, 'data-state': view.status },
+              h(RcStateDot, { state: view.status === 'fail' ? 'error' : view.status === 'warn' ? 'warning' : 'done' }),
               h('div', { className: 'rc-diag-body' },
-                h('div', { className: 'rc-diag-title' }, (item.title || '') + (item.detail ? ' · ' + item.detail : '')),
-                item.hint ? h('div', { className: 'rc-diag-hint' }, item.hint) : null,
+                h('div', { className: 'rc-diag-title' },
+                  h('span', { className: 'rc-diag-main' },
+                    h('span', { className: 'rc-diag-name' }, view.title),
+                    view.detail ? h('span', { className: 'rc-diag-detail' }, ' · ' + view.detail) : null,
+                  ),
+                  h('span', { className: 'rc-diag-state' }, stateName),
+                ),
+                view.hint ? h('div', { className: 'rc-diag-hint' }, view.hint) : null,
               ),
             );
           })),
@@ -1548,10 +1720,10 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // ---- phone: a folder picker the phone can actually answer --------------
+    // ---- remote: a folder picker a remote browser can actually answer ------
     // On a desktop profile DSH's directory picker is the native OS dialog: the
-    // dialog opens on the desktop and the phone can never choose. On phone
-    // pages we therefore replace directoryPicker.pick() with a folder browser
+    // dialog opens on the desktop and a remote browser can never choose. On
+    // remote pages we therefore replace directoryPicker.pick() with a folder browser
     // backed by the plugin's own host route (/__remote_control__/dirs). The
     // chosen absolute host path goes back to DSH's ordinary "add workspace"
     // flow, which calls workspace.create({ path }) as usual.
@@ -1588,8 +1760,8 @@ window.__ModuleLoader__.load({
       tooMany: 'Too many entries; showing the first 1000',
     };
 
-    function phoneListDirs(target) {
-      return fetch('/__phone_remote__/dirs', {
+    function listHostDirs(target) {
+      return fetch('/__remote_ui__/dirs', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
         body: JSON.stringify({ path: target || '' }),
@@ -1603,7 +1775,7 @@ window.__ModuleLoader__.load({
       }));
     }
 
-    function openPhoneDirectoryPicker() {
+    function openHostDirectoryPicker() {
       return new Promise((resolve) => {
         const doc = document;
         let settled = false;
@@ -1625,7 +1797,7 @@ window.__ModuleLoader__.load({
         const overlay = node('div', 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.45);display:flex;align-items:stretch;justify-content:center;padding:12px;box-sizing:border-box;');
         overlay.setAttribute('role', 'dialog');
         overlay.setAttribute('aria-modal', 'true');
-        overlay.setAttribute('data-dsh-phone-dir-picker', '1');
+        overlay.setAttribute('data-dsh-remote-dir-picker', '1');
 
         const panel = node('div', 'display:flex;flex-direction:column;width:100%;max-width:560px;max-height:100%;background:#fff;color:#111;border-radius:12px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.35);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;');
 
@@ -1690,11 +1862,11 @@ window.__ModuleLoader__.load({
             crumbs.appendChild(b);
             if (index < crumbList.length - 1) crumbs.appendChild(node('span', 'padding:2px 0;color:#999;', '/'));
           });
-          const oldRoots = panel.querySelector('[data-dsh-phone-dir-roots]');
+          const oldRoots = panel.querySelector('[data-dsh-remote-dir-roots]');
           if (oldRoots) oldRoots.remove();
           if (Array.isArray(data.roots) && data.roots.length > 0) {
             const rootsRow = node('div', 'display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px;font-size:12px;');
-            rootsRow.setAttribute('data-dsh-phone-dir-roots', '1');
+            rootsRow.setAttribute('data-dsh-remote-dir-roots', '1');
             rootsRow.appendChild(node('span', 'color:#666;padding:4px 0;', PICKER_TEXT.drives + ':'));
             data.roots.forEach((root) => {
               const rb = node('button', 'border:1px solid rgba(0,0,0,.15);border-radius:6px;background:#f5f5f5;color:#111;font:inherit;font-size:12px;padding:4px 8px;', root);
@@ -1727,7 +1899,7 @@ window.__ModuleLoader__.load({
           const mine = ++seq;
           status.style.color = '#555';
           status.textContent = PICKER_TEXT.loading;
-          phoneListDirs(target).then((data) => {
+          listHostDirs(target).then((data) => {
             if (settled || mine !== seq) return;
             render(data);
           }, (error) => {
@@ -1741,23 +1913,23 @@ window.__ModuleLoader__.load({
       });
     }
 
-    function installPhoneDirectoryPicker(ctx) {
+    function installHostDirectoryPicker(ctx) {
       try {
 
         const run = (inner) => {
           try {
 
             const ns = inner.remote && inner.remote.directoryPicker;
-            if (!ns || ns.__dshPhonePickerInstalled) return;
+            if (!ns || ns.__dshRemotePickerInstalled) return;
             const patch = (name, fn) => {
               try {
                 Object.defineProperty(ns, name, { configurable: true, enumerable: true, writable: true, value: fn });
               } catch { try { ns[name] = fn; } catch { /* ignore */ } }
             };
-            patch('pick', () => openPhoneDirectoryPicker());
-            ns.__dshPhonePickerInstalled = true;
+            patch('pick', () => openHostDirectoryPicker());
+            ns.__dshRemotePickerInstalled = true;
           } catch (err) {
-            try { console.warn('[phone-remote] phone directory picker failed', err); } catch { /* ignore */ }
+            try { console.warn('[remote-control] remote directory picker failed', err); } catch { /* ignore */ }
           }
         };
         if (typeof ctx.inject === 'function') {
@@ -1766,24 +1938,24 @@ window.__ModuleLoader__.load({
           run(ctx);
         }
       } catch (err) {
-        try { console.warn('[phone-remote] phone directory picker install failed', err); } catch { /* ignore */ }
+        try { console.warn('[remote-control] remote directory picker install failed', err); } catch { /* ignore */ }
       }
     }
 
     // ------------------------------------------------------------------
-    // Phone experience: mobile layout, layout switch, diagnostics, reconnect
+    // Remote experience: compact layout, layout switch, diagnostics, reconnect
     // ------------------------------------------------------------------
-    const PHONE_CSS = `
+    const REMOTE_CSS = `
 html.rc-mobile body { -webkit-text-size-adjust: 100%; overscroll-behavior-y: contain; }
 html.rc-mobile .rcx-drawer { width: 100vw !important; max-width: 100vw !important; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18); overflow-y: auto; -webkit-overflow-scrolling: touch; }
-/* The settings nav is a single scrollable row; on a phone it silently clips the
+/* The settings nav is a single scrollable row; on a narrow screen it silently clips the
    last tabs (including this plugin's). Let it wrap instead. */
 html.rc-mobile .rcx-navlist { flex-wrap: wrap !important; overflow-x: visible !important; height: auto !important; min-height: 0 !important; row-gap: 8px; padding-block: 2px; }
 html.rc-mobile .rcx-navlist > * { flex: 0 0 auto; }
-/* The floating phone button must not sit on top of the settings page (its
+/* The floating remote button must not sit on top of the settings page (its
    nav list only exists there); the sidebar drawer is dimmed content anyway. */
 html.rc-mobile body:has(.rcx-navlist) .rcx-fab { display: none; }
-/* Desktop-only telemetry row (tok/s, cache hit, context) is noise on a phone. */
+/* Desktop-only telemetry row (tok/s, cache hit, context) is noise on a narrow screen. */
 html.rc-mobile .rcx-hide { display: none !important; }
 html.rc-mobile kbd { display: none !important; }
 html.rc-mobile .rcx-mask { backdrop-filter: blur(1px); }
@@ -1808,21 +1980,27 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
 .rcx-btn[data-primary='1'] { border-color: transparent; background: var(--dsw-alias-brand-primary, #2f6fed); color: #fff; }
 .rcx-items { display: flex; flex-direction: column; gap: 10px; }
 .rcx-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 0.5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.12)); border-radius: 12px; }
-.rcx-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: #bbb; }
-.rcx-item[data-state='ok'] .rcx-dot { background: #1b7f3b; }
-.rcx-item[data-state='warn'] .rcx-dot { background: #c98a00; }
-.rcx-item[data-state='fail'] .rcx-dot { background: #c62828; }
-.rcx-item-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rcx-item-title { font-size: 13px; line-height: 20px; font-weight: 500; }
+.rcx-dot { flex: none; position: relative; display: inline-block; width: 10px; height: 10px; margin-top: 5px; }
+.rcx-dot::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary, #bbb); }
+.rcx-item[data-state='ok'] .rcx-dot::after { background: var(--dsw-alias-state-success-primary, #1b7f3b); }
+.rcx-item[data-state='warn'] .rcx-dot::after { background: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rcx-item[data-state='fail'] .rcx-dot::after { background: var(--dsw-alias-state-error-primary, #c62828); }
+.rcx-item-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rcx-item-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; font-size: 13px; line-height: 20px; }
+.rcx-item-state { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary, #888); white-space: nowrap; }
+.rcx-item-name { flex: 1 1 auto; min-width: 0; font-weight: 500; overflow-wrap: anywhere; }
 .rcx-item-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary, #888); overflow-wrap: anywhere; }
 .rcx-item-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary, #555); overflow-wrap: anywhere; }
 .rcx-empty { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-tertiary, #888); }
+.rcx-empty[data-tone='success'] { color: #1b7f3b; }
+.rcx-empty[data-tone='warning'] { color: #c98a00; }
+.rcx-empty[data-tone='danger'] { color: #c62828; }
 `;
 
-    function installPhoneExperience() {
+    function installRemoteExperience() {
       if (typeof window === 'undefined' || typeof document === 'undefined') return;
-      if (window.__dshPhoneExperience) return;
-      window.__dshPhoneExperience = true;
+      if (window.__dshRemoteExperience) return;
+      window.__dshRemoteExperience = true;
 
       // The proxied page keeps DSH's own <html lang> (often "en" even for a
       // Chinese UI), so prefer the device languages for this sheet's labels.
@@ -1830,7 +2008,8 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       const zh = deviceLangs.length
         ? deviceLangs.some((tag) => /^zh/i.test(String(tag)))
         : currentLang() === 'zh';
-      const T = (z, e) => (zh ? z : e);
+      const LANG = zh ? 'zh' : 'en';
+      const T = (key, params) => translate(LANG, key, params);
       const MQ = window.matchMedia('(max-width: 820px)');
       const MODE_KEY = 'dsh-rc-layout';
       const meta = document.querySelector('meta[name="viewport"]');
@@ -1846,12 +2025,12 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       applyMode(mode);
 
       const style = document.createElement('style');
-      style.setAttribute('data-dsh-phone-remote', 'phone');
-      style.textContent = PHONE_CSS;
+      style.setAttribute('data-dsh-remote-control', 'remote');
+      style.textContent = REMOTE_CSS;
       document.head.appendChild(style);
 
       // The host layout uses hashed class names; the semantic suffixes are what
-      // survive a DSH patch release. Tag the few nodes the phone CSS touches.
+      // survive a DSH patch release. Tag the few nodes the compact CSS touches.
       function tagHostNodes() {
         const mark = (suffix, cls) => {
           const el = document.querySelector('[class*="' + suffix + '"]');
@@ -1865,7 +2044,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         tagTelemetry();
       }
       // The composer footer shows tok/s, cache hit and context usage — desktop
-      // telemetry that just eats a phone row. Tag its row so CSS can drop it.
+      // telemetry that just eats a narrow row. Tag its row so CSS can drop it.
       function tagTelemetry() {
         const nodes = document.querySelectorAll('span, div');
         for (const node of nodes) {
@@ -1911,7 +2090,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         }, 320);
       }, true);
 
-      // Reconnect: keep a handle on the host sockets; when the phone comes back
+      // Reconnect: keep a handle on the host sockets; when the browser comes back
       // from background and nothing is open any more, reload once.
       const sockets = new Set();
       const NativeWS = window.WebSocket;
@@ -1949,7 +2128,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       fab.type = 'button';
       fab.className = 'rcx-fab';
       fab.setAttribute('aria-haspopup', 'dialog');
-      fab.textContent = T('手机', 'Phone');
+      fab.textContent = T('fab');
       document.body.appendChild(fab);
 
       let sheet = null;
@@ -1972,15 +2151,15 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         card.setAttribute('role', 'dialog');
         card.setAttribute('aria-modal', 'true');
         card.innerHTML = ''
-          + '<div class="rcx-sheet-head"><h2 class="rcx-sheet-title">' + T('手机访问', 'Phone access') + '</h2>'
-          + '<button type="button" class="rcx-btn" data-close="1" style="flex:0 0 auto;min-width:0;padding:0 12px;height:32px">' + T('关闭', 'Close') + '</button></div>'
-          + '<div class="rcx-row"><span class="rcx-label">' + T('布局', 'Layout') + '</span>'
-          + '<span class="rcx-seg"><button type="button" data-mode="auto" aria-pressed="' + (mode === 'auto') + '">' + T('自动重排', 'Reflow') + '</button>'
-          + '<button type="button" data-mode="desktop" aria-pressed="' + (mode === 'desktop') + '">' + T('桌面布局', 'Desktop') + '</button></span></div>'
-          + '<p class="rcx-sheet-sub">' + T('自动重排适合大多数情况；桌面布局按 1280 宽显示，需要双指缩放。', 'Reflow fits most screens; Desktop renders at 1280 px, pinch to zoom.') + '</p>'
-          + '<div class="rcx-actions"><button type="button" class="rcx-btn" data-primary="1" data-doctor="1">' + T('一键诊断', 'Run diagnostics') + '</button>'
-          + '<button type="button" class="rcx-btn" data-reload="1">' + T('重新连接', 'Reconnect') + '</button></div>'
-          + '<div class="rcx-items" data-items="1"><p class="rcx-empty">' + T('点「一键诊断」检查 DSH、局域网、配对与公网入口。', 'Run diagnostics to check DSH, LAN, pairing and public entries.') + '</p></div>';
+          + '<div class="rcx-sheet-head"><h2 class="rcx-sheet-title">' + T('sheetTitle') + '</h2>'
+          + '<button type="button" class="rcx-btn" data-close="1" style="flex:0 0 auto;min-width:0;padding:0 12px;height:32px">' + T('close') + '</button></div>'
+          + '<div class="rcx-row"><span class="rcx-label">' + T('sheetLayout') + '</span>'
+          + '<span class="rcx-seg"><button type="button" data-mode="auto" aria-pressed="' + (mode === 'auto') + '">' + T('sheetAuto') + '</button>'
+          + '<button type="button" data-mode="desktop" aria-pressed="' + (mode === 'desktop') + '">' + T('sheetDesktop') + '</button></span></div>'
+          + '<p class="rcx-sheet-sub">' + T('sheetLayoutHint') + '</p>'
+          + '<div class="rcx-actions"><button type="button" class="rcx-btn" data-primary="1" data-doctor="1">' + T('diagRun') + '</button>'
+          + '<button type="button" class="rcx-btn" data-reload="1">' + T('sheetReconnect') + '</button></div>'
+          + '<div class="rcx-items" data-items="1"><p class="rcx-empty">' + T('diagHint') + '</p></div>';
         sheet.appendChild(card);
         document.body.appendChild(sheet);
         sheet.addEventListener('click', (event) => {
@@ -2011,36 +2190,51 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
         if (!items.length) {
           const empty = document.createElement('p');
           empty.className = 'rcx-empty';
-          empty.textContent = T('没有检查结果。', 'No results.');
+          empty.textContent = T('diagEmpty');
           wrap.appendChild(empty);
           return;
         }
         for (const item of items) {
+          const view = diagnosisView(LANG, item);
           const row = document.createElement('div');
           row.className = 'rcx-item';
-          row.setAttribute('data-state', item.status);
+          row.setAttribute('data-state', view.status);
           const dot = document.createElement('span');
           dot.className = 'rcx-dot';
+          dot.setAttribute('aria-hidden', 'true');
           const body = document.createElement('div');
           body.className = 'rcx-item-body';
           const title = document.createElement('div');
           title.className = 'rcx-item-title';
-          title.textContent = item.title;
+          const state = document.createElement('span');
+          state.className = 'rcx-item-state';
+          state.textContent = diagnosisStateLabel(LANG, view.status);
+          const name = document.createElement('span');
+          name.className = 'rcx-item-name';
+          name.textContent = view.title;
+          title.appendChild(name);
+          title.appendChild(state);
           const detail = document.createElement('div');
           detail.className = 'rcx-item-detail';
-          detail.textContent = item.detail;
+          detail.textContent = view.detail;
           body.appendChild(title);
-          body.appendChild(detail);
-          if (item.hint) {
+          if (view.detail) body.appendChild(detail);
+          if (view.hint) {
             const hint = document.createElement('div');
             hint.className = 'rcx-item-hint';
-            hint.textContent = item.hint;
+            hint.textContent = view.hint;
             body.appendChild(hint);
           }
           row.appendChild(dot);
           row.appendChild(body);
           wrap.appendChild(row);
         }
+        const summary = diagnosisSummary(LANG, data);
+        const line = document.createElement('p');
+        line.className = 'rcx-empty';
+        line.setAttribute('data-tone', summary.tone);
+        line.textContent = summary.label;
+        wrap.appendChild(line);
       }
 
       async function runDoctor(card) {
@@ -2051,7 +2245,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
           wrap.textContent = '';
           const loading = document.createElement('p');
           loading.className = 'rcx-empty';
-          loading.textContent = T('检查中…', 'Checking…');
+          loading.textContent = T('diagBusy');
           wrap.appendChild(loading);
         }
         try {
@@ -2063,7 +2257,7 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
             wrap.textContent = '';
             const fail = document.createElement('p');
             fail.className = 'rcx-empty';
-            fail.textContent = T('诊断失败：', 'Diagnostics failed: ') + String(err && err.message ? err.message : err);
+            fail.textContent = T('diagFailed', { error: String(err && err.message ? err.message : err) });
             wrap.appendChild(fail);
           }
         } finally {
@@ -2079,22 +2273,29 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (!isLocalPage()) {
-          installPhoneDirectoryPicker(ctx);
-          installPhoneExperience();
+          installHostDirectoryPicker(ctx);
+          installRemoteExperience();
           return;
         }
         installPanelCss();
         try {
+          // Both surfaces render the same cards:
+          // - `settings.section` is the standalone Settings sidebar entry;
+          // - `plugins.bundle.config` puts the panel inline in the plugin
+          //   detail's Settings tab (before Components), like other plugins.
+          // CSS hides the duplicate heading inside the plugin detail view.
           ctx.slots.inject('settings.section', () => ctx.slots.register({
             name: 'settings.section',
-            id: 'phone-remote-control',
+            id: 'remote-control',
             order: 110,
-            // Re-read on each projection so the nav label follows the host's
-            // locale (Settings re-projects rows when the locale revision moves).
             label: () => translate(currentLang(), 'navTitle'),
           }, Panel));
+          ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+            name: 'plugins.bundle.config',
+            key: 'dsh-remote-control',
+          }, Panel));
         } catch (err) {
-          try { console.warn('[phone-remote] register settings section failed', err); } catch { /* ignore */ }
+          try { console.warn('[remote-control] register settings section failed', err); } catch { /* ignore */ }
         }
       },
     };
