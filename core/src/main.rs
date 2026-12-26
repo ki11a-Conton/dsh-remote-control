@@ -197,7 +197,7 @@ async fn serve_listener(listener: TcpListener, app: Arc<App>, admin: bool) {
                     let response = if admin {
                         handle_admin(req, app).await
                     } else {
-                        handle_phone(req, peer, app).await
+                        handle_remote_request(req, peer, app).await
                     };
                     Ok::<_, Infallible>(response)
                 }
@@ -230,18 +230,18 @@ fn write_status_file(app: &App) {
         .map(|e| format!("  [{}] http://{}:{}/", if e.kind == "tailscale" { "Tailscale" } else { "局域网" }, e.address, app.bound_port))
         .collect();
     let mut lines = vec![
-        "# dsh-plugin-phone-remote 状态（本文件含访问入口地址，别外传）".to_string(),
+        "# dsh-remote-control 状态（本文件含访问入口地址，别外传）".to_string(),
         format!("# 更新时间: {}", iso_now()),
         String::new(),
         format!("电脑管理页（仅本机）: {}{NS}/admin", app.upstream.origin),
         format!("上游: {}", app.upstream.origin),
         format!("已监听端口: {}", app.bound_port),
-        "手机入口:".to_string(),
+        "访问入口:".to_string(),
     ];
     lines.extend(public_lines);
     lines.extend(lan_lines);
-    if lines.last().map(|l| l == "手机入口:").unwrap_or(false) {
-        lines.push("  (没有可用的手机地址; 检查 remote-control-config.json 的 bind/publicBaseUrl)".to_string());
+    if lines.last().map(|l| l == "访问入口:").unwrap_or(false) {
+        lines.push("  (没有可用的访问地址; 检查 remote-control-config.json 的 bind/publicBaseUrl)".to_string());
     }
     lines.push(format!("已配对设备: {}", s.get("devices").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)));
     lines.push(format!("配置文件: {}", app.config_path.display()));
@@ -381,7 +381,7 @@ async fn main() {
     // We need an App to save configs; build a provisional tunnel-independent
     // piece first, then fill binding state. Simpler: create the tunnel and App
     // after binding, but save config with a temporary helper if needed.
-    // Bind phone listeners first using only config and upstream.
+    // Bind remote listeners first using only config and upstream.
     let (listen_ips, mut advertised, mut warnings) = resolve_address_plan(&config);
     let ticket_url = std::env::var("DSH_REMOTE_TICKET_URL").unwrap_or_default();
     let ticket_secret = std::env::var("DSH_REMOTE_TICKET_SECRET").unwrap_or_default();
@@ -396,13 +396,13 @@ async fn main() {
         tunnel_managers.push(TunnelManager::new(entry.name.clone(), entry.script.clone(), entry.pwsh.clone()));
     }
 
-    let mut phone_listeners: Vec<TcpListener> = Vec::new();
+    let mut remote_listeners: Vec<TcpListener> = Vec::new();
     let mut bound_port: u16 = 0;
     let mut running = false;
     let mut errors = errors;
 
     if !config.enabled {
-        // No phone listener, no tunnel; admin surface remains available.
+        // No remote listener, no tunnel; admin surface remains available.
     } else {
         let mut wanted = if config.port == 0 {
             free_port().await.unwrap_or(config::DEFAULT_PORT)
@@ -449,8 +449,8 @@ async fn main() {
                 errors.push(format!("监听失败：{}", last_err.map(|e| e.to_string()).unwrap_or_else(|| "no address could be bound".to_string())));
                 break;
             }
-            phone_listeners = listeners;
-            bound_port = phone_listeners[0].local_addr().map(|a| a.port()).unwrap_or(wanted);
+            remote_listeners = listeners;
+            bound_port = remote_listeners[0].local_addr().map(|a| a.port()).unwrap_or(wanted);
             // Only advertise addresses that actually bound (wildcard binds all).
             let wildcard = listen_ips.iter().any(|ip| ip.is_unspecified());
             if !wildcard {
@@ -580,10 +580,10 @@ async fn main() {
     tokio::spawn(async move {
         serve_listener(admin_listener, app_admin, true).await;
     });
-    for listener in phone_listeners {
-        let app_phone = app.clone();
+    for listener in remote_listeners {
+        let app_remote = app.clone();
         tokio::spawn(async move {
-            serve_listener(listener, app_phone, false).await;
+            serve_listener(listener, app_remote, false).await;
         });
     }
 

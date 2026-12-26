@@ -2,7 +2,7 @@
 //!
 //! Where the core keeps its files (with a writable fallback when the DSH home
 //! is read-only for this process), how state is loaded, merged and saved
-//! atomically, and which local addresses a phone can actually reach.
+//! atomically, and which local addresses a remote device can actually reach.
 
 use crate::config::{now_ms, random_b64url, write_atomic, Config, State};
 use crate::{AddrEntry, App};
@@ -39,7 +39,7 @@ pub(crate) fn resolve_data_dir(home: &Path) -> PathBuf {
     if probe_writable_dir(home) {
         return home.to_path_buf();
     }
-    let base = std::env::var("DSH_PHONE_DATA_DIR")
+    let base = std::env::var("DSH_REMOTE_DATA_DIR")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -54,7 +54,7 @@ pub(crate) fn resolve_data_dir(home: &Path) -> PathBuf {
     if probe_writable_dir(&runtime) {
         return runtime;
     }
-    let fallback = std::env::temp_dir().join("dsh-plugin-phone-remote");
+    let fallback = std::env::temp_dir().join("dsh-remote-control");
     if probe_writable_dir(&fallback) {
         return fallback;
     }
@@ -216,7 +216,7 @@ pub(crate) fn resolve_address_plan(config: &Config) -> (Vec<std::net::IpAddr>, V
         }
     }
     if advertised.is_empty() && config.public_base_urls.is_empty() && config.public_base_url.is_empty() {
-        warnings.push("没有找到手机可达的局域网/Tailscale 地址；当前只监听本机回环。".to_string());
+        warnings.push("没有找到可用的局域网/Tailscale 地址；当前只监听本机回环。".to_string());
     }
     (listen, advertised, warnings)
 }
@@ -228,4 +228,3 @@ pub(crate) async fn free_port() -> Option<u16> {
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port())
 }
-

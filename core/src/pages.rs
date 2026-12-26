@@ -87,12 +87,12 @@ pub fn pair_page(opts: &PairPageOptions) -> String {
         let kind = if opts.message_kind == "good" { "good" } else { "bad" };
         format!(r#"<p class="msg {kind}" role="alert">{}</p>"#, escape_html(&opts.message))
     };
-    // The pairing page is the first thing a phone sees, often before the user
+    // The pairing page is the first thing a remote device sees, often before the user
     // knows which language this plugin speaks; honour the browser language for
     // the handful of strings rendered here.
     let (label_code, placeholder, submit) = if en {
         (
-            "Access code (local / same Wi-Fi entries only; shown in DSH on the computer under Settings → Remote control)",
+            "Access code (local / same Wi-Fi entries only; shown in DSH on the computer under Settings → Remote Control)",
             "6-digit code",
             "Connect",
         )
@@ -120,7 +120,7 @@ pub fn pair_page(opts: &PairPageOptions) -> String {
         format!(
             r#"{msg}<p class="muted" style="margin-top:14px">{}</p>"#,
             if en {
-                "Public entries only accept a one-time pairing link or QR code. Open the link with its pairing token, or refresh the code in DSH → Settings → Remote control and scan it again."
+                "Public entries only accept a one-time pairing link or QR code. Open the link with its pairing token, or refresh the code in DSH → Settings → Remote Control and scan it again."
             } else {
                 "公网入口只接受一次性配对链接/二维码。请使用带配对 token 的链接，或在电脑的 DSH「设置 → 远程控制」里刷新二维码后重新扫描。"
             }
@@ -129,32 +129,32 @@ pub fn pair_page(opts: &PairPageOptions) -> String {
         format!(
             r#"{msg}<p class="muted" style="margin-top:14px">{}</p>"#,
             if en {
-                "Access-code sign-in is turned off. Refresh the QR code in DSH → Settings → Remote control on the computer, then scan it with the phone camera."
+                "Access-code sign-in is turned off. Refresh the QR code in DSH → Settings → Remote Control on the computer, then scan it from this device."
             } else {
-                "访问码登录已关闭。请在电脑的 DSH「设置 → 远程控制」里刷新二维码，然后用手机相机扫码。"
+                "访问码登录已关闭。请在电脑的 DSH「设置 → 远程控制」里刷新二维码，然后用当前设备扫码。"
             }
         )
     };
     let intro = if opts.public_only {
         if en {
-            "This phone is not paired yet. Public entries require a one-time pairing link or QR code."
+            "This device is not paired yet. Public entries require a one-time pairing link or QR code."
         } else {
-            "这台手机还没有获得访问权限。公网入口请使用一次性配对链接或二维码。"
+            "这台设备还没有获得访问权限。公网入口请使用一次性配对链接或二维码。"
         }
     } else if en {
-        "This phone is not paired yet. Enter the access code shown on the computer, or scan its QR code."
+        "This device is not paired yet. Enter the access code shown on the computer, or scan its QR code."
     } else {
-        "这台手机还没有获得访问权限。输入电脑上显示的访问码，或者扫电脑上的二维码。"
+        "这台设备还没有获得访问权限。输入电脑上显示的访问码，或者扫电脑上的二维码。"
     };
     let (title, foot, lang) = if en {
         (
-            "DSH phone remote control",
+            "Remote Control",
             "Works over the same Wi-Fi, Tailscale, or any public entry configured on the computer; the page is the DSH web UI from that computer.",
             "en",
         )
     } else {
         (
-            "DSH 手机远程控制",
+            "远程控制",
             "同一 Wi-Fi、Tailscale，或电脑已配置的外网入口都可以访问；页面内容与电脑上的 DSH 网页端相同。",
             "zh-CN",
         )

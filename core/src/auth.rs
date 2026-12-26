@@ -1,10 +1,10 @@
 //! Pairing, authentication, tickets and the admin API.
 //!
-//! This is the phone-facing front door: the one-time pair token and the
+//! This is the remote-facing front door: the one-time pair token and the
 //! access-code path (with its per-IP lockout), the device cookie that proves a
-//! phone is paired, the DSH ticket exchange that lets a paired phone into the
-//! web UI, and the loopback-only admin surface. `handle_phone` is the single
-//! entry point every phone request goes through.
+//! device is paired, the DSH ticket exchange that lets a paired device into the
+//! web UI, and the loopback-only admin surface. `handle_remote_request` is the single
+//! entry point every remote request goes through.
 
 use crate::config::{hash_secret, iso_from_ms, iso_now, now_ms, parse_iso_ms, random_b64url, safe_equal, Device};
 use crate::proxy::{proxy_http, proxy_ws};
@@ -326,7 +326,7 @@ pub(crate) fn status_value(app: &App) -> Value {
         errors.insert(0, "插件在配置中已禁用（enabled=false）".to_string());
     }
     if app.config.enabled && addresses.is_empty() {
-        errors.push("没有找到手机可达的地址（请检查 bind / 网络接口）".to_string());
+        errors.push("没有找到可访问的地址（请检查 bind / 网络接口）".to_string());
     }
     let running = app.running && app.config.enabled;
     json!({
@@ -532,7 +532,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
             html_for_error(
                 "访问码登录已关闭",
                 "访问码登录已关闭。",
-                "请在电脑上刷新二维码，然后用手机相机扫码。",
+                "请在电脑上刷新二维码，然后用当前设备扫码。",
             ),
             false,
         );
@@ -579,7 +579,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
 
 /// Unauthenticated route handling (pairing pages / 401). Returns None when the
 /// request is an authenticated proxy request and should continue.
-pub(crate) async fn handle_phone(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
+pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());

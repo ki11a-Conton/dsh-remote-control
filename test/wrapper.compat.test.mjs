@@ -185,6 +185,22 @@ async function runStyle(style, t) {
     const corePort = status.port;
     assert.ok(corePort > 0);
 
+    // Diagnostics return language-neutral items: a stable code plus the probe's
+    // params, never pre-rendered Chinese prose. The clients own all wording.
+    const doctorRes = await request(hostPort, { path: '/__remote_control__/doctor' });
+    assert.equal(doctorRes.status, 200);
+    const doctor = JSON.parse(doctorRes.body);
+    assert.equal(typeof doctor.ok, 'boolean');
+    assert.ok(Array.isArray(doctor.items) && doctor.items.length > 0, 'diagnostics should list at least one check');
+    for (const item of doctor.items) {
+      assert.equal(typeof item.id, 'string');
+      assert.equal(typeof item.code, 'string');
+      assert.ok(['ok', 'warn', 'fail'].includes(item.status), `unexpected status ${item.status}`);
+      assert.equal(typeof item.params, 'object');
+      assert.doesNotMatch(JSON.stringify(item), /[\u4e00-\u9fff]/, `diagnostic ${item.id} must not carry Chinese prose`);
+    }
+    assert.ok(doctor.items.some((item) => item.code === 'upstream.ok'), 'reachable upstream is reported as upstream.ok');
+
     if (style === 'entry-url') {
       // The auth-token plugin contributes its URL during entry-url dispatch,
       // like DSH 0.3 does.

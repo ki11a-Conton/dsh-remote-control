@@ -140,7 +140,7 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     // Admin page uses the existing JS admin surface and points at host routes.
     const adminRes = await request(hostPort, { path: '/__remote_control__/admin' });
     assert.equal(adminRes.status, 200);
-    assert.match(adminRes.body, /手机远程控制/);
+    assert.match(adminRes.body, /远程控制/);
 
     // Refresh requires the CSRF header and rotates the pair token.
     let refreshRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/refresh' });
@@ -176,11 +176,11 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     // Directory listing for the phone picker: guarded by the CSRF header, and
     // it lists a real subdirectory of the temp DSH home we created.
     fs.mkdirSync(path.join(home, 'sample-workspace'));
-    let dirsRes = await request(hostPort, { method: 'POST', path: '/__phone_remote__/dirs', headers: { 'content-type': 'application/json' }, body: '{}' });
+    let dirsRes = await request(hostPort, { method: 'POST', path: '/__remote_ui__/dirs', headers: { 'content-type': 'application/json' }, body: '{}' });
     assert.equal(dirsRes.status, 403);
     dirsRes = await request(hostPort, {
       method: 'POST',
-      path: '/__phone_remote__/dirs',
+      path: '/__remote_ui__/dirs',
       headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
       body: JSON.stringify({ path: home }),
     });
@@ -190,7 +190,7 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     assert.ok(dirs.entries.some((entry) => entry.name === 'sample-workspace'));
     dirsRes = await request(hostPort, {
       method: 'POST',
-      path: '/__phone_remote__/dirs',
+      path: '/__remote_ui__/dirs',
       headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
       body: JSON.stringify({ path: path.join(home, 'missing-dir') }),
     });
@@ -310,7 +310,7 @@ test('admin page script: renders after the body (and #root) exists', async () =>
   assert.equal(root.children.length, 0, 'head script must not render before <body> is parsed');
   domReady = true;
   await delay(50);
-  assert.match(root.textContent, /DSH 手机远程控制/);
+  assert.match(root.textContent, /远程控制/);
   assert.match(root.textContent, /运行中/);
   assert.doesNotMatch(root.textContent, /读取中/);
 });

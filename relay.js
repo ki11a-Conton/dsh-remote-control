@@ -1,8 +1,8 @@
 /**
- * dsh-plugin-phone-remote — thin DSH host wrapper for the Rust core.
+ * dsh-remote-control — thin DSH host wrapper for the Rust core.
  *
  * The Rust core (bin/dsh-remote-core.exe) listens on the LAN/Tailscale port,
- * authenticates phones, proxies HTTP/WebSocket to DSH and manages the
+ * authenticates remote devices, proxies HTTP/WebSocket to DSH and manages the
  * optional tunnel supervisor. This file only bridges the two DSH-only pieces
  * the core cannot own:
  *   1. ticketProvider: an authenticated DSH entry URL, obtained through
@@ -35,13 +35,13 @@ import { createRequire } from 'node:module';
 import { adminPageHtml } from './lib/pages.js';
 import { DirError, listDirectories } from './lib/dirs.js';
 
-// Host routes meant for the phone's browser page. Kept outside NS because the
-// Rust core owns /__remote_control__/* on the phone listener and answers
+// Host routes meant for remote browsers. Kept outside NS because the
+// Rust core owns /__remote_control__/* on its listener and answers
 // unknown subpaths there with 404; anything else is proxied to DSH, where the
 // host routes below live.
-const PHONE_NS = '/__phone_remote__';
+const REMOTE_UI_NS = '/__remote_ui__';
 
-export const name = 'phone-remote-control';
+export const name = 'remote-control';
 // webServer is the only unavoidable dependency (every host feature is served
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
@@ -111,7 +111,7 @@ function readBody(req, limit = MAX_BODY_BYTES) {
 
 // One reachability probe for the diagnostics route. TLS verification is off on
 // purpose: the question is whether the tunnel reaches this DSH, not whether a
-// self-signed certificate would pass. The phone still validates normally.
+// self-signed certificate would pass. The remote browser still validates normally.
 function probeUrl(target, timeoutMs = 8000) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -133,7 +133,7 @@ function probeUrl(target, timeoutMs = 8000) {
         // Some public entries resolve to IPv6 first; race both families so a
         // broken IPv6 path does not look like a dead tunnel.
         autoSelectFamily: true,
-        headers: { 'user-agent': 'dsh-phone-remote-doctor', accept: '*/*', connection: 'close' },
+        headers: { 'user-agent': 'dsh-remote-control-doctor', accept: '*/*', connection: 'close' },
       }, (res) => { res.resume(); finish({ status: res.statusCode || 0, error: '' }); });
     } catch (err) {
       finish({ status: 0, error: String(err?.code || err?.message || err) });
@@ -145,48 +145,54 @@ function probeUrl(target, timeoutMs = 8000) {
   });
 }
 
-// A short, human answer to "why can't my phone connect": every check reports
+// A short, human answer to "why can't my device connect": every check reports
 // ok / warn / fail plus what to do next. Public entries are probed end to end,
 // so a live supervisor process no longer looks like a working tunnel.
+//
+// Language-neutral on purpose: each item carries a stable `code` and the
+// probe's own params (numbers, addresses, error codes). The browser turns
+// that into zh/en text through its single dictionary, so the two clients and
+// every future locale share one source of truth and no Chinese leaks into an
+// English UI.
 async function runDoctor(status) {
   const items = [];
-  const add = (id, title, state, detail, hint) => items.push({ id, title, status: state, detail: detail || '', hint: hint || '' });
+  const add = (id, code, state, params) => items.push({ id, code, status: state, params: params || {} });
 
   const upstream = status.upstream || '';
   if (!upstream) {
-    add('upstream', 'DSH 网页服务', 'fail', '没有可用的上游地址', '重启 DSH；如果仍为空，确认插件随 DSH 启动');
+    add('upstream', 'upstream.missing', 'fail');
   } else {
     const up = await probeUrl(upstream, 4000);
-    if (up.status > 0) add('upstream', 'DSH 网页服务', 'ok', 'HTTP ' + up.status + ' · ' + up.ms + ' ms');
-    else add('upstream', 'DSH 网页服务', 'fail', '连不上 ' + upstream + '（' + up.error + '）', 'DSH 可能已退出或换了端口；重启 DSH 后重试');
+    if (up.status > 0) add('upstream', 'upstream.ok', 'ok', { status: up.status, ms: up.ms });
+    else add('upstream', 'upstream.fail', 'fail', { target: upstream, error: up.error });
   }
 
   const lan = (status.addresses || []).find((a) => a.kind === 'lan' && a.address);
   if (!lan) {
-    add('lan', '局域网入口', 'warn', '没有发现手机可达的局域网地址', '检查电脑是否连着局域网，或把 bind 改成具体的网卡 IP');
+    add('lan', 'lan.missing', 'warn');
   } else {
     const target = 'http://' + lan.address + ':' + status.port + '/';
     const probe = await probeUrl(target, 3000);
-    if (probe.status === 200) add('lan', '局域网入口', 'ok', target + ' · ' + probe.ms + ' ms');
-    else if (probe.status > 0) add('lan', '局域网入口', 'warn', target + ' 返回 HTTP ' + probe.status, '端口被其它程序占用？重启 DSH 让插件重新选端口');
-    else add('lan', '局域网入口', 'fail', '连不上 ' + target + '（' + probe.error + '）', '检查 Windows 防火墙是否放行该端口的专用网络，或手机是否在同一局域网');
+    if (probe.status === 200) add('lan', 'lan.ok', 'ok', { target, ms: probe.ms });
+    else if (probe.status > 0) add('lan', 'lan.http', 'warn', { target, status: probe.status });
+    else add('lan', 'lan.fail', 'fail', { target, error: probe.error });
   }
 
   const devices = Array.isArray(status.devices) ? status.devices.length : 0;
-  if (devices > 0) add('pairing', '配对状态', 'ok', '已配对 ' + devices + ' 台设备' + (status.accessCodeEnabled ? '，访问码已启用' : '，访问码已关闭'));
-  else add('pairing', '配对状态', 'warn', '还没有手机完成配对', '用手机扫面板上的二维码，或在局域网入口输入访问码');
+  if (devices > 0) add('pairing', 'pairing.ok', 'ok', { count: devices, accessCode: !!status.accessCodeEnabled });
+  else add('pairing', 'pairing.empty', 'warn');
 
   const tunnels = Array.isArray(status.tunnels) ? status.tunnels : [];
   for (const tunnel of tunnels) {
     const name = tunnel.name || 'tunnel';
     if (tunnel.configured === false) continue;
-    if (tunnel.active) add('tunnel-' + name, '隧道监督 · ' + name, 'ok', 'supervisor 运行中（pid ' + (tunnel.pid || '?') + '）');
-    else add('tunnel-' + name, '隧道监督 · ' + name, 'warn', 'supervisor 未运行' + (tunnel.lastError ? '：' + tunnel.lastError : ''), '在面板刷新或重启 DSH；看脚本同目录的 logs/ 是否可写');
+    if (tunnel.active) add('tunnel-' + name, 'tunnel.ok', 'ok', { name });
+    else add('tunnel-' + name, 'tunnel.stopped', 'warn', { name, error: tunnel.lastError || '' });
   }
 
   const publics = (status.addresses || []).filter((a) => a.kind === 'public' && a.address);
   if (publics.length === 0) {
-    add('public', '公网入口', 'warn', '没有配置公网入口', '只在局域网用可以忽略；出门使用请配置 Tailscale Funnel / Cloudflare / 自建服务器');
+    add('public', 'public.missing', 'warn');
   }
   await Promise.all(publics.map(async (entry) => {
     const host = entry.address;
@@ -196,21 +202,18 @@ async function runDoctor(status) {
     const res = await probeUrl(origin + '/', 15000);
     if (res.status === 0) {
       const timeout = /timeout|ETIMEDOUT/i.test(res.error);
-      if (timeout) {
-        add('public-' + host, label, 'warn', origin + ' 探测超时（' + res.ms + ' ms）', '公网链路较慢或 IPv6 优先导致：用手机蜂窝网络再试一次；局域网正常时可先不管');
-      } else {
-        add('public-' + host, label, 'fail', origin + ' 不可达（' + res.error + '）', '公网入口没通：检查隧道进程、域名解析与证书；局域网正常时优先用局域网入口');
-      }
+      if (timeout) add('public-' + host, 'public.timeout', 'warn', { label, target: origin, ms: res.ms });
+      else add('public-' + host, 'public.fail', 'fail', { label, target: origin, error: res.error });
     } else if (res.status >= 500) {
-      add('public-' + host, label, 'warn', origin + ' 返回 HTTP ' + res.status + ' · ' + res.ms + ' ms', '隧道已通但没打到插件：确认隧道目标是本机 127.0.0.1 的插件端口');
+      add('public-' + host, 'public.http', 'warn', { label, target: origin, status: res.status, ms: res.ms });
     } else {
-      add('public-' + host, label, 'ok', 'HTTP ' + res.status + ' · ' + res.ms + ' ms');
+      add('public-' + host, 'public.ok', 'ok', { label, status: res.status, ms: res.ms });
     }
   }));
 
   const awake = status.keepAwake;
   if (awake && awake.supported && awake.enabled && !awake.active) {
-    add('keepawake', '保持电脑唤醒', 'warn', '开关已打开但没有持有电源请求', '在面板把开关关一下再打开；电池供电时系统可能撤销');
+    add('keepawake', 'awake.inactive', 'warn');
   }
 
   return {
@@ -224,7 +227,7 @@ async function runDoctor(status) {
 function resolveCorePath() {
   const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
   const candidates = [
-    process.env.DSH_PHONE_CORE,
+    process.env.DSH_REMOTE_CORE,
     ...(process.platform === 'win32'
       ? [path.join(__dirname, 'bin', 'dsh-remote-core.exe'),
          path.join(__dirname, 'core', 'target', 'release', 'dsh-remote-core.exe'),
@@ -276,14 +279,14 @@ export function apply(ctx, rawConfig) {
     return readService('webServer');
   })();
   if (!webServer || typeof webServer.getOrigin !== 'function') {
-    throw new Error('phone-remote-control: webServer service is unavailable');
+    throw new Error('remote-control: webServer service is unavailable');
   }
   let origin;
   try {
     origin = webServer.getOrigin();
   } catch (err) {
     const port = webServer.port;
-    if (!port) throw new Error(`phone-remote-control: webServer origin unavailable: ${err?.message ?? err}`);
+    if (!port) throw new Error(`remote-control: webServer origin unavailable: ${err?.message ?? err}`);
     origin = `${webServer.protocol || 'http:'}//127.0.0.1:${port}`;
   }
 
@@ -462,7 +465,7 @@ export function apply(ctx, rawConfig) {
             DSH_REMOTE_PARENT_PID: String(process.pid),
             // Writable fallback for state when the DSH home is read-only for
             // the core process (sandboxed launches); core appends .runtime.
-            DSH_PHONE_DATA_DIR: __dirname,
+            DSH_REMOTE_DATA_DIR: __dirname,
           },
         });
       } catch (err) {
@@ -699,7 +702,7 @@ export function apply(ctx, rawConfig) {
 
   hostDisposers.push(webServer.register({
     kind: 'exact',
-    path: `${PHONE_NS}/dirs`,
+    path: `${REMOTE_UI_NS}/dirs`,
     auth: 'anonymous',
     handler: requirePost(async (req, res) => {
       let body;
@@ -760,7 +763,7 @@ export function apply(ctx, rawConfig) {
   }
 
   try {
-    ctx.effect(() => dispose, 'phone-remote: lifecycle');
+    ctx.effect(() => dispose, 'remote-control: lifecycle');
   } catch {
     /* the returned disposer below still works in minimal loader embeddings */
   }
