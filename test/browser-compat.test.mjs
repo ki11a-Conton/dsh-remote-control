@@ -112,7 +112,7 @@ test('compat: legacy WebView gets missing standard APIs and dsh-resource hostnam
 
   // Plugin registration still works after installing the compat layer.
   const registration = vm.runInContext('__registration', ctx);
-  assert.equal(registration.id, 'dsh-plugin-phone-remote');
+  assert.equal(registration.id, 'dsh-remote-control');
   assert.equal(typeof registration.factory, 'function');
 
   // dsh-resource hostname is repaired (lowercased), while every other URL
@@ -162,7 +162,7 @@ test('compat: normal engines keep their native implementations untouched', () =>
   }
   // Nothing is installed when everything already exists.
   assert.equal(vm.runInContext('typeof Worker', ctx), 'undefined', 'Worker must not be wrapped when no API was installed');
-  assert.equal(vm.runInContext('typeof globalThis.__dshPhoneRemoteOriginalWorker', ctx), 'undefined');
+  assert.equal(vm.runInContext('typeof globalThis.__dshRemoteControlOriginalWorker', ctx), 'undefined');
 });
 
 test('compat: installing twice is idempotent and worker prelude is self-contained', () => {

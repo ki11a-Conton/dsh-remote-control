@@ -1,8 +1,8 @@
 /**
- * dsh-plugin-phone-remote — thin DSH host wrapper for the Rust core.
+ * dsh-remote-control — thin DSH host wrapper for the Rust core.
  *
  * The Rust core (bin/dsh-remote-core.exe) listens on the LAN/Tailscale port,
- * authenticates phones, proxies HTTP/WebSocket to DSH and manages the
+ * authenticates remote devices, proxies HTTP/WebSocket to DSH and manages the
  * optional tunnel supervisor. This file only bridges the two DSH-only pieces
  * the core cannot own:
  *   1. ticketProvider: an authenticated DSH entry URL, obtained through
@@ -25,6 +25,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,18 +35,18 @@ import { createRequire } from 'node:module';
 import { adminPageHtml } from './lib/pages.js';
 import { DirError, listDirectories } from './lib/dirs.js';
 
-// Host routes meant for the phone's browser page. Kept outside NS because the
-// Rust core owns /__remote_control__/* on the phone listener and answers
+// Host routes meant for remote browsers. Kept outside NS because the
+// Rust core owns /__remote_control__/* on its listener and answers
 // unknown subpaths there with 404; anything else is proxied to DSH, where the
 // host routes below live.
-const PHONE_NS = '/__phone_remote__';
+const REMOTE_UI_NS = '/__remote_ui__';
 
-export const name = 'phone-remote-control';
+export const name = 'remote-control';
 // webServer is the only unavoidable dependency (every host feature is served
 // through it). connection is resolved lazily: DSH 0.3 no longer exposes
 // authenticatedUrl there, and a future release may remove or rename it.
 export const inject = ['webServer'];
-export const VERSION = '3.5.1';
+export const VERSION = '3.6.1';
 
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -107,10 +108,126 @@ function readBody(req, limit = MAX_BODY_BYTES) {
   });
 }
 
+
+// One reachability probe for the diagnostics route. TLS verification is off on
+// purpose: the question is whether the tunnel reaches this DSH, not whether a
+// self-signed certificate would pass. The remote browser still validates normally.
+function probeUrl(target, timeoutMs = 8000) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const finish = (value) => resolve({ ms: Date.now() - started, ...value });
+    let parsed;
+    try { parsed = new URL(target); } catch { finish({ status: 0, error: 'bad-url' }); return; }
+    const secure = parsed.protocol === 'https:';
+    const mod = secure ? https : http;
+    let req;
+    try {
+      req = mod.request({
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (secure ? 443 : 80),
+        path: parsed.pathname || '/',
+        method: 'GET',
+        timeout: timeoutMs,
+        rejectUnauthorized: false,
+        // Some public entries resolve to IPv6 first; race both families so a
+        // broken IPv6 path does not look like a dead tunnel.
+        autoSelectFamily: true,
+        headers: { 'user-agent': 'dsh-remote-control-doctor', accept: '*/*', connection: 'close' },
+      }, (res) => { res.resume(); finish({ status: res.statusCode || 0, error: '' }); });
+    } catch (err) {
+      finish({ status: 0, error: String(err?.code || err?.message || err) });
+      return;
+    }
+    req.on('timeout', () => { try { req.destroy(new Error('timeout')); } catch { /* ignore */ } });
+    req.on('error', (err) => finish({ status: 0, error: String(err?.code || err?.message || err) }));
+    req.end();
+  });
+}
+
+// A short, human answer to "why can't my device connect": every check reports
+// ok / warn / fail plus what to do next. Public entries are probed end to end,
+// so a live supervisor process no longer looks like a working tunnel.
+//
+// Language-neutral on purpose: each item carries a stable `code` and the
+// probe's own params (numbers, addresses, error codes). The browser turns
+// that into zh/en text through its single dictionary, so the two clients and
+// every future locale share one source of truth and no Chinese leaks into an
+// English UI.
+async function runDoctor(status) {
+  const items = [];
+  const add = (id, code, state, params) => items.push({ id, code, status: state, params: params || {} });
+
+  const upstream = status.upstream || '';
+  if (!upstream) {
+    add('upstream', 'upstream.missing', 'fail');
+  } else {
+    const up = await probeUrl(upstream, 4000);
+    if (up.status > 0) add('upstream', 'upstream.ok', 'ok', { status: up.status, ms: up.ms });
+    else add('upstream', 'upstream.fail', 'fail', { target: upstream, error: up.error });
+  }
+
+  const lan = (status.addresses || []).find((a) => a.kind === 'lan' && a.address);
+  if (!lan) {
+    add('lan', 'lan.missing', 'warn');
+  } else {
+    const target = 'http://' + lan.address + ':' + status.port + '/';
+    const probe = await probeUrl(target, 3000);
+    if (probe.status === 200) add('lan', 'lan.ok', 'ok', { target, ms: probe.ms });
+    else if (probe.status > 0) add('lan', 'lan.http', 'warn', { target, status: probe.status });
+    else add('lan', 'lan.fail', 'fail', { target, error: probe.error });
+  }
+
+  const devices = Array.isArray(status.devices) ? status.devices.length : 0;
+  if (devices > 0) add('pairing', 'pairing.ok', 'ok', { count: devices, accessCode: !!status.accessCodeEnabled });
+  else add('pairing', 'pairing.empty', 'warn');
+
+  const tunnels = Array.isArray(status.tunnels) ? status.tunnels : [];
+  for (const tunnel of tunnels) {
+    const name = tunnel.name || 'tunnel';
+    if (tunnel.configured === false) continue;
+    if (tunnel.active) add('tunnel-' + name, 'tunnel.ok', 'ok', { name });
+    else add('tunnel-' + name, 'tunnel.stopped', 'warn', { name, error: tunnel.lastError || '' });
+  }
+
+  const publics = (status.addresses || []).filter((a) => a.kind === 'public' && a.address);
+  if (publics.length === 0) {
+    add('public', 'public.missing', 'warn');
+  }
+  await Promise.all(publics.map(async (entry) => {
+    const host = entry.address;
+    const label = entry.label || host;
+    let origin;
+    try { origin = new URL(entry.url || ('https://' + host + '/')).origin; } catch { origin = 'https://' + host; }
+    const res = await probeUrl(origin + '/', 15000);
+    if (res.status === 0) {
+      const timeout = /timeout|ETIMEDOUT/i.test(res.error);
+      if (timeout) add('public-' + host, 'public.timeout', 'warn', { label, target: origin, ms: res.ms });
+      else add('public-' + host, 'public.fail', 'fail', { label, target: origin, error: res.error });
+    } else if (res.status >= 500) {
+      add('public-' + host, 'public.http', 'warn', { label, target: origin, status: res.status, ms: res.ms });
+    } else {
+      add('public-' + host, 'public.ok', 'ok', { label, status: res.status, ms: res.ms });
+    }
+  }));
+
+  const awake = status.keepAwake;
+  if (awake && awake.supported && awake.enabled && !awake.active) {
+    add('keepawake', 'awake.inactive', 'warn');
+  }
+
+  return {
+    ok: items.every((item) => item.status !== 'fail'),
+    checkedAt: new Date().toISOString(),
+    version: status.version || '',
+    items,
+  };
+}
+
 function resolveCorePath() {
   const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
   const candidates = [
-    process.env.DSH_PHONE_CORE,
+    process.env.DSH_REMOTE_CORE,
     ...(process.platform === 'win32'
       ? [path.join(__dirname, 'bin', 'dsh-remote-core.exe'),
          path.join(__dirname, 'core', 'target', 'release', 'dsh-remote-core.exe'),
@@ -162,14 +279,14 @@ export function apply(ctx, rawConfig) {
     return readService('webServer');
   })();
   if (!webServer || typeof webServer.getOrigin !== 'function') {
-    throw new Error('phone-remote-control: webServer service is unavailable');
+    throw new Error('remote-control: webServer service is unavailable');
   }
   let origin;
   try {
     origin = webServer.getOrigin();
   } catch (err) {
     const port = webServer.port;
-    if (!port) throw new Error(`phone-remote-control: webServer origin unavailable: ${err?.message ?? err}`);
+    if (!port) throw new Error(`remote-control: webServer origin unavailable: ${err?.message ?? err}`);
     origin = `${webServer.protocol || 'http:'}//127.0.0.1:${port}`;
   }
 
@@ -348,7 +465,7 @@ export function apply(ctx, rawConfig) {
             DSH_REMOTE_PARENT_PID: String(process.pid),
             // Writable fallback for state when the DSH home is read-only for
             // the core process (sandboxed launches); core appends .runtime.
-            DSH_PHONE_DATA_DIR: __dirname,
+            DSH_REMOTE_DATA_DIR: __dirname,
           },
         });
       } catch (err) {
@@ -568,9 +685,24 @@ export function apply(ctx, rawConfig) {
     }),
   }));
 
+
   hostDisposers.push(webServer.register({
     kind: 'exact',
-    path: `${PHONE_NS}/dirs`,
+    path: `${NS}/doctor`,
+    auth: 'anonymous',
+    handler: guard(async (req, res) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendJson(res, 405, { error: 'method-not-allowed' }, { allow: 'GET, HEAD' });
+        return;
+      }
+      await waitForCore();
+      sendJson(res, 200, await runDoctor(await coreJson('GET', '/status')));
+    }),
+  }));
+
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${REMOTE_UI_NS}/dirs`,
     auth: 'anonymous',
     handler: requirePost(async (req, res) => {
       let body;
@@ -631,7 +763,7 @@ export function apply(ctx, rawConfig) {
   }
 
   try {
-    ctx.effect(() => dispose, 'phone-remote: lifecycle');
+    ctx.effect(() => dispose, 'remote-control: lifecycle');
   } catch {
     /* the returned disposer below still works in minimal loader embeddings */
   }

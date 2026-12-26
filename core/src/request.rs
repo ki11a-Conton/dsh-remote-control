@@ -711,12 +711,12 @@ mod tests {
     #[test]
     fn rewrite_location_maps_the_upstream_origin_to_the_request_host() {
         let up = "http://127.0.0.1:5433";
-        assert_eq!(rewrite_location("http://127.0.0.1:5433/", "phone.example", up), "http://phone.example/");
-        assert_eq!(rewrite_location("http://127.0.0.1:5433/a/b?x=1", "phone.example", up), "http://phone.example/a/b?x=1");
-        assert_eq!(rewrite_location(&format!("{up}?ticket=t"), "phone.example", up), "http://phone.example?ticket=t");
+        assert_eq!(rewrite_location("http://127.0.0.1:5433/", "remote.example", up), "http://remote.example/");
+        assert_eq!(rewrite_location("http://127.0.0.1:5433/a/b?x=1", "remote.example", up), "http://remote.example/a/b?x=1");
+        assert_eq!(rewrite_location(&format!("{up}?ticket=t"), "remote.example", up), "http://remote.example?ticket=t");
         // Relative redirects pass through untouched.
-        assert_eq!(rewrite_location("./", "phone.example", up), "./");
-        assert_eq!(rewrite_location("/next", "phone.example", up), "/next");
+        assert_eq!(rewrite_location("./", "remote.example", up), "./");
+        assert_eq!(rewrite_location("/next", "remote.example", up), "/next");
     }
 
     /// A prefix that merely looks like the upstream origin (e.g. a longer
@@ -724,13 +724,13 @@ mod tests {
     #[test]
     fn rewrite_location_does_not_rewrite_lookalike_origins() {
         let up = "http://127.0.0.1:5433";
-        assert_eq!(rewrite_location("http://127.0.0.1:54331/x", "phone.example", up), "http://127.0.0.1:54331/x");
-        assert_eq!(rewrite_location("http://127.0.0.1:5434/x", "phone.example", up), "http://127.0.0.1:5434/x");
+        assert_eq!(rewrite_location("http://127.0.0.1:54331/x", "remote.example", up), "http://127.0.0.1:54331/x");
+        assert_eq!(rewrite_location("http://127.0.0.1:5434/x", "remote.example", up), "http://127.0.0.1:5434/x");
         // An absolute URL to some other site is left alone.
-        assert_eq!(rewrite_location("https://cdn.example/x", "phone.example", up), "https://cdn.example/x");
+        assert_eq!(rewrite_location("https://cdn.example/x", "remote.example", up), "https://cdn.example/x");
         // `http://upstream.evil` must not match origin `http://upstream`.
         let short = "http://upstream";
-        assert_eq!(rewrite_location("http://upstream.evil/x", "phone.example", short), "http://upstream.evil/x");
+        assert_eq!(rewrite_location("http://upstream.evil/x", "remote.example", short), "http://upstream.evil/x");
     }
 
     #[test]
@@ -743,7 +743,7 @@ mod tests {
         // Scheme matching is case-insensitive.
         assert_eq!(rewrite_location_for_scheme("http://127.0.0.1:5433/", "remote.example.com", up, "HTTPS"), "https://remote.example.com/");
         // A redirect that was not rewritten keeps its own scheme.
-        assert_eq!(rewrite_location_for_scheme("https://cdn.example/x", "phone.example", up, "https"), "https://cdn.example/x");
+        assert_eq!(rewrite_location_for_scheme("https://cdn.example/x", "remote.example", up, "https"), "https://cdn.example/x");
     }
 
     // --- forwarded_headers: what actually reaches DSH ----------------------
@@ -755,7 +755,7 @@ mod tests {
     #[test]
     fn forwarded_headers_strip_hop_by_hop_and_client_identity_headers() {
         let src = headers(&[
-            ("host", "phone.example"),
+            ("host", "remote.example"),
             ("connection", "keep-alive"),
             ("upgrade", "websocket"),
             ("transfer-encoding", "chunked"),
@@ -786,10 +786,10 @@ mod tests {
     #[test]
     fn forwarded_headers_replace_cookie_referer_and_origin() {
         let src = headers(&[
-            ("host", "phone.example"),
+            ("host", "remote.example"),
             ("cookie", "dsh_rc_device=id.secret; dsh-auth-abc=1"),
-            ("origin", "https://phone.example"),
-            ("referer", "https://phone.example/some/page"),
+            ("origin", "https://remote.example"),
+            ("referer", "https://remote.example/some/page"),
         ]);
         let out = forwarded_headers(&upstream(), &src, "dsh-auth-abc=1");
         assert_eq!(out.get(COOKIE).unwrap(), "dsh-auth-abc=1");
@@ -800,7 +800,7 @@ mod tests {
 
     #[test]
     fn forwarded_headers_omit_origin_and_cookie_when_the_request_had_none() {
-        let out = forwarded_headers(&upstream(), &headers(&[("host", "phone.example")]), "");
+        let out = forwarded_headers(&upstream(), &headers(&[("host", "remote.example")]), "");
         assert!(!out.contains_key(ORIGIN));
         assert!(!out.contains_key(COOKIE));
     }

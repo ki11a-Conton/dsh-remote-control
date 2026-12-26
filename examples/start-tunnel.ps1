@@ -3,9 +3,9 @@
   Optional tunnel supervisor for dsh-remote-control.
 
   Keeps an SSH reverse tunnel alive so that a public HTTPS reverse proxy (nginx,
-  Caddy, ...) on your own server can reach this computer's phone-remote port:
+  Caddy, ...) on your own server can reach this computer's Remote Control port:
 
-     127.0.0.1:<RemotePort> on the server  ->  127.0.0.1:<phone-remote port> here
+     127.0.0.1:<RemotePort> on the server  ->  127.0.0.1:<remote-control port> here
 
   Any server works: this script only needs an SSH target with key-based login.
   The defaults below (my-vps, port 18766, remote.example.com) are placeholders;
@@ -14,7 +14,7 @@
   The plugin starts this script as a child process with
       -ParentPid <Rust core pid>
   and kills the whole process tree when the plugin/DSH shuts down. This script
-  also watches ParentPid itself, follows changes of the phone-remote port in
+  also watches ParentPid itself, follows changes of the remote-control port in
   remote-control-config.json, and reconnects SSH after failures.
 
   Before using it:
@@ -36,7 +36,7 @@ param(
 # ----------------------------- settings ------------------------------------
 $SshTarget = 'my-vps'               # SSH alias or user@host
 $RemotePort = 18766                 # 127.0.0.1:<this port> on the server
-$LocalHost = '127.0.0.1'            # phone-remote listener on this computer
+$LocalHost = '127.0.0.1'            # remote-control listener on this computer
 $SshOptions = @(
     '-N', '-T',
     '-o', 'BatchMode=yes',
@@ -123,7 +123,7 @@ try {
                 }
                 $current = Get-RemoteControlPort
                 if ($current -ne $port) {
-                    Write-Log "phone-remote port changed $port -> $current; reconnecting tunnel"
+                    Write-Log "remote-control port changed $port -> $current; reconnecting tunnel"
                     try { $child.Kill() } catch { }
                     try { $child.WaitForExit(3000) | Out-Null } catch { }
                     break

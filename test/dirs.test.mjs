@@ -1,7 +1,7 @@
 /**
- * Host directory listing for the phone "add workspace" picker.
+ * Host directory listing for the remote "add workspace" picker.
  *
- * The phone cannot answer DSH's native OS folder dialog, so the plugin's host
+ * A remote browser cannot answer DSH's native OS folder dialog, so the plugin's host
  * route lets it browse host folders instead. These tests pin the listing
  * semantics: directories only, name-sorted, hidden flagged but kept, symlinks
  * to directories followed, absolute paths, crumbs, truncation bound, and the

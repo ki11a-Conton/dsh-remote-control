@@ -1,6 +1,6 @@
-# dsh-plugin-phone-remote bundle patch.
+# dsh-remote-control bundle patch.
 # Inserts the host half; the client half is declared by package.json dsh.client
 # and loaded by the regular client module pipeline.
 - insert:
-    - id: phone-remote-control
-      name: "dsh-plugin-phone-remote"
+    - id: dsh-remote-control
+      name: "dsh-remote-control"

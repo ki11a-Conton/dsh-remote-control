@@ -48,7 +48,7 @@ const binaryName = process.platform === 'win32' ? 'dsh-remote-core.exe' : 'dsh-r
 function corePath() {
   const arch = process.arch === 'arm64' ? 'arm64' : process.arch === 'x64' ? 'x64' : process.arch;
   const candidates = [
-    process.env.DSH_PHONE_CORE,
+    process.env.DSH_REMOTE_CORE,
     path.join(pluginDir, 'bin', `dsh-remote-core-${process.platform}-${arch}`),
     path.join(pluginDir, 'bin', binaryName),
     path.join(pluginDir, 'core', 'target', 'release', binaryName),
@@ -555,7 +555,7 @@ test('Rust core: state falls back to writable data dir when DSH home is unwritab
     env: {
       ...process.env,
       DSH_HOME: fakeHome,
-      DSH_PHONE_DATA_DIR: dataRoot,
+      DSH_REMOTE_DATA_DIR: dataRoot,
       DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
       DSH_REMOTE_TICKET_URL: '',
       DSH_REMOTE_TICKET_SECRET: '',
