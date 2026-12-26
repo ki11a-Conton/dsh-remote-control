@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keep a reverse SSH tunnel alive for dsh-remote-control on Linux/macOS.
 #
-#   127.0.0.1:<RemotePort> on the server -> 127.0.0.1:<phone-remote port> here
+#   127.0.0.1:<RemotePort> on the server -> 127.0.0.1:<remote-control port> here
 #
 # The server side is any HTTPS reverse proxy (nginx/Caddy/...) that forwards
 # to 127.0.0.1:<RemotePort>. Requirements: an ssh alias with key login, for
@@ -82,7 +82,7 @@ while parent_alive; do
     NEW_PORT="$(get_port)"
     [ -n "$NEW_PORT" ] || NEW_PORT=18765
     if [ "$NEW_PORT" != "$PORT" ]; then
-      log "phone-remote port changed $PORT -> $NEW_PORT; reconnecting"
+      log "remote-control port changed $PORT -> $NEW_PORT; reconnecting"
       kill "$SSH_PID" 2>/dev/null || true
       wait "$SSH_PID" 2>/dev/null || true
       break

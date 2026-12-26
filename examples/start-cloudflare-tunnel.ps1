@@ -3,7 +3,7 @@
   Optional Cloudflare Tunnel supervisor for dsh-remote-control.
 
   Keeps a Cloudflare Named Tunnel alive so that a stable HTTPS hostname
-  (for example https://dsh.example.com) reaches this computer's phone-remote
+  (for example https://dsh.example.com) reaches this computer's Remote Control
   port without opening any inbound port.
 
       phone -> Cloudflare edge (TLS) -> cloudflared (this PC) -> 127.0.0.1:<port>

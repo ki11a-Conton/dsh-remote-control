@@ -71,7 +71,7 @@ impl TunnelManager {
         let pwsh = if !pwsh_trimmed.is_empty() {
             pwsh_trimmed
         } else {
-            std::env::var("DSH_PHONE_REMOTE_PWSH").unwrap_or_else(|_| "pwsh.exe".to_string())
+            std::env::var("DSH_REMOTE_PWSH").unwrap_or_else(|_| "pwsh.exe".to_string())
         };
         Self {
             inner: Arc::new(Inner {

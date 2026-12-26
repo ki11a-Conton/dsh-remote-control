@@ -35,7 +35,7 @@ npm test                                           # Node 集成/冒烟测试（
 - 仓库路径含中文/非 ASCII 时 MinGW `dlltool` 可能失败：优先放在纯 ASCII 路径；无法避免时脚本会改用 `rust-lld` + `scripts/dlltool-shim.mjs` 并重映射路径，此时需同时提供 `-RustupHome <ASCII 的 rustup home>` 与 `-DlltoolShimDir <ASCII 可写目录>`。
 - **模块声明顺序（`core/src/main.rs`）：`mod auth;` 必须保持在模块列表最后。** 在 `rust-lld` + `x86_64-pc-windows-gnu` 下，把 `auth` 放到其它模块之前会生成在 `main` 之前就以 `STATUS_ACCESS_VIOLATION` 崩溃的二进制（codegen/链接布局问题，源码逐字节相同，只挪这一行即可）。调整模块顺序或新增模块后，务必重跑 `npm test` 并实际启动一次内核——`cargo test` 构建的是测试 harness，通过不代表二进制能启动。
 - **更新预编译内核**：改 Rust 代码后重新构建，并把 `bin/dsh-remote-core.exe`、`bin/dsh-remote-core-linux-x64` 与构建产物一起提交。`scripts/release.mjs` 会校验两个内核在 HEAD 中与磁盘一致、文件格式正确，再生成源码包与 sha256。
-- **Rust 核心的环境契约**（由 `relay.js` 设置，正常使用无需手动设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_PHONE_DATA_DIR`（可写数据目录回退，内核在其下使用 `.runtime/`）。`DSH_PHONE_REMOTE_PWSH` 可选，覆盖隧道监督脚本的 `pwsh.exe`。
+- **Rust 核心的环境契约**（由 `relay.js` 设置，正常使用无需手动设置）：`DSH_HOME`、`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_REMOTE_DATA_DIR`（可写数据目录回退，内核在其下使用 `.runtime/`）。`DSH_REMOTE_PWSH` 可选，覆盖隧道监督脚本的 `pwsh.exe`。
 
 ## 测试
 
@@ -48,10 +48,10 @@ node scripts/check-doc-links.mjs   # 文档相对链接、锚点与围栏配对�
 测试不需要真实 DSH profile、不会安装插件，也不会改动 live 配置。Windows 的隧道用例用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动 dummy 脚本；Linux/macOS 用 `/bin/bash` 启动可执行 dummy 监督器。
 
 - `test/rust-core.smoke.test.mjs`：Rust 内核 + mock DSH / mock ticket 回调——本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、票据交换与 401 重试、滑动续期、API 代理 Host/Origin 重写、跨站拒绝、WebSocket echo、刷新/撤销设备、端口写回、隧道生命周期、状态目录回退。
-- `test/wrapper.smoke.test.mjs`：Node 包装器 + 假 DSH 宿主——内核启动、host 状态路由与二维码 SVG、管理页内联脚本在 DOM 就绪后渲染、refresh CSRF 守卫、revoke 校验、dispose 后关闭手机监听。
+- `test/wrapper.smoke.test.mjs`：Node 包装器 + 假 DSH 宿主——内核启动、host 状态路由与二维码 SVG、管理页内联脚本在 DOM 就绪后渲染、refresh CSRF 守卫、revoke 校验、dispose 后关闭远程监听。
 - `test/wrapper.compat.test.mjs`：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 无 `connection`、仅 `webserver/entry-url` 的宿主；断言路由声明 `auth: 'anonymous'`、两条票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 - `test/browser-compat.test.mjs`：在 Node VM 中删除旧内核缺失的标准 API、模拟 `URL.hostname` 为空，验证 polyfill 补齐、原生实现不被覆盖、重复加载幂等。
-- `test/dirs.test.mjs`：手机端目录浏览的路径解析、排序/隐藏项、符号链接、错误码、截断与驱动器根。
+- `test/dirs.test.mjs`：远程目录浏览的路径解析、排序/隐藏项、符号链接、错误码、截断与驱动器根。
 
 ## 目录结构
 
@@ -107,28 +107,28 @@ dsh-remote-control/
 - **无版本硬约束**：`package.json` 不写 `engines.dsh`，也不写 `@deepseek-ai/dsh*` peer 依赖。DSH 0.3 / 0.4 的兼容性检查只读这两处，不会因 DSH 版本变化把插件判为不兼容而跳过加载。
 - **宿主只强依赖 `webServer`**：`inject = ['webServer']`；`connection`、`logger`、`ctx.on` 在运行时按存在与否懒读取，读不到就降级、不抛异常。
 - **票据来源双通道**：优先用旧版 `connection.authenticatedUrl(origin)`（DSH 0.2.x）；不存在时监听 `webserver/entry-url` 事件，从 DSH 发布的入口列表里取带 `token` 的鉴权 URL（DSH 0.3.x / 0.4.x）。
-- **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke}` 与目录浏览路由 `/__phone_remote__/dirs` 都显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段；插件自己在处理器内做门禁（`/__phone_remote__/dirs` 同样要求 `x-dsh-remote-control: 1`，且不在 `/__remote_control__/` 命名空间下）。
+- **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke}` 与目录浏览路由 `/__remote_ui__/dirs` 都显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段；插件自己在处理器内做门禁（`/__remote_ui__/dirs` 同样要求 `x-dsh-remote-control: 1`，且不在 `/__remote_control__/` 命名空间下）。
 - **客户端清单**：`dsh.client` 声明 `platform: "web"`、`immediately: true`，并显式声明 `external: ["react", "@deepseek-ai/dsh-client-ui-primitives"]`（0.3 用模块表提供；0.2.x 静态表里已有 `react`，多余声明会被忽略）。设置面板用 `slots.inject`/`register`，标签用函数型 thunk，两版均支持；`Button` / `Modal` / `Tag` / `StateDot` 取不到时 `client.js` 退回内置轻量按钮、弹窗、标签与圆点样式，面板仍可打开。
 - **失败不拖垮 DSH**：插件启动失败只记录到 `coreError` / `/status`，不会让 DSH 启动失败；设置面板与 `/status` 仍可打开查看原因。
 - **边界**：若未来 DSH 彻底移除 `webServer` 或公开的 `register` 形式，宿主侧需跟进更新；除此之外的 DSH 小版本更新不应导致插件拒绝加载。
 
-### 旧手机内核的预览兼容
+### 旧浏览器内核的预览兼容
 
-部分手机内置浏览器内核较旧（如部分华为设备的 ArkWeb）：DSH 网页端能打开，但工作区文件的文本与 PDF 预览失败——一类是缺少 PDF 预览所需的新标准内置 API（`Map/WeakMap.getOrInsert*`、`Math.sumPrecise`、`RegExp.escape`、`Promise.try`、`Uint8Array` 的 base64/hex 编解码方法等），另一类是 `dsh-resource:` 这类非特殊 scheme 解析不出 `hostname`。
+部分移动设备内置浏览器内核较旧（如部分华为设备的 ArkWeb）：DSH 网页端能打开，但工作区文件的文本与 PDF 预览失败——一类是缺少 PDF 预览所需的新标准内置 API（`Map/WeakMap.getOrInsert*`、`Math.sumPrecise`、`RegExp.escape`、`Promise.try`、`Uint8Array` 的 base64/hex 编解码方法等），另一类是 `dsh-resource:` 这类非特殊 scheme 解析不出 `hostname`。
 
 `client.js` 带一层**特性探测式兼容层**，不改 DSH 宿主、不注入网页脚本：
 
 - 只在检测到某个标准 API 缺失时安装，已存在的原生实现一个都不覆盖；现代浏览器加载后无行为变化。
 - 仅当 `dsh-resource:` 的 `hostname` 为空时才修正该 getter，其它 URL（`https:`、自定义 scheme、相对地址等）保持原生行为。
 - PDF 在独立 module Worker 中渲染，主线程补丁进不去；仅当确实缺少上述 API 时，才包装 `blob:` + `{ type: 'module' }` 的 PDF Worker，把同一份兼容代码前置到 worker 源码。其它 Worker（classic worker、文件上传/表格等）不处理。
-- polyfill 按标准语义实现的小型版本（`client.js` 顶部的 `installDshPhoneRemoteBrowserCompat`），内核升级后自动退回原生实现，无需移除。真机 ArkWeb 上的最终效果仍建议在对应手机上点一次文本与 PDF 预览确认。
+- polyfill 按标准语义实现的小型版本（`client.js` 顶部的 `installDshRemoteControlBrowserCompat`），内核升级后自动退回原生实现，无需移除。真机 ArkWeb 上的最终效果仍建议在对应设备上点一次文本与 PDF 预览确认。
 
 ### 配对、Cookie 与状态回退
 
 - **配对 token**：高熵随机值，一次有效（长度与默认有效期见 [README → 配置说明](README.md#配置说明) 的契约常量）；链接使用 `/pair#t=<token>` fragment，浏览器不会把 fragment 发给服务器；配对页 JS 读取后以 POST 提交，因此不落入反代访问日志或 Referer。旧式 `?t=` 仍兼容，但会进入访问日志，不建议分享。
 - **同源检查**：代理拒绝 `Origin` 与当前 Host 不一致、或 `Sec-Fetch-Site: cross-site` 的请求，WebSocket 同样检查。Chromium 在 no-referrer 页面做同源表单 POST 会发送 `Origin: null`，仅在 `Sec-Fetch-Site: same-origin` 时放行；兼容 WebKit 在 no-referrer 表单下缺少 Sec-Fetch 元数据的配对；从聊天 App/扫码器跳入站点时不被误判为跨站。DSH 会话 Cookie（`dsh-auth-*`）的 `SameSite=Strict` 在换票重定向时会被改写为 `SameSite=Lax`，避免循环。
 - **设备 Cookie**：`dsh_rc_device`（HttpOnly、SameSite=Lax，默认有效期见 [README → 配置说明](README.md#配置说明) 的契约常量，期间活跃使用滑动续期）；服务端只保存设备 secret 的 SHA-256 哈希；移除设备后立即拒绝其 Cookie。
-- **状态回退**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh` 或 `$DSH_HOME`。若该目录对内核不可写（例如 DSH 以受限令牌启动插件子进程），内核改用 `DSH_PHONE_DATA_DIR/.runtime/`（即插件目录 `.runtime/`），仍不可写则回退系统临时目录 `dsh-plugin-phone-remote`；下次启动时合并主目录与回退目录两处状态，避免"刚配对好、重启后又失效"。实际路径以状态接口 `statePath` 为准。
+- **状态回退**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh` 或 `$DSH_HOME`。若该目录对内核不可写（例如 DSH 以受限令牌启动插件子进程），内核改用 `DSH_REMOTE_DATA_DIR/.runtime/`（即插件目录 `.runtime/`），仍不可写则回退系统临时目录 `dsh-remote-control`；下次启动时合并主目录与回退目录两处状态，避免"刚配对好、重启后又失效"。实际路径以状态接口 `statePath` 为准。
 
 ### PDF 画布预算与前端依赖
 
