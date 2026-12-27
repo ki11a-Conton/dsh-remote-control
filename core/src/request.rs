@@ -289,9 +289,14 @@ pub(crate) fn append_token(raw: &str, token: &str) -> String {
 pub(crate) fn refresh_device_cookie(headers: &HeaderMap, max_age_days: u32) -> Option<String> {
     let raw = header_str(headers, "cookie");
     let value = parse_cookie_header(raw, DEVICE_COOKIE)?;
+    // Send Expires as well as Max-Age: some older Safari builds only keep a
+    // cookie across a browser restart when the absolute date is present.
+    let seconds = max_age_days as u64 * 24 * 60 * 60;
+    let expires = (chrono::Utc::now() + chrono::Duration::seconds(seconds as i64))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
     Some(format!(
-        "{DEVICE_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        max_age_days as u64 * 24 * 60 * 60
+        "{DEVICE_COOKIE}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}; Expires={expires}"
     ))
 }
 
@@ -636,7 +641,8 @@ mod tests {
         let h = headers(&[("cookie", "dsh_rc_device=id.secret")]);
         let set = refresh_device_cookie(&h, 30).unwrap();
         assert!(set.starts_with("dsh_rc_device=id.secret; Path=/; HttpOnly; SameSite=Lax; Max-Age="));
-        assert!(set.ends_with(&2592000u64.to_string()));
+        assert!(set.contains("Max-Age=2592000"));
+        assert!(set.contains("Expires="));
         // No device cookie present: nothing to reissue.
         assert!(refresh_device_cookie(&headers(&[]), 30).is_none());
         assert!(refresh_device_cookie(&headers(&[("cookie", "other=1")]), 30).is_none());

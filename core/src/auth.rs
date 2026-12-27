@@ -132,9 +132,12 @@ pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap) -> Response<BoxBo
         rotate_pair_token(&app.config, &mut state);
         save_state_file(app, &state);
     }
+    let seconds = app.config.device_max_age_days as u64 * 24 * 60 * 60;
+    let expires = (chrono::Utc::now() + chrono::Duration::seconds(seconds as i64))
+        .format("%a, %d %b %Y %H:%M:%S GMT")
+        .to_string();
     let cookie = format!(
-        "{DEVICE_COOKIE}={id}.{secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        app.config.device_max_age_days as u64 * 24 * 60 * 60
+        "{DEVICE_COOKIE}={id}.{secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age={seconds}; Expires={expires}"
     );
     redirect("/", &[("set-cookie", cookie), ("referrer-policy", "no-referrer".to_string())])
 }

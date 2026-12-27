@@ -1305,7 +1305,6 @@ window.__ModuleLoader__.load({
       const [pendingRemove, setPendingRemove] = useState(null);
       const [copiedKey, setCopiedKey] = useState('');
       const [entryIndex, setEntryIndex] = useState(0);
-      const [diag, setDiag] = useState({ busy: false, data: null, error: '' });
       const [awakeBusy, setAwakeBusy] = useState(false);
       const [awakeError, setAwakeError] = useState('');
       const alive = useRef(true);
@@ -1584,40 +1583,6 @@ window.__ModuleLoader__.load({
           })),
       );
 
-      const diagItems = diag.data && Array.isArray(diag.data.items) ? diag.data.items : [];
-      const diagSummary = diag.data ? diagnosisSummary(lang, diag.data) : null;
-      const diagCard = h('section', { className: 'rc-card', 'aria-label': tx('diagTitle') },
-        h('div', { className: 'rc-card-head' },
-          h('h3', { className: 'rc-card-title' }, tx('diagTitle')),
-          diagSummary ? h(RcTag, { tone: diagSummary.tone }, diagSummary.label) : null,
-          h('div', { className: 'rc-card-actions' },
-            h(RcButton, { variant: 'outline', onClick: runDiagnosis, disabled: diag.busy }, diag.busy ? tx('diagBusy') : (diag.data ? tx('diagRerun') : tx('diagRun'))),
-          ),
-        ),
-        h('p', { className: 'rc-hint' }, tx('diagHint')),
-        diag.error ? h('p', { className: 'rc-hint is-error', role: 'alert' }, tx('diagFailed', { error: diag.error })) : null,
-        diag.busy && diagItems.length === 0 ? h('p', { className: 'rc-hint' }, tx('diagBusy')) : null,
-        diagItems.length === 0
-          ? (diag.data ? h('p', { className: 'rc-hint' }, tx('diagEmpty')) : null)
-          : h('ul', { className: 'rc-diag' }, diagItems.map(function (item) {
-            const view = diagnosisView(lang, item);
-            const stateName = diagnosisStateLabel(lang, view.status);
-            return h('li', { className: 'rc-diag-item', key: item.id, 'data-state': view.status },
-              h(RcStateDot, { state: view.status === 'fail' ? 'error' : view.status === 'warn' ? 'warning' : 'done' }),
-              h('div', { className: 'rc-diag-body' },
-                h('div', { className: 'rc-diag-title' },
-                  h('span', { className: 'rc-diag-main' },
-                    h('span', { className: 'rc-diag-name' }, view.title),
-                    view.detail ? h('span', { className: 'rc-diag-detail' }, ' · ' + view.detail) : null,
-                  ),
-                  h('span', { className: 'rc-diag-state' }, stateName),
-                ),
-                view.hint ? h('div', { className: 'rc-diag-hint' }, view.hint) : null,
-              ),
-            );
-          })),
-      );
-
       const filesCard = h('section', { className: 'rc-card', 'aria-label': tx('filesTitle') },
         h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('filesTitle'))),
         h('ul', { className: 'rc-file-list' },
@@ -1665,19 +1630,6 @@ window.__ModuleLoader__.load({
         );
       }
 
-      async function runDiagnosis() {
-        if (diag.busy) return;
-        setDiag({ busy: true, data: diag.data, error: '' });
-        try {
-          const res = await window.fetch(NS + '/doctor', { cache: 'no-store', headers: { accept: 'application/json' } });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          if (alive.current) setDiag({ busy: false, data, error: '' });
-        } catch (err) {
-          if (alive.current) setDiag({ busy: false, data: null, error: String(err && err.message ? err.message : err) });
-        }
-      }
-
       const removeDialog = pendingRemove ? h(RcModal, {
         open: true,
         onClose: function () { if (!revoking) setPendingRemove(null); },
@@ -1711,7 +1663,6 @@ window.__ModuleLoader__.load({
           scanCard,
           accessCard,
           devicesCard,
-          diagCard,
           awakeCard,
           filesCard,
           h('p', { className: 'rc-foot' }, tx('localOnly')),
@@ -2273,8 +2224,11 @@ html.rc-mobile [role='dialog'], html.rc-mobile dialog { max-height: 92dvh; overf
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
         if (!isLocalPage()) {
+          // v3.5.1 behaviour: the proxied page is left exactly as DSH renders
+          // it. The phone layout switch (and its viewport rewrite) is gone —
+          // it could leave a phone on the desktop 1280 layout, which is wrong.
+          try { window.localStorage.removeItem('dsh-rc-layout'); } catch (err) { /* ignore */ }
           installHostDirectoryPicker(ctx);
-          installRemoteExperience();
           return;
         }
         installPanelCss();
