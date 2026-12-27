@@ -330,7 +330,7 @@ pub(crate) fn status_value(app: &App) -> Value {
     }
     let running = app.running && app.config.enabled;
     json!({
-        "version": "3.5.1",
+        "version": "3.6.0",
         "running": running,
         "enabled": app.config.enabled,
         "upstream": app.upstream.origin,
@@ -419,12 +419,18 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
 
 pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: Option<&str>, locked: bool, status: StatusCode) -> Response<BoxBodyType> {
     let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, headers, peer);
+    let lang = if header_str(headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en") {
+        "en"
+    } else {
+        "zh-CN"
+    };
     let opts = PairPageOptions {
         access_code_enabled,
         public_only,
         message: message.unwrap_or("").to_string(),
         message_kind: "bad".to_string(),
         locked,
+        lang: lang.to_string(),
     };
     html_response(status, pair_page(&opts), true)
 }
@@ -550,12 +556,14 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
         } else {
             format!("访问码不对，还可以再试 {} 次。", PIN_MAX_FAILURES.saturating_sub(entry.count))
         };
+        let en = header_str(&headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en");
         let opts = PairPageOptions {
             access_code_enabled: true,
             public_only: false,
             message,
             message_kind: "bad".to_string(),
             locked,
+            lang: if en { "en".to_string() } else { "zh-CN".to_string() },
         };
         return html_response(StatusCode::UNAUTHORIZED, pair_page(&opts), true);
     }
