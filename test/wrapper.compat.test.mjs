@@ -170,8 +170,9 @@ async function runStyle(style, t) {
     dispose = apply(ctx, {});
     // Every host route opts out of DSH 0.3's default authenticated-only policy;
     // legacy DSH simply ignores the extra field.
-    assert.equal(routes.length, 6);
+    assert.equal(routes.length, 7);
     for (const route of routes) assert.equal(route.auth, 'anonymous', `${route.path} should be anonymous`);
+    assert.ok(routes.some((route) => route.path === '/__remote_control__/doctor'), 'diagnostics route is registered');
 
     let statusRes;
     for (let i = 0; i < 40; i++) {
