@@ -1632,7 +1632,7 @@ window.__ModuleLoader__.load({
     // On a desktop profile DSH's directory picker is the native OS dialog: the
     // dialog opens on the desktop and a remote browser can never choose. On
     // remote pages we therefore replace directoryPicker.pick() with a folder browser
-    // backed by the plugin's own host route (/__remote_control__/dirs). The
+    // backed by the plugin's own host route (/__remote_ui__/dirs). The
     // chosen absolute host path goes back to DSH's ordinary "add workspace"
     // flow, which calls workspace.create({ path }) as usual.
     // The DSH shell ships <html lang="en"> even when the UI is Chinese; fall
@@ -1668,6 +1668,438 @@ window.__ModuleLoader__.load({
       tooMany: 'Too many entries; showing the first 1000',
     };
 
+    // Folder picker styling lives in one scoped stylesheet so it can follow
+    // DSH's theme at runtime. The host publishes semantic tokens on <body>
+    // (and flips body[data-ds-dark-theme] + html[data-ds-theme-source]) on
+    // every appearance change, so tokens resolve live even while the picker
+    // is open. The --rcp-* variables are fallbacks for hosts that do not
+    // expose the tokens; their dark variants only apply when the host does
+    // not drive the theme itself.
+    const PICKER_STYLE_ID = 'dsh-remote-control-picker-css';
+    const PICKER_CSS = `
+[data-dsh-remote-dir-picker] {
+  --rcp-bg: #ffffff;
+  --rcp-bg-input: #ffffff;
+  --rcp-bg-subtle: #f5f5f5;
+  --rcp-text: #111111;
+  --rcp-text-muted: #555555;
+  --rcp-text-faint: #6b7280;
+  --rcp-line: rgba(0, 0, 0, 0.08);
+  --rcp-border: rgba(0, 0, 0, 0.18);
+  --rcp-hover: rgba(0, 0, 0, 0.05);
+  --rcp-link: #2563eb;
+  --rcp-primary-bg: #0f1115;
+  --rcp-primary-text: #ffffff;
+  --rcp-primary-hover: #43454a;
+  --rcp-danger: #b91c1c;
+  --rcp-backdrop: rgba(0, 0, 0, 0.45);
+  --rcp-shadow: 0 0 0 0.5px var(--rcp-border), 0 12px 40px rgba(0, 0, 0, 0.35);
+  --rcp-focus: #2563eb;
+  --rcp-focus-ring: rgba(65, 118, 230, 0.22);
+  box-sizing: border-box;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 12px;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: var(--dsw-alias-bg-mask-1, var(--rcp-backdrop));
+  overscroll-behavior: contain;
+  font: 15px/1.4 var(--dsw-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
+  -webkit-tap-highlight-color: transparent;
+}
+[data-dsh-remote-dir-picker],
+[data-dsh-remote-dir-picker] * { box-sizing: border-box; }
+/* Dark fallbacks for hosts without theme tokens. The media query only fires
+   when the host does not drive the theme itself (no theme-source attribute);
+   the explicit selectors cover both DSH markers. */
+@media (prefers-color-scheme: dark) {
+  html:not([data-ds-theme-source]) [data-dsh-remote-dir-picker] {
+    --rcp-bg: #2c2c2e;
+    --rcp-bg-input: #242426;
+    --rcp-bg-subtle: #353638;
+    --rcp-text: #f9fafb;
+    --rcp-text-muted: #cfd3d6;
+    --rcp-text-faint: #adb2b8;
+    --rcp-line: rgba(255, 255, 255, 0.08);
+    --rcp-border: rgba(255, 255, 255, 0.18);
+    --rcp-hover: rgba(255, 255, 255, 0.08);
+    --rcp-link: #7aaaff;
+    --rcp-primary-bg: #f9fafb;
+    --rcp-primary-text: #0f1115;
+    --rcp-primary-hover: #ebeef2;
+    --rcp-danger: #ff8a8a;
+    --rcp-backdrop: rgba(0, 0, 0, 0.6);
+    --rcp-shadow: 0 0 0 0.5px var(--rcp-border), 0 16px 48px rgba(0, 0, 0, 0.55);
+    --rcp-focus: #7aaaff;
+    --rcp-focus-ring: rgba(122, 170, 255, 0.28);
+    color-scheme: dark;
+  }
+}
+html[data-ds-theme-source='dark'] [data-dsh-remote-dir-picker],
+body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
+  --rcp-bg: #2c2c2e;
+  --rcp-bg-input: #242426;
+  --rcp-bg-subtle: #353638;
+  --rcp-text: #f9fafb;
+  --rcp-text-muted: #cfd3d6;
+  --rcp-text-faint: #adb2b8;
+  --rcp-line: rgba(255, 255, 255, 0.08);
+  --rcp-border: rgba(255, 255, 255, 0.18);
+  --rcp-hover: rgba(255, 255, 255, 0.08);
+  --rcp-link: #7aaaff;
+  --rcp-primary-bg: #f9fafb;
+  --rcp-primary-text: #0f1115;
+  --rcp-primary-hover: #ebeef2;
+  --rcp-danger: #ff8a8a;
+  --rcp-backdrop: rgba(0, 0, 0, 0.6);
+  --rcp-shadow: 0 0 0 0.5px var(--rcp-border), 0 16px 48px rgba(0, 0, 0, 0.55);
+  --rcp-focus: #7aaaff;
+  --rcp-focus-ring: rgba(122, 170, 255, 0.28);
+  color-scheme: dark;
+}
+[data-dsh-remote-dir-picker] .rcp-panel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 560px;
+  max-height: 100%;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  border: 0;
+  border-radius: var(--dsw-radius-lg, 16px);
+  background: var(--dsw-alias-bg-layer-2, var(--rcp-bg));
+  color: var(--dsw-alias-label-primary, var(--rcp-text));
+  box-shadow: var(--dsw-elevation-prominent, var(--rcp-shadow));
+  outline: none;
+}
+[data-dsh-remote-dir-picker] .rcp-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 8px 8px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--rcp-line));
+}
+[data-dsh-remote-dir-picker] .rcp-title {
+  font-size: 15px;
+  line-height: 22px;
+  font-weight: 600;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+[data-dsh-remote-dir-picker] .rcp-icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  font: inherit;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-dsh-remote-dir-picker] .rcp-path-row {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  padding: 12px 14px 8px;
+}
+[data-dsh-remote-dir-picker] .rcp-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l4, var(--rcp-border));
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-3, var(--rcp-bg-input));
+  color: var(--dsw-alias-label-primary, var(--rcp-text));
+  font: inherit;
+  font-size: 16px;
+  line-height: 1.35;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+[data-dsh-remote-dir-picker] .rcp-input::placeholder {
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  opacity: 1;
+}
+[data-dsh-remote-dir-picker] .rcp-input:focus-visible {
+  border-color: var(--dsw-alias-state-business-primary, var(--rcp-focus));
+  outline: none;
+  box-shadow: 0 0 0 3px var(--rcp-focus-ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-business-primary, var(--rcp-focus)) 22%, transparent);
+}
+[data-dsh-remote-dir-picker] .rcp-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--dsw-radius-md, 12px);
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-dsh-remote-dir-picker] .rcp-btn-ghost,
+[data-dsh-remote-dir-picker] .rcp-btn-secondary {
+  background: transparent;
+  color: var(--dsw-alias-label-primary, var(--rcp-text));
+  box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3, var(--rcp-border));
+}
+[data-dsh-remote-dir-picker] .rcp-btn-primary {
+  background: var(--dsw-alias-button-primary-fill, var(--rcp-primary-bg));
+  color: var(--dsw-alias-label-primary-foreground, var(--rcp-primary-text));
+  font-weight: 600;
+}
+[data-dsh-remote-dir-picker] .rcp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+[data-dsh-remote-dir-picker] .rcp-btn:not(:disabled):active { opacity: 0.85; }
+[data-dsh-remote-dir-picker] .rcp-crumbs {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 0 10px 6px;
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+[data-dsh-remote-dir-picker] .rcp-crumbs::-webkit-scrollbar { display: none; }
+[data-dsh-remote-dir-picker] .rcp-crumb {
+  flex: 0 0 auto;
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 60vw;
+  height: 40px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-link, var(--rcp-link));
+  color: color-mix(in srgb, var(--dsw-alias-link, var(--rcp-link)) 72%, var(--dsw-alias-label-primary, var(--rcp-text)));
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 40px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-dsh-remote-dir-picker] .rcp-crumb-sep {
+  flex: none;
+  padding: 4px 0;
+  color: var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+}
+[data-dsh-remote-dir-picker] .rcp-roots {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 14px 10px;
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+[data-dsh-remote-dir-picker] .rcp-roots::-webkit-scrollbar { display: none; }
+[data-dsh-remote-dir-picker] .rcp-roots-label {
+  flex: none;
+  padding: 4px 0;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+}
+[data-dsh-remote-dir-picker] .rcp-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-module-platform, var(--rcp-bg-subtle));
+  color: var(--dsw-alias-label-secondary, var(--rcp-text));
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-dsh-remote-dir-picker] .rcp-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  border-top: 0.5px solid var(--dsw-alias-border-l2, var(--rcp-line));
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--rcp-line));
+}
+[data-dsh-remote-dir-picker] .rcp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1, var(--rcp-line));
+  background: transparent;
+  color: var(--dsw-alias-label-primary, var(--rcp-text));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+[data-dsh-remote-dir-picker] .rcp-row:last-child { border-bottom: 0; }
+[data-dsh-remote-dir-picker] .rcp-row.is-hidden { opacity: 0.6; }
+[data-dsh-remote-dir-picker] .rcp-row-icon { flex: none; font-size: 16px; }
+[data-dsh-remote-dir-picker] .rcp-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-dsh-remote-dir-picker] .rcp-row-chev {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+}
+[data-dsh-remote-dir-picker] .rcp-empty {
+  padding: 24px 14px;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  font-size: 13px;
+  text-align: center;
+}
+[data-dsh-remote-dir-picker] .rcp-status {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 8px 14px;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  font-size: 12px;
+  line-height: 18px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+[data-dsh-remote-dir-picker] .rcp-status.is-error {
+  color: var(--dsw-alias-state-error-primary, var(--rcp-danger));
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--rcp-danger)) 78%, var(--dsw-alias-label-primary, var(--rcp-text)));
+}
+[data-dsh-remote-dir-picker] .rcp-foot {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 8px;
+  padding: 2px 12px 12px;
+}
+[data-dsh-remote-dir-picker] .rcp-foot .rcp-btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 0 12px;
+  font-size: 15px;
+}
+[data-dsh-remote-dir-picker] .rcp-crumb:focus-visible,
+[data-dsh-remote-dir-picker] .rcp-chip:focus-visible,
+[data-dsh-remote-dir-picker] .rcp-icon-btn:focus-visible,
+[data-dsh-remote-dir-picker] .rcp-row:focus-visible,
+[data-dsh-remote-dir-picker] .rcp-btn:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, var(--rcp-focus)));
+  outline-offset: 2px;
+}
+[data-dsh-remote-dir-picker] .rcp-row:focus-visible { outline-offset: -2px; }
+[data-dsh-remote-dir-picker] .rcp-crumb:focus-visible,
+[data-dsh-remote-dir-picker] .rcp-chip:focus-visible { outline-offset: -2px; }
+[data-dsh-remote-dir-picker] .rcp-icon-btn:active,
+[data-dsh-remote-dir-picker] .rcp-btn-ghost:not(:disabled):active,
+[data-dsh-remote-dir-picker] .rcp-btn-secondary:not(:disabled):active,
+[data-dsh-remote-dir-picker] .rcp-chip:active,
+[data-dsh-remote-dir-picker] .rcp-row:active {
+  background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
+}
+[data-dsh-remote-dir-picker] .rcp-crumb:active { text-decoration-thickness: 2px; }
+@media (hover: hover) {
+  [data-dsh-remote-dir-picker] .rcp-icon-btn:hover {
+    background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
+    color: var(--dsw-alias-label-primary, var(--rcp-text));
+  }
+  [data-dsh-remote-dir-picker] .rcp-btn-ghost:hover,
+  [data-dsh-remote-dir-picker] .rcp-btn-secondary:hover {
+    background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
+  }
+  [data-dsh-remote-dir-picker] .rcp-btn-primary:hover {
+    background: var(--dsw-alias-button-primary-hover, var(--rcp-primary-hover));
+  }
+  [data-dsh-remote-dir-picker] .rcp-crumb:hover { text-decoration-thickness: 2px; }
+  [data-dsh-remote-dir-picker] .rcp-chip:hover {
+    background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
+    color: var(--dsw-alias-label-primary, var(--rcp-text));
+  }
+  [data-dsh-remote-dir-picker] .rcp-row:hover {
+    background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
+  }
+}
+/* Short landscape viewports and phones with the keyboard open: keep the
+   action bar visible. The list absorbs the lost height and scrolls
+   internally; the panel scrolls only when even the fixed rows do not fit. */
+@media (max-height: 420px) {
+  [data-dsh-remote-dir-picker] { padding: 8px; }
+  [data-dsh-remote-dir-picker] .rcp-head { padding-block: 4px; }
+  [data-dsh-remote-dir-picker] .rcp-icon-btn { width: 36px; height: 36px; }
+  [data-dsh-remote-dir-picker] .rcp-path-row { padding-block: 6px 4px; }
+  [data-dsh-remote-dir-picker] .rcp-crumbs { padding-bottom: 2px; }
+  [data-dsh-remote-dir-picker] .rcp-roots { padding-bottom: 4px; }
+  [data-dsh-remote-dir-picker] .rcp-chip { min-height: 40px; padding-block: 6px; }
+  [data-dsh-remote-dir-picker] .rcp-row { min-height: 44px; padding-block: 10px; }
+  [data-dsh-remote-dir-picker] .rcp-status { min-height: 26px; padding-block: 4px; }
+  [data-dsh-remote-dir-picker] .rcp-foot { padding-block: 0 8px; }
+  [data-dsh-remote-dir-picker] .rcp-foot .rcp-btn { min-height: 40px; }
+}
+`;
+
+    function ensurePickerCss() {
+      try {
+        if (document.getElementById(PICKER_STYLE_ID)) return;
+        const style = document.createElement('style');
+        style.id = PICKER_STYLE_ID;
+        style.setAttribute('data-dsh-remote-control', 'picker');
+        style.textContent = PICKER_CSS;
+        document.head.appendChild(style);
+      } catch (err) { /* ignore */ }
+    }
+
     function listHostDirs(target) {
       return fetch('/__remote_ui__/dirs', {
         method: 'POST',
@@ -1683,142 +2115,279 @@ window.__ModuleLoader__.load({
       }));
     }
 
+    // One picker at a time: a second call while one is open (double tap, two
+    // entry points) shares the open dialog instead of stacking another modal.
+    let activePicker = null;
+
     function openHostDirectoryPicker() {
-      return new Promise((resolve) => {
-        const doc = document;
-        let settled = false;
-        let seq = 0;
-        let current = '';
-        const node = (tag, css, text) => {
-          const el = doc.createElement(tag);
-          if (css) el.style.cssText = css;
-          if (text !== undefined) el.textContent = text;
-          return el;
-        };
-        const finish = (value) => {
-          if (settled) return;
-          settled = true;
-          try { overlay.remove(); } catch { /* ignore */ }
-          resolve(value);
-        };
+      if (activePicker) return activePicker.promise;
+      let resolvePicker;
+      const promise = new Promise((resolve) => { resolvePicker = resolve; });
+      const session = { promise };
+      activePicker = session;
+      try {
+        setupHostDirectoryPicker(session, resolvePicker);
+      } catch (err) {
+        if (activePicker === session) activePicker = null;
+        if (session.cleanup) session.cleanup();
+        resolvePicker({ ok: true, value: null });
+      }
+      return promise;
+    }
 
-        const overlay = node('div', 'position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.45);display:flex;align-items:stretch;justify-content:center;padding:12px;box-sizing:border-box;');
-        overlay.setAttribute('role', 'dialog');
-        overlay.setAttribute('aria-modal', 'true');
-        overlay.setAttribute('data-dsh-remote-dir-picker', '1');
-
-        const panel = node('div', 'display:flex;flex-direction:column;width:100%;max-width:560px;max-height:100%;background:#fff;color:#111;border-radius:12px;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.35);font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;');
-
-        const head = node('div', 'display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid rgba(0,0,0,.08);font-weight:600;');
-        head.appendChild(node('span', '', PICKER_TEXT.title));
-        const close = node('button', 'border:0;background:transparent;font-size:22px;line-height:1;padding:2px 8px;color:#444;', '×');
-        close.type = 'button';
-        close.setAttribute('aria-label', PICKER_TEXT.cancel);
-        close.addEventListener('click', () => finish({ ok: true, value: null }));
-        head.appendChild(close);
-        panel.appendChild(head);
-
-        const pathRow = node('div', 'display:flex;gap:8px;padding:10px 14px 6px;');
-        const input = node('input', 'flex:1 1 auto;min-width:0;padding:10px;border:1px solid rgba(0,0,0,.18);border-radius:8px;font:inherit;');
-        input.type = 'text';
-        input.placeholder = PICKER_TEXT.placeholder;
-        input.setAttribute('autocapitalize', 'off');
-        input.setAttribute('autocorrect', 'off');
-        input.setAttribute('spellcheck', 'false');
-        const go = node('button', 'flex:0 0 auto;padding:10px 14px;border:1px solid rgba(0,0,0,.18);border-radius:8px;background:#f5f5f5;color:#111;font:inherit;', PICKER_TEXT.go);
-        go.type = 'button';
-        const goTo = () => { load(input.value.trim()); };
-        go.addEventListener('click', goTo);
-        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goTo(); } });
-        pathRow.appendChild(input);
-        pathRow.appendChild(go);
-        panel.appendChild(pathRow);
-
-        const crumbs = node('div', 'display:flex;flex-wrap:wrap;gap:2px;padding:0 14px 8px;font-size:12px;');
-        panel.appendChild(crumbs);
-
-        const list = node('div', 'flex:1 1 auto;min-height:120px;overflow-y:auto;-webkit-overflow-scrolling:touch;border-top:1px solid rgba(0,0,0,.08);border-bottom:1px solid rgba(0,0,0,.08);');
-        panel.appendChild(list);
-
-        const status = node('div', 'padding:6px 14px;font-size:12px;color:#555;min-height:18px;');
-        panel.appendChild(status);
-
-        const foot = node('div', 'display:flex;gap:8px;padding:10px 14px 14px;');
-        const cancelBtn = node('button', 'flex:1 1 0;padding:11px;border:1px solid rgba(0,0,0,.18);border-radius:8px;background:#fff;color:#111;font:inherit;', PICKER_TEXT.cancel);
-        cancelBtn.type = 'button';
-        const selectBtn = node('button', 'flex:1 1 0;padding:11px;border:0;border-radius:8px;background:#2563eb;color:#fff;font:inherit;font-weight:600;', PICKER_TEXT.select);
-        selectBtn.type = 'button';
-        cancelBtn.addEventListener('click', () => finish({ ok: true, value: null }));
-        selectBtn.addEventListener('click', () => { if (current) finish({ ok: true, value: current }); });
-        foot.appendChild(cancelBtn);
-        foot.appendChild(selectBtn);
-        panel.appendChild(foot);
-
-        overlay.appendChild(panel);
-        overlay.addEventListener('click', (e) => { if (e.target === overlay) finish({ ok: true, value: null }); });
-        doc.body.appendChild(overlay);
-
-        const render = (data) => {
-          current = data.path;
-          input.value = data.path;
-          crumbs.textContent = '';
-          const crumbList = Array.isArray(data.crumbs) ? data.crumbs : [];
-          crumbList.forEach((crumb, index) => {
-            const b = node('button', 'border:0;background:transparent;color:#2563eb;font:inherit;font-size:12px;padding:2px 4px;word-break:break-all;text-align:left;', crumb.name);
-            b.type = 'button';
-            b.addEventListener('click', () => load(crumb.path));
-            crumbs.appendChild(b);
-            if (index < crumbList.length - 1) crumbs.appendChild(node('span', 'padding:2px 0;color:#999;', '/'));
-          });
-          const oldRoots = panel.querySelector('[data-dsh-remote-dir-roots]');
-          if (oldRoots) oldRoots.remove();
-          if (Array.isArray(data.roots) && data.roots.length > 0) {
-            const rootsRow = node('div', 'display:flex;flex-wrap:wrap;gap:6px;padding:0 14px 8px;font-size:12px;');
-            rootsRow.setAttribute('data-dsh-remote-dir-roots', '1');
-            rootsRow.appendChild(node('span', 'color:#666;padding:4px 0;', PICKER_TEXT.drives + ':'));
-            data.roots.forEach((root) => {
-              const rb = node('button', 'border:1px solid rgba(0,0,0,.15);border-radius:6px;background:#f5f5f5;color:#111;font:inherit;font-size:12px;padding:4px 8px;', root);
-              rb.type = 'button';
-              rb.addEventListener('click', () => load(root));
-              rootsRow.appendChild(rb);
-            });
-            panel.insertBefore(rootsRow, list);
+    function setupHostDirectoryPicker(session, resolvePicker) {
+      const doc = document;
+      ensurePickerCss();
+      let settled = false;
+      let seq = 0;
+      let current = '';
+      let overlay = null;
+      let panel = null;
+      const previousFocus = (() => {
+        try {
+          const active = doc.activeElement;
+          return active && typeof active.focus === 'function' ? active : null;
+        } catch (err) { return null; }
+      })();
+      const inerted = [];
+      const node = (tag, className, text) => {
+        const el = doc.createElement(tag);
+        if (className) el.className = className;
+        if (text !== undefined) el.textContent = text;
+        return el;
+      };
+      const focusEl = (el) => {
+        try {
+          if (el && typeof el.focus === 'function') el.focus({ preventScroll: true });
+        } catch (err) { /* ignore */ }
+      };
+      const setBackgroundInert = () => {
+        try {
+          const children = doc.body && doc.body.children ? Array.prototype.slice.call(doc.body.children) : [];
+          for (let i = 0; i < children.length; i++) {
+            const el = children[i];
+            if (!el || el === overlay) continue;
+            const tag = el.tagName ? String(el.tagName).toUpperCase() : '';
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'TEMPLATE') continue;
+            if (el.inert === false) {
+              el.inert = true;
+              inerted.push(el);
+            }
           }
-          list.textContent = '';
-          const entries = Array.isArray(data.entries) ? data.entries : [];
-          if (entries.length === 0) {
-            list.appendChild(node('div', 'padding:24px 14px;color:#777;text-align:center;', PICKER_TEXT.empty));
-          } else {
-            entries.forEach((entry) => {
-              const row = node('button', 'display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;border-bottom:1px solid rgba(0,0,0,.06);background:#fff;color:#111;font:inherit;padding:12px 14px;');
-              row.type = 'button';
-              row.appendChild(node('span', 'font-size:16px;', '📁'));
-              row.appendChild(node('span', 'flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;' + (entry.hidden ? 'opacity:.6;' : ''), entry.name));
-              row.appendChild(node('span', 'color:#999;', '›'));
-              row.addEventListener('click', () => load(entry.path));
-              list.appendChild(row);
-            });
+        } catch (err) { /* ignore */ }
+      };
+      const restoreBackground = () => {
+        for (let i = 0; i < inerted.length; i++) {
+          try { inerted[i].inert = false; } catch (err) { /* ignore */ }
+        }
+        inerted.length = 0;
+      };
+      let cleanup = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (activePicker === session) activePicker = null;
+        if (cleanup) cleanup();
+        resolvePicker(value);
+      };
+      const onKeyDown = (e) => {
+        if (activePicker !== session) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          finish({ ok: true, value: null });
+          return;
+        }
+        if (e.key !== 'Tab') return;
+        try {
+          if (!panel) return;
+          const all = panel.querySelectorAll('button, input, a[href], [tabindex]');
+          const focusables = [];
+          for (let i = 0; i < all.length; i++) {
+            const el = all[i];
+            if (!el || el.disabled) continue;
+            if (el.getAttribute && el.getAttribute('tabindex') === '-1') continue;
+            if (el.getClientRects().length === 0) continue;
+            focusables.push(el);
           }
-          status.style.color = '#555';
-          status.textContent = data.truncated ? PICKER_TEXT.tooMany : '';
-        };
+          // Own every Tab press. DSH may have a modal layer open behind us
+          // (e.g. the sidebar drawer that launched the workspace flow); its
+          // document-level handler would otherwise preventDefault Tab and try
+          // to focus the now-inert app root, freezing keyboard navigation.
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (focusables.length === 0) {
+            focusEl(panel);
+            return;
+          }
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          const active = doc.activeElement;
+          const index = focusables.indexOf(active);
+          const target = index < 0
+            ? (e.shiftKey ? last : first)
+            : focusables[(index + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length];
+          focusEl(target);
+        } catch (err) { /* ignore */ }
+      };
+      cleanup = () => {
+        try { doc.removeEventListener('keydown', onKeyDown, true); } catch (err) { /* ignore */ }
+        restoreBackground();
+        try { if (overlay) overlay.remove(); } catch (err) { /* ignore */ }
+        focusEl(previousFocus && previousFocus.isConnected !== false ? previousFocus : null);
+      };
+      session.cleanup = cleanup;
 
-        const load = (target) => {
-          const mine = ++seq;
-          status.style.color = '#555';
-          status.textContent = PICKER_TEXT.loading;
-          listHostDirs(target).then((data) => {
-            if (settled || mine !== seq) return;
-            render(data);
-          }, (error) => {
-            if (settled || mine !== seq) return;
-            status.style.color = '#b91c1c';
-            status.textContent = PICKER_TEXT.failed + (error && error.message ? error.message : String(error));
+      overlay = node('div');
+      overlay.setAttribute('role', 'dialog');
+      overlay.setAttribute('aria-modal', 'true');
+      overlay.setAttribute('aria-label', PICKER_TEXT.title);
+      overlay.setAttribute('data-dsh-remote-dir-picker', '1');
+
+      panel = node('div', 'rcp-panel');
+      panel.setAttribute('data-rcp-panel', '1');
+      panel.setAttribute('tabindex', '-1');
+
+      const head = node('div', 'rcp-head');
+      head.appendChild(node('span', 'rcp-title', PICKER_TEXT.title));
+      const close = node('button', 'rcp-icon-btn', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', PICKER_TEXT.cancel);
+      close.setAttribute('data-rcp-close', '1');
+      close.addEventListener('click', () => finish({ ok: true, value: null }));
+      head.appendChild(close);
+      panel.appendChild(head);
+
+      const pathRow = node('div', 'rcp-path-row');
+      const input = node('input', 'rcp-input');
+      input.type = 'text';
+      input.placeholder = PICKER_TEXT.placeholder;
+      input.setAttribute('aria-label', PICKER_TEXT.placeholder);
+      input.setAttribute('data-rcp-input', '1');
+      input.setAttribute('autocapitalize', 'off');
+      input.setAttribute('autocorrect', 'off');
+      input.setAttribute('spellcheck', 'false');
+      const go = node('button', 'rcp-btn rcp-btn-ghost', PICKER_TEXT.go);
+      go.type = 'button';
+      go.setAttribute('data-rcp-go', '1');
+      const goTo = () => { load(input.value.trim()); };
+      go.addEventListener('click', goTo);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goTo(); } });
+      pathRow.appendChild(input);
+      pathRow.appendChild(go);
+      panel.appendChild(pathRow);
+
+      const crumbs = node('div', 'rcp-crumbs');
+      panel.appendChild(crumbs);
+
+      const list = node('div', 'rcp-list');
+      list.setAttribute('data-rcp-list', '1');
+      panel.appendChild(list);
+
+      const status = node('div', 'rcp-status');
+      status.setAttribute('data-rcp-status', '1');
+      status.setAttribute('role', 'status');
+      status.setAttribute('aria-live', 'polite');
+      panel.appendChild(status);
+
+      const foot = node('div', 'rcp-foot');
+      const cancelBtn = node('button', 'rcp-btn rcp-btn-secondary', PICKER_TEXT.cancel);
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('data-rcp-cancel', '1');
+      const selectBtn = node('button', 'rcp-btn rcp-btn-primary', PICKER_TEXT.select);
+      selectBtn.type = 'button';
+      selectBtn.disabled = true;
+      selectBtn.setAttribute('data-rcp-select', '1');
+      cancelBtn.addEventListener('click', () => finish({ ok: true, value: null }));
+      selectBtn.addEventListener('click', () => { if (current) finish({ ok: true, value: current }); });
+      foot.appendChild(cancelBtn);
+      foot.appendChild(selectBtn);
+      panel.appendChild(foot);
+
+      overlay.appendChild(panel);
+      overlay.addEventListener('click', (e) => { if (e.target === overlay) finish({ ok: true, value: null }); });
+      doc.body.appendChild(overlay);
+      setBackgroundInert();
+      doc.addEventListener('keydown', onKeyDown, true);
+      focusEl(panel);
+
+      const render = (data) => {
+        current = data.path;
+        input.value = data.path;
+        crumbs.textContent = '';
+        const crumbList = Array.isArray(data.crumbs) ? data.crumbs : [];
+        crumbList.forEach((crumb, index) => {
+          const b = node('button', 'rcp-crumb', crumb.name);
+          b.type = 'button';
+          b.title = crumb.path;
+          b.addEventListener('click', () => load(crumb.path));
+          crumbs.appendChild(b);
+          if (index < crumbList.length - 1) crumbs.appendChild(node('span', 'rcp-crumb-sep', '/'));
+        });
+        const oldRoots = panel.querySelector('[data-dsh-remote-dir-roots]');
+        if (oldRoots) oldRoots.remove();
+        if (Array.isArray(data.roots) && data.roots.length > 0) {
+          const rootsRow = node('div', 'rcp-roots');
+          rootsRow.setAttribute('data-dsh-remote-dir-roots', '1');
+          rootsRow.appendChild(node('span', 'rcp-roots-label', PICKER_TEXT.drives + ':'));
+          data.roots.forEach((root) => {
+            const rb = node('button', 'rcp-chip', root);
+            rb.type = 'button';
+            rb.addEventListener('click', () => load(root));
+            rootsRow.appendChild(rb);
           });
-        };
+          panel.insertBefore(rootsRow, list);
+        }
+        list.textContent = '';
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        if (entries.length === 0) {
+          const emptyEl = node('div', 'rcp-empty', PICKER_TEXT.empty);
+          emptyEl.setAttribute('data-rcp-empty', '1');
+          list.appendChild(emptyEl);
+        } else {
+          entries.forEach((entry) => {
+            const row = node('button', 'rcp-row' + (entry.hidden ? ' is-hidden' : ''));
+            row.type = 'button';
+            row.setAttribute('data-rcp-entry', '1');
+            const folder = node('span', 'rcp-row-icon', '📁');
+            folder.setAttribute('aria-hidden', 'true');
+            row.appendChild(folder);
+            row.appendChild(node('span', 'rcp-row-name', entry.name));
+            const chev = node('span', 'rcp-row-chev', '›');
+            chev.setAttribute('aria-hidden', 'true');
+            row.appendChild(chev);
+            row.addEventListener('click', () => load(entry.path));
+            list.appendChild(row);
+          });
+        }
+        status.classList.remove('is-error');
+        status.textContent = data.truncated ? PICKER_TEXT.tooMany : '';
+        list.setAttribute('aria-busy', 'false');
+        selectBtn.disabled = false;
+      };
 
-        load('');
-      });
+      const load = (target) => {
+        const mine = ++seq;
+        // The button only ever submits the folder whose listing is on screen;
+        // while a navigation is in flight (or after it fails) the old current
+        // path must not be selectable.
+        current = '';
+        selectBtn.disabled = true;
+        list.setAttribute('aria-busy', 'true');
+        status.classList.remove('is-error');
+        status.textContent = PICKER_TEXT.loading;
+        listHostDirs(target).then((data) => {
+          if (settled || mine !== seq) return;
+          render(data);
+        }, (error) => {
+          if (settled || mine !== seq) return;
+          list.setAttribute('aria-busy', 'false');
+          status.classList.add('is-error');
+          status.textContent = PICKER_TEXT.failed + (error && error.message ? error.message : String(error));
+        });
+      };
+
+      load('');
     }
 
     function installHostDirectoryPicker(ctx) {
