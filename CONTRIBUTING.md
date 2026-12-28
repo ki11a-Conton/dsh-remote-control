@@ -41,13 +41,16 @@ npm test                                           # Node 集成/冒烟测试（
 
 ```powershell
 npm run test:rust     # Rust 单元测试：config 归一化、secret 哈希与配对页渲染、request.rs 的请求分类与转发决策
-npm test              # Node 冒烟/集成测试，使用 bin/ 下的预编译内核
+npm test              # Node 冒烟/集成/面板配置测试（含 config-api、panel-config），使用 bin/ 下的预编译内核
 node scripts/check-doc-links.mjs   # 文档相对链接、锚点与围栏配对检查
 ```
 
 测试不需要真实 DSH profile、不会安装插件，也不会改动 live 配置。Windows 的隧道用例用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动 dummy 脚本；Linux/macOS 用 `/bin/bash` 启动可执行 dummy 监督器。
 
-- `test/rust-core.smoke.test.mjs`：Rust 内核 + mock DSH / mock ticket 回调——本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、票据交换与 401 重试、滑动续期、API 代理 Host/Origin 重写、跨站拒绝、WebSocket echo、刷新/撤销设备、端口写回、隧道生命周期、状态目录回退。
+- `test/rust-core.smoke.test.mjs`：Rust 内核 + mock DSH / mock ticket 回调——本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、票据交换与 401 重试、滑动续期、API 代理 Host/Origin 重写、跨站拒绝、WebSocket echo、刷新/撤销设备、端口回退（不改写 `config.port`）、隧道生命周期、状态目录回退。
+- `test/config-api.test.mjs`：relay 配置路由/controller/回滚——门禁拒绝（未登录 401/403、Host/Origin/CSRF 403）、409/422、自动重启（仅 restart 字段）、`.rejected-<时间戳>.json` 回滚、legacy 旧内核/旧 relay 501 `unsupported-config-api`；可选真内核用例需 `DSH_RC_REAL_CORE` 指向新内核。
+- `test/panel-config.test.mjs`：v2 配置面板——五卡（局域网与访问码合卡）、待应用/冲突/运行失败/空态、更换访问码/诊断 Modal、高级折叠、旧内核降级、i18n 与安全文本渲染。
+- `npm test` 已包含 `config-api.test.mjs` 与 `panel-config.test.mjs`（见 `package.json`）。
 - `test/wrapper.smoke.test.mjs`：Node 包装器 + 假 DSH 宿主——内核启动、host 状态路由与二维码 SVG、管理页内联脚本在 DOM 就绪后渲染、refresh CSRF 守卫、revoke 校验、dispose 后关闭远程监听。
 - `test/wrapper.compat.test.mjs`：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 无 `connection`、仅 `webserver/entry-url` 的宿主；断言路由声明 `auth: 'anonymous'`、两条票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 - `test/browser-compat.test.mjs`：在 Node VM 中删除旧内核缺失的标准 API、模拟 `URL.hostname` 为空，验证 polyfill 补齐、原生实现不被覆盖、重复加载幂等。
@@ -87,13 +90,17 @@ dsh-remote-control/
 │  ├─ start-tunnel.ps1 / .sh    SSH 反向隧道监督脚本
 │  ├─ start-cloudflare-tunnel.ps1 / .sh  Cloudflare Tunnel 监督脚本
 │  └─ nginx-dsh-remote.conf     nginx TLS 反代示例
-├─ test/                        见上节
+├─ test/
+│  ├─ config-api.test.mjs       配置路由/controller/回滚（可选真内核需 DSH_RC_REAL_CORE）
+│  ├─ panel-config.test.mjs     v2 配置面板行为/降级/i18n
+│  └─ 其它 smoke/compat/theme    见上节
 ├─ docs/
 │  ├─ README.md                 部署总览：选入口、通用安装/配对/安全、AI Agent 规范、快速 FAQ
 │  ├─ 01-lan-wifi.md            局域网手册
 │  ├─ 02-tailscale-funnel.md    Tailscale Funnel 手册
 │  ├─ 03-vps-ssh-nginx.md       自建 VPS + SSH 隧道 + nginx 手册
-│  └─ 04-cloudflare-tunnel.md   Cloudflare Tunnel 手册
+│  ├─ 04-cloudflare-tunnel.md   Cloudflare Tunnel 手册
+│  └─ UPGRADING.md              升级与迁移：兼容承诺、备份/恢复/回退、Agent 升级清单
 ├─ CONTRIBUTING.md              本文件
 ├─ README.md                    门面、30 秒上手、配置说明（唯一权威表）、本机管理接口
 └─ LICENSE
@@ -108,7 +115,8 @@ dsh-remote-control/
 - **无版本硬约束**：`package.json` 不写 `engines.dsh`，也不写 `@deepseek-ai/dsh*` peer 依赖。DSH 0.3 / 0.4 的兼容性检查只读这两处，不会因 DSH 版本变化把插件判为不兼容而跳过加载。
 - **宿主只强依赖 `webServer`**：`inject = ['webServer']`；`connection`、`logger`、`ctx.on` 在运行时按存在与否懒读取，读不到就降级、不抛异常。
 - **票据来源双通道**：优先用旧版 `connection.authenticatedUrl(origin)`（DSH 0.2.x）；不存在时监听 `webserver/entry-url` 事件，从 DSH 发布的入口列表里取带 `token` 的鉴权 URL（DSH 0.3.x / 0.4.x）。
-- **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke}` 与目录浏览路由 `/__remote_ui__/dirs` 都显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段；插件自己在处理器内做门禁（`/__remote_ui__/dirs` 同样要求 `x-dsh-remote-control: 1`，且不在 `/__remote_control__/` 命名空间下）。
+- **路由鉴权自适应**：本机管理路由 `/__remote_control__/{status,admin,refresh,revoke,keep-awake,doctor}` 与目录浏览路由 `/__remote_ui__/dirs` 都显式声明 `auth: 'anonymous'`。DSH 0.3 起未声明默认 `required`（且带 Host/Origin 可信检查），旧版忽略该字段；插件自己在处理器内做门禁（`/__remote_ui__/dirs` 同样要求 `x-dsh-remote-control: 1`，且不在 `/__remote_control__/` 命名空间下）。
+- **配置路由**：`/__remote_control__/config`（GET/POST）、`/config/apply`、`/access-code` 声明 `auth: 'required'` 并自检 Host/Origin/CSRF（`x-dsh-remote-control: 1`）；未登录 DSH 返回 401/403，缺少或错误 `x-dsh-remote-control` 或跨站/Host 不符返回 403；冲突 409、校验失败 422，旧内核/旧 relay 404/405 映射 501 `unsupported-config-api`；客户端挂载试 `GET /config` 隐藏编辑并提示更新。
 - **客户端清单**：`dsh.client` 声明 `platform: "web"`、`immediately: true`，并显式声明 `external: ["react", "@deepseek-ai/dsh-client-ui-primitives"]`（0.3 用模块表提供；0.2.x 静态表里已有 `react`，多余声明会被忽略）。设置面板用 `slots.inject`/`register`，标签用函数型 thunk，两版均支持；`Button` / `Modal` / `Tag` / `StateDot` 取不到时 `client.js` 退回内置轻量按钮、弹窗、标签与圆点样式，面板仍可打开。
 - **失败不拖垮 DSH**：插件启动失败只记录到 `coreError` / `/status`，不会让 DSH 启动失败；设置面板与 `/status` 仍可打开查看原因。
 - **边界**：若未来 DSH 彻底移除 `webServer` 或公开的 `register` 形式，宿主侧需跟进更新；除此之外的 DSH 小版本更新不应导致插件拒绝加载。
@@ -140,14 +148,16 @@ dsh-remote-control/
 
 - 插件只按 `-ParentPid <内核 PID>` 调用脚本（Windows：`pwsh -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File <script> -ParentPid <pid>`；Linux：脚本作为可执行文件带 `-ParentPid` 参数启动）。其它参数（如 `-ConfigPath`）仅手动运行脚本时可用；要改默认行为就编辑复制后的脚本。
 - 契约：接收 `-ParentPid`、常驻、自行重连；Windows 用 PowerShell 7（`#requires -Version 7.0`），Linux 用 bash。父进程看护与进程树回收由示例脚本与内核（Windows `taskkill /T /F`、Unix 进程组信号）共同完成；不限于 SSH，任何遵守契约的监督脚本都可以填进 `tunnelScript` / `tunnels`。
+- 端口契约：内核 spawn 脚本时注入 `DSH_REMOTE_EFFECTIVE_PORT` 与 `DSH_REMOTE_CONFIG_PATH`；`examples/start-tunnel.ps1` / `.sh` 已优先读它们（旧轮询 `config.port` 仅 fallback）；端口回退不改写 `config.port`，旧复制脚本需更新或固定空闲端口（见 `docs/UPGRADING.md`）。
 - 示例脚本日志写在**脚本同目录**的 `logs/`；Linux 上该目录必须对运行 DSH 的用户可写，否则脚本可能每 5 秒重试而子进程未启动。
 - 状态里的 `tunnel.active` / `tunnels[].active` 只表示监督脚本进程存活，不代表 SSH/cloudflared 已连通。
 
 ## 文档维护
 
-- 事实源分工：配置字段与契约常量只在 README「配置说明」；通用安装/配对/安全/反代/Agent 规范只在 `docs/README.md`；各入口命令与排障只在 01~04；开发内容只在本文件。改一处事实时先找它的唯一落点。
+- 事实源分工：配置字段与契约常量只在 README「配置说明」；通用安装/配对/安全/反代/Agent 规范与生效规则只在 `docs/README.md`（§4.1）；升级/兼容/备份恢复/回退与 Agent 升级清单只在 `docs/UPGRADING.md`；各入口命令与排障只在 01~04；开发内容只在本文件。改一处事实时先找它的唯一落点。
 - 文档不写动态事实：插件版本以 `package.json` / Release 为准；不写测试用例计数、本机验证环境、上游 Node 精确范围、第三方服务限额或作者本机路径；示例只用 RFC 保留地址/域名（`example.com`、`203.0.113.10`、`192.168.1.50` 等）与占位符。
 - 改完运行 `node scripts/check-doc-links.mjs`（检查 `README.md`、`docs/` 各手册与 `CONTRIBUTING.md` 的相对链接、锚点和代码围栏）；文本统一 UTF-8 无 BOM、LF 换行。
+- 发布说明用现有 `node scripts/release.mjs <version> --notes <file> --dry-run`：2–3 句升级提示 + `https://github.com/ki11a-Conton/dsh-remote-control/blob/<tag>/docs/UPGRADING.md` 绝对链接；不改 `scripts/release.mjs`。
 
 ## 依赖、供应链与安全报告
 

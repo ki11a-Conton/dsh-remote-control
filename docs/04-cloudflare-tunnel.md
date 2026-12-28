@@ -126,7 +126,7 @@ Linux 把 `credentials-file` 换成 `'/home/<you>/.cloudflared/<TUNNEL_UUID>.jso
 要点：
 
 - `tunnel:` 填 **UUID**（也可填隧道名，但 UUID 最不会出错）；`credentials-file:` 用上一步生成的 JSON 完整路径。Windows 路径含空格/中文时一定要加引号；YAML 单引号里的反斜杠不需要转义，也可以用正斜杠 `C:/Users/...`。
-- `service:` 填**插件实际端口**（默认 `18765`）。插件端口被占用变成别的值就两处一起改（或把插件 `port` 固定回 18765）。
+- `service:` 填**插件实际监听端口**（默认 `18765`，以面板 `effectivePort` 为准）。端口回退不改写 `config.port`；被占用回退时把本项与插件 `port`（请求值）按实际端口对齐，或把插件 `port` 固定为空闲端口后应用。
 - 最后的 `- service: http_status:404` 是兜底规则，不能删。
 - 改完可先用前台方式手动测试（可选）：`cloudflared tunnel --config "<config.yml 的完整路径>" run`，看到日志出现 `Registered tunnel connection` 即成功；按 `Ctrl+C` 停止，再交给插件管理（不要让两个实例抢同一份配置）。
 - 配置文件/凭据不想放默认位置时：复制 `examples/start-cloudflare-tunnel.ps1` / `.sh` 后改脚本默认值——Windows 改 ps1 的 `param()` 中 `-ConfigPath` 默认值，Linux 改 sh 的 `CF_CONFIG` 默认值（或设环境变量 `DSH_CF_CONFIG`）；插件只传 `-ParentPid`。
@@ -164,7 +164,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 ### 6.2 修改插件配置
 
-按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作。本渠道要填的字段如下（**片段，不是整份文件**）。
+按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作：`publicBaseUrls`/`publicLabels` 可在面板「高级与部署」填写（保存即时生效），`tunnels` 手改后在面板点「应用更改」（触发内核重启约 1 秒）；升级/回退见 [UPGRADING.md](UPGRADING.md)。本渠道要填的字段如下（**片段，不是整份文件**）。
 
 **Windows**：`%USERPROFILE%\.dsh\remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME\remote-control-config.json`）
 
@@ -204,9 +204,9 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 - `pwsh` 用 `(Get-Command pwsh).Source` 查到的绝对路径；Windows JSON 路径反斜杠双写。
 - `publicBaseUrls` 保留其它入口，只追加 `https://dsh.example.com`。
 
-### 6.3 重启 DSH 并检查
+### 6.3 应用并检查
 
-重新启动 DSH Desktop / `dsh web`，等 10–15 秒（cloudflared 首次连接可能需要几秒）：
+按配置修改方式应用或重启 DSH Desktop / `dsh web`（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，controller 未就绪才重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
 
 1. **设置 → 远程控制**：出现 **外网入口 · Cloudflare Tunnel** 条目和二维码。
 2. **插件状态接口**：`tunnels` 数组里有一项 `name: "cloudflare"`、`active: true`、`pid` 有效；`addresses` 包含 `https://dsh.example.com`。**`active` 只表示监督脚本进程存在，不代表 cloudflared 已连上 Cloudflare**（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。Token 服务模式（第 8 节）没有 `tunnels` 项和 `active`，直接看 Cloudflare 后台连接器状态。
@@ -227,7 +227,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 2. 在连接器安装页面复制它给出的安装命令（Windows 是安装服务，Linux 是 `cloudflared service install <token>` 一类命令；以页面显示为准），按提示安装并启动；或在电脑上手动运行它给出的 `cloudflared tunnel run --token <token>`（不建议长期手动，重启会断）。
 3. 在隧道配置里添加 Public hostname：`dsh.example.com` → Service：`http://127.0.0.1:18765`；保存后 Cloudflare 会自动创建 DNS 记录。
 4. 只改插件配置的 `publicBaseUrls`（加 `https://dsh.example.com`，需要的话加 `publicLabels`）；**不要**在 `tunnels` 里再启动一份配置驱动的 cloudflared，也不要重复创建同名路由。
-5. 重启 DSH；面板出现 Cloudflare 入口二维码；另一台设备的浏览器扫码配对。
+5. 保存或点「应用更改」（`publicBaseUrls`/`publicLabels` 面板保存即时生效；无需重启 DSH）；面板出现 Cloudflare 入口二维码；另一台设备的浏览器扫码配对。
 6. 验证：Cloudflare 后台看连接器是否 **Healthy**、`curl -I https://dsh.example.com/` 返回配对页、另一台设备蜂窝扫码后能打开并操作；排查看 Cloudflare 后台和 `cloudflared` 服务日志。区别是：DSH 关闭时 `cloudflared` 服务仍可能在运行，需要单独停它的服务；**没有插件管理的隧道，`tunnel.active` 为 `false` 属正常**，不要用它判断成功/失败。
 
 > 面板 token 等同于隧道凭据，**不要发到聊天/提交到 Git**。不熟悉系统服务时优先用第 5 节的 `config.yml` 方式（示例脚本即按该方式编写）。
@@ -237,9 +237,9 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 - **电脑必须在线**：`cloudflared` 连接器 + DSH 都要运行；电脑睡眠/关机时链接 1033/超时。
 - **DSH 重启**：`tunnels` 脚本随内核重新拉起；Cloudflare 后台连接器显示 Healthy；连续失败看 `cf-run-*.log`。
 - **cloudflared 更新**：脚本启动时带 `--no-autoupdate`（避免后台自动替换在运行的 exe）；升级时手动下载新版替换 exe，再重启 DSH。
-- **插件端口变了**：更新 `config.yml` 的 `service` 端口并重启 DSH/cloudflared；或在面板把 `port` 固定回 18765（`port` 被占用时会自动改）。
-- **DNS/证书**：Cloudflare 自动管理边缘证书；改了主机名要重新 `cloudflared tunnel route dns`，并更新 `config.yml` 的 `hostname`、插件的 `publicBaseUrls`，再重启 DSH 并重新配对。
-- **退出/关闭入口**：停掉 DSH（插件托管的 cloudflared 一起退出）；或在配置里移除 `tunnels` 项、`publicBaseUrls` 中的域名并重启 DSH；不再使用时可在 Cloudflare 后台删除本次的 DNS 记录和隧道（`cloudflared tunnel delete <本次隧道名>`，删除前先停下连接器）。**复用已有隧道或主机名时不要删除整个隧道/DNS**，只移除本入口的 ingress/记录。
+- **插件端口变了**：端口回退不改写 `config.port`，实际监听看面板 `effectivePort`；把 `config.yml` 的 `service` 指向实际端口并重启 cloudflared；或把插件 `port` 固定为空闲端口后应用（restart 类自动重启内核约 1 秒，无需重启 DSH）；旧隧道脚本只轮询 `config.port` 时按 UPGRADING 更新或固定空闲端口。
+- **DNS/证书**：Cloudflare 自动管理边缘证书；改了主机名要重新 `cloudflared tunnel route dns`，并更新 `config.yml` 的 `hostname`、插件的 `publicBaseUrls`（面板保存即时生效，手改后点「应用更改」）并重新配对。
+- **退出/关闭入口**：停掉 DSH（插件托管的 cloudflared 一起退出）；或在配置里移除 `tunnels` 项、`publicBaseUrls` 中的域名后点「应用更改」（或重启 DSH）；不再使用时可在 Cloudflare 后台删除本次的 DNS 记录和隧道（`cloudflared tunnel delete <本次隧道名>`，删除前先停下连接器）。**复用已有隧道或主机名时不要删除整个隧道/DNS**，只移除本入口的 ingress/记录。
 - **日志**：电脑 `logs\cf-tunnel.log`、`logs\cf-run-*.log`（脚本同目录下的 `logs`；Linux 为 `cf-tunnel-linux.log`）；Cloudflare 后台 Zero Trust → Networks → Tunnels 的连接器状态与日志；插件状态 `tunnels[].active`、`addresses`、`devices`。
 
 ## 10. 故障速查（只列本渠道特有）
@@ -286,9 +286,9 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 3. **需要用户本人完成的交互**：`cloudflared tunnel login` 浏览器授权（让用户执行，或获同意后运行并给出 URL）；不要索要账号密码/验证码/2FA。
 4. 先盘点、再创建/复用：`cloudflared tunnel list`；查看现有 `.cloudflared/config.yml` 以及插件配置里已有的 `tunnelScript`/`tunnels`。已有隧道时只有确认它没承载其它服务且用户同意才复用；不要删除或修改无关隧道。`cloudflared tunnel route dns <隧道> <主机名>` 若记录已存在，先核对归属，冲突时优先换专用子域名，不要直接删旧记录；记下 UUID 与 credentials JSON 路径。
 5. 写配置（默认路径只在文件不存在或仅服务本入口时使用）：已有 `.cloudflared/config.yml` 且含其它 hostname 时先备份，把本入口写入独立文件（如 `dsh-remote-config.yml`），并修改复制后脚本的默认配置路径（Windows ps1 的 `param()` 中 `-ConfigPath` 默认值；Linux sh 的 `CF_CONFIG` 默认值或 `DSH_CF_CONFIG` 环境变量；插件只传 `-ParentPid`）；或保留原 `ingress` 项，仅追加本入口并保持最后一条 `http_status:404`。从零开始时写 `tunnel: <UUID>`、`credentials-file`、`ingress`（本入口 + `http_status:404`），确认 YAML 缩进/引号，可先手动 `cloudflared tunnel --config <path> run` 验证注册连接后停止。
-6. 复制 `examples/start-cloudflare-tunnel.ps1`/`.sh` 到固定路径（Windows `C:\dsh-remote\`、Linux `/opt/dsh-remote/` 并 chown 给运行 DSH 的用户，确认该用户能写 `logs/`）；确认脚本默认配置路径与第 5 步一致。先完全退出 DSH、备份插件配置，合并 `publicBaseUrls`、`publicLabels` 和 `tunnels` 项：已有 `tunnelScript` 时不覆盖，把 Cloudflare 作为新项追加进 `tunnels`；没有其它隧道时可用 `tunnels` 新项，或用 `tunnelScript` + `tunnelPwsh`；Windows JSON 路径双反斜杠，校验 JSON，重启 DSH。
+6. 复制 `examples/start-cloudflare-tunnel.ps1`/`.sh` 到固定路径（Windows `C:\dsh-remote\`、Linux `/opt/dsh-remote/` 并 chown 给运行 DSH 的用户，确认该用户能写 `logs/`）；确认脚本默认配置路径与第 5 步一致。先备份插件配置，合并 `publicBaseUrls`、`publicLabels` 和 `tunnels` 项：已有 `tunnelScript` 时不覆盖，把 Cloudflare 作为新项追加进 `tunnels`；没有其它隧道时可用 `tunnels` 新项，或用 `tunnelScript` + `tunnelPwsh`；Windows JSON 路径双反斜杠，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
 7. 验证：命名隧道（config.yml，插件管理）需 `tunnels[].active: true` **且**日志有 `Registered tunnel connection`、Cloudflare 后台 Healthy、`curl -I https://<主机名>/` 返回 2xx；Token 服务模式没有 `tunnels[].active`（`tunnel.active` 为 `false` 正常），查 Cloudflare 后台 Healthy、DNS/公网 URL、另一台设备的浏览器；`active:true` 但日志为空（尤其 Linux）先查脚本目录/logs 属主与写权限；失败按错误码（1033/502/1016/404）定位，不要反复重建隧道。
 8. 另一台设备的浏览器用蜂窝数据下扫面板 Cloudflare 入口二维码；首次在该主机名配对时确认 `devices` 增加；只撤销测试设备；提醒用户每个入口分别配对。
 9. 汇报域名、配对方式、维护（电脑在线/DSH/cloudflared）、隧道状态与日志证据、凭据文件位置（不输出内容）、如何关闭/删除本次入口、备份路径；不要在公开场合泄露凭据；没有实际验证不要声称可用。
 
-**回退/卸载**：完全退出 DSH → 从配置移除本次新增的 `tunnels` 项/`tunnelScript`（原有主隧道恢复原配置/备份）、`publicBaseUrls` 中的域名和 `publicLabels` → 重启 DSH；删除本次复制/修改的脚本副本（复用了脚本则恢复备份）。Cloudflare 侧只清理**本次部署新建且无其它 ingress 的隧道/主机名**：复用隧道时只移除本入口的 ingress 与对应 DNS（原本不属于你创建的主机名/记录不要删）；删除前确认没有其它服务/记录依赖，并先备份 config.yml 与 Cloudflare DNS 记录；不要删除与本次隧道无关的 Cloudflare 记录或用户其它隧道。
+**回退/卸载**：先备份配置 → 从配置移除本次新增的 `tunnels` 项/`tunnelScript`（原有主隧道恢复原配置/备份）、`publicBaseUrls` 中的域名和 `publicLabels` → 在面板点「应用更改」（或重启 DSH）；删除本次复制/修改的脚本副本（复用了脚本则恢复备份）。Cloudflare 侧只清理**本次部署新建且无其它 ingress 的隧道/主机名**：复用隧道时只移除本入口的 ingress 与对应 DNS（原本不属于你创建的主机名/记录不要删）；删除前确认没有其它服务/记录依赖，并先备份 config.yml 与 Cloudflare DNS 记录；不要删除与本次隧道无关的 Cloudflare 记录或用户其它隧道。

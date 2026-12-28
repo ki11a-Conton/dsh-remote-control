@@ -65,8 +65,20 @@ function Write-Log([string]$message) {
 }
 
 function Get-RemoteControlPort {
-    $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-    $configFile = Join-Path $dshHome 'remote-control-config.json'
+    # The core injects the bound port; it stays authoritative when a configured
+    # port falls back to another one. Older cores do not set it.
+    if ($env:DSH_REMOTE_EFFECTIVE_PORT) {
+        $effective = 0
+        if ([int]::TryParse($env:DSH_REMOTE_EFFECTIVE_PORT, [ref]$effective) -and $effective -gt 0) {
+            return $effective
+        }
+    }
+    if ($env:DSH_REMOTE_CONFIG_PATH) {
+        $configFile = $env:DSH_REMOTE_CONFIG_PATH
+    } else {
+        $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+        $configFile = Join-Path $dshHome 'remote-control-config.json'
+    }
     if (Test-Path -LiteralPath $configFile) {
         try {
             $json = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json

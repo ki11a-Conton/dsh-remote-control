@@ -127,7 +127,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 
 ## 6. 第四步：把 Funnel URL 填进插件配置
 
-按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作（退出 DSH → 备份 → 合并 → 校验 → 重启）。本渠道只需要把 Funnel URL **追加**进 `publicBaseUrls`：
+按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作：可直接在面板「高级与部署」追加 `publicBaseUrls`（保存即时生效）；手改时先备份并合并字段，改完在面板点「应用更改」。本渠道只需要把 Funnel URL **追加**进 `publicBaseUrls`；升级/回退见 [UPGRADING.md](UPGRADING.md)：
 
 ```json
 {
@@ -143,7 +143,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 - `publicLabels` 不需要配：`*.ts.net` 会自动显示为「外网入口 · Tailscale Funnel」。
 - 字段含义见 [README → 配置说明](../README.md#配置说明)。
 
-重启后在 **设置 → 远程控制** 应出现 **外网入口 · Tailscale Funnel**。
+保存/应用后在 **设置 → 远程控制** 应出现 **外网入口 · Tailscale Funnel**（`publicBaseUrls` 保存即时生效；手改点「应用更改」）。
 
 > Tailscale Funnel 由 Tailscale 服务自身维护，**不需要**在插件里配置 `tunnelScript`/`tunnels`；Funnel 自身不产生隧道条目，若未配置任何 `tunnelScript`/`tunnels`，状态接口 `tunnel.active` 为 `false` 属正常（不代表失败）；若同时配置了主隧道，`tunnel.active` 反映的是那条主隧道。验收看 `tailscale funnel status`、公网 URL 和手机实测（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。
 
@@ -182,10 +182,10 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 - **保持 Tailscale 在线**：Windows 托盘客户端需随登录启动；Linux `systemctl status tailscaled`。
 - **保持 Funnel 常驻**：用 `--bg` 开启的 Funnel 在重启电脑/Tailscale 后会自动恢复；如果当初是前台运行（没加 `--bg`），重启后需要重新执行常驻命令。电脑需登录且 Tailscale 在运行。
 - **节点密钥过期**：Tailscale 节点密钥默认会过期；如果希望无人值守长期使用，可在 Tailscale 管理后台为该电脑关闭 key expiry（仅在信任这台设备的情况下）。否则过期后需要重新登录，另一台设备会无法访问。
-- **机器名变化**：在 Tailscale 后台重命名机器会改变 `*.ts.net` 主机名，需要更新 `publicBaseUrls`、重启 DSH 并重新扫码。不要在配好后随意改名。
-- **插件端口变了**（18765 被占用时会自动换端口）：重新执行 `tailscale funnel --bg <新端口>`，否则 Funnel 仍指向旧端口；建议把 `port` 固定为 18765 或给 18765 留出空闲。仅换端口不需要重新配对（Cookie 按主机名）。
+- **机器名变化**：在 Tailscale 后台重命名机器会改变 `*.ts.net` 主机名，需要更新 `publicBaseUrls`（面板保存即时生效，手改后点「应用更改」）并重新扫码。不要在配好后随意改名。
+- **插件端口变了**：端口回退不改写 `config.port`，实际监听看面板 `effectivePort`；若实际端口变化，重新执行 `tailscale funnel --bg <实际端口>`，否则 Funnel 仍指向旧端口；建议给 18765 留出空闲或把 `port` 固定为空闲端口后应用。仅换端口不需要重新配对（Cookie 按主机名）。
 - **更新插件/DSH**：重启 DSH 后 Funnel 通常不受影响；若地址改变（如改了机器名），按上面步骤更新配置并重新配对。
-- **关闭本次入口**：按开启时的参数在末尾加 `off`，例如 `tailscale funnel --bg --https=443 18765 off`（与开启时的 `--bg` 或其它 flags 保持一致；以 `tailscale funnel --help` 为准）；也可以在 Tailscale 控制台关闭该节点 Funnel 权限。`tailscale funnel reset` 会清空该节点**全部** Funnel 配置，只有在确认没有其它 Serve/Funnel 服务并征得用户同意时才用。必要时移除配置里的 URL 并重启 DSH。重新开启后需要重新验证 URL。
+- **关闭本次入口**：按开启时的参数在末尾加 `off`，例如 `tailscale funnel --bg --https=443 18765 off`（与开启时的 `--bg` 或其它 flags 保持一致；以 `tailscale funnel --help` 为准）；也可以在 Tailscale 控制台关闭该节点 Funnel 权限。`tailscale funnel reset` 会清空该节点**全部** Funnel 配置，只有在确认没有其它 Serve/Funnel 服务并征得用户同意时才用。必要时移除配置里的 URL 并点「应用更改」（`publicBaseUrls` 保存即时生效）。重新开启后需要重新验证 URL。
 - 不需要在插件里配置 `tunnelScript`/`tunnels`：Funnel 由 Tailscale 服务自身维护；`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常）。
 
 ---
@@ -206,7 +206,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 | 重启电脑后 Funnel 打不开 | Tailscale 没自启/没登录；DSH 没启动；Funnel 目标丢失；当初没加 `--bg` | 打开 Tailscale 客户端确认在线；`tailscale funnel status`；必要时重跑 `tailscale funnel --bg 18765` 并启动 DSH |
 | 速度很慢 | Funnel 链路或跨地区；家庭上行带宽有限 | 文字对话可用；大文件/重度实时交互可考虑 LAN 或 Cloudflare/VPS |
 | `Funnel is not available` / 计划限制 | 当前账号/tailnet 不支持 Funnel | 改用 [Cloudflare Tunnel](04-cloudflare-tunnel.md) 或 [自建服务器](03-vps-ssh-nginx.md)，或找 tailnet 管理员 |
-| 面板里没有 Funnel 入口 | `publicBaseUrls` 没填/没保存/没重启 DSH；JSON 格式错 | 检查配置文件、JSON 语法，重启 DSH；看面板/状态接口 |
+| 面板里没有 Funnel 入口 | `publicBaseUrls` 没填或没应用（手改后需点「应用更改」）；JSON 格式错 | 检查配置/面板，修复后应用或点「重新读取」；看面板/状态接口 |
 | 公网显示“还没有获得访问权限” | 公网入口只接受一次性二维码/链接 | 正常现象；在面板刷新后扫描「Tailscale Funnel」二维码 |
 | 配好局域网后再配 Funnel，另一台设备还用旧登录 | 不同 hostname Cookie 不共享 | 正常；用 Funnel 的二维码再扫一次；之后把 Funnel 书签作为外出入口 |
 

@@ -15,7 +15,7 @@
 2. 让另一台设备（手机、平板或另一台电脑）和这台电脑连**同一个局域网（通常同一个 Wi-Fi）**，用其浏览器或系统相机扫面板上 **局域网 · WLAN** 的二维码（也可在这台设备的浏览器打开面板上的局域网地址，输入访问码）。
 3. 进入 DSH 后把地址加入书签。要出门也能用，继续看 [02 · Tailscale Funnel](02-tailscale-funnel.md)。
 
-> ⚠️ 公网入口**不能**直接打开 `https://…` 根网址（会提示“这台设备还没有获得访问权限”）：**必须先扫面板上对应入口的二维码/一次性链接**。每个入口都要单独配对一次；只有局域网入口可以输访问码。
+> ⚠️ 公网入口**不能**直接打开 `https://…` 根网址（会提示“这台设备还没有获得访问权限”）：**必须先扫面板上对应入口的二维码/一次性链接**。每个入口都要单独配对一次；默认只有局域网/本机入口可以输访问码（`allowPublicAccessCode=true` 时公网入口也可用，风险较高、不建议）。
 
 ---
 
@@ -141,7 +141,7 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 **不要**把完整 `status` 输出发到公开场合：里面有访问码和带一次性 token 的配对链接。
 
-**连接不通时先跑「一键诊断」**：设置面板的「连通性」会逐项检查 DSH 网页服务、局域网入口、配对状态、公网隧道与每个公网入口，并提示保持电脑唤醒未生效的情况（诊断会真的向公网地址发一次 HTTPS 请求，所以「隧道进程活着但没打通」会显示为警告/失败，并给出下一步建议）。另一台设备的浏览器也有同样入口：页面右下角「远程」按钮 → 一键诊断。
+**连接不通时**：v3.6.2 设置面板不显示诊断卡片；可先按对应渠道手册的排查表检查，或在电脑本机访问 `http://127.0.0.1:<DSH 端口>/__remote_control__/doctor`（`/doctor` 仅本机可用，另一台设备的浏览器没有该入口）。
 
 **保持电脑唤醒是否生效？** 面板里的开关只代表已开启；`status.keepAwake.active: true` 只表示内核已经申请到电源请求，不能证明系统当前没有撤销它。真正的确认方式是 Windows 管理员终端执行 `powercfg /requests`：打开后应在 `SYSTEM`（以及 `执行`）下看到 `dsh-remote-core.exe`，并带有「DSH Remote Control: keeping this computer awake…」；关闭开关或退出 DSH 后该行消失。`DISPLAY` 下为「无」是正常的——插件有意不申请保持屏幕常亮，屏幕仍按系统设置熄灭。电池供电、主动睡眠或合盖后，请求可能被系统撤销，需要关一下再开（或重启 DSH）重新生效。
 
@@ -163,24 +163,26 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 ### 4.1 修改配置的标准流程
 
-配置文件位置见 [README → 配置说明](../README.md#配置说明)（字段含义、默认值与契约常量只在那里维护）；各入口手册只给出该渠道要填的示例值。步骤：
-
-1. **完全退出 DSH**（Windows 从托盘退出；Linux 停掉 `dsh web`），避免编辑时被内核写回。
-2. **备份**配置文件，例如 `Copy-Item remote-control-config.json remote-control-config.json.bak`。
-3. **合并，不要覆盖**：手册里的 JSON 都只是「需要改的片段」，把字段合并进现有文件的 `config` 对象，保留 `accessCode`、`tunnels` 等已有字段。Windows 路径里的反斜杠写成 `\\`。
-4. **校验 JSON**：Windows `Get-Content <文件> -Raw | ConvertFrom-Json`；Linux `python3 -m json.tool <文件>`。
-5. **重新启动 DSH**，等几秒再看面板/状态接口是否生效。
-
-状态文件 `remote-control-state.json`、可写回退目录 `.runtime/`、重置方式与 `statePath` 的用法统一见 [README → 配置说明](../README.md#配置说明)。
+配置文件位置、字段与默认值见 [README → 配置说明](../README.md#配置说明)；面板与手改编辑同一份文件。
+- **面板**：`keepAwake` 即时；live 字段（`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`）保存即时生效，不重启、不断连；restart 字段（`lanAccess` 对应 `bind`、`port`、`enabled`）及手改应用的 `upstream`/隧道参数保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配。
+- 应用失败时：`rolledBack=true` 显示「未能应用更改：…。已恢复原配置，未生效。」；`rolledBack=false` 显示「应用失败且自动恢复未完成：…。远程服务当前不可用。」并给「重试应用」「重启远程服务」「运行诊断」及可复制的 `configPath`/`rejectedPath`。
+- 影响类改动应用前先确认：改 `lanAccess`/`port`/`enabled`、`allowPublicAccessCode`→true、调小 `deviceMaxAgeDays`、`accessCodeEnabled`→false；`deviceMaxAgeDays` 调小后超龄设备只在下一次内核启动时清理（本次保存若触发内核重启则立即移除），需重新配对。
+- **手改文件**：先备份；改完在面板点「应用更改」（不自动重启），确认影响类提示；合并 JSON 而不是整份覆盖，保留未知字段与旧别名，不要把 `upstream` 的自动探测值写回文件。
+- **备份与恢复**：面板保存自动生成同目录 `.bak-<YYYYMMDD-HHMMSS>`（保留最近 5 份）；应用失败时被拒内容另存 `.rejected-<YYYYMMDD-HHMMSS>.json` 并自动恢复上次成功配置；手动恢复先完全退出 DSH，再替换配置文件并重启；备份含访问码，勿外传。
+- **BOM/无效/只读**：带 BOM 可直接读取（保存写无 BOM + 备份）；整份无效时不覆盖原文件，进入仅本机安全模式（不监听/不写盘/不生成访问码），错误给出行列/路径与只读副本，修复后点「重新读取」；只读 home 下写控件禁用并显示原因，`keepAwake` 仍走可写回退。
+- **端口回退**：`config.port` 不会被改写；实际监听端口看面板/状态 `effectivePort`（`requestedPort`/`portFallback`），地址/二维码/诊断与外部防火墙、隧道、`config.yml` 都要指向实际端口；示例隧道脚本优先读 `DSH_REMOTE_EFFECTIVE_PORT`/`DSH_REMOTE_CONFIG_PATH`，旧脚本需更新或固定空闲端口。
+- **访问码无可用入口**：默认仅局域网/本机入口可输访问码；没有已应用的局域网入口且未允许公网用码时，访问码暂时没有可用入口（开「局域网访问」或用二维码）；`allowPublicAccessCode=true` 时公网也可用（风险较高，不建议）。
+- **旧内核/旧 relay**：编辑区隐藏并提示更新插件/重启 DSH；旧功能不受影响。
+- 升级/回退/备份恢复/Agent 升级清单见 [docs/UPGRADING.md](UPGRADING.md)；状态文件、`.runtime/` 回退与重置见 [README → 配置说明](../README.md#配置说明)。
 
 ### 4.2 安全默认值（通用规则）
 
 - 公网入口必须走 **HTTPS**（Tailscale Funnel、Cloudflare Tunnel，或你自己 VPS 上的 nginx + 证书）。**不要**把 18765 端口用明文 HTTP 直接端口映射到公网。
 - `allowPublicAccessCode` 保持 `false`：公网只接受高熵、一次性的二维码 token。
-- 局域网访问码只用于局域网/本机入口（长度与默认值见 README 契约常量）；同一 IP 连续输错达到上限会被临时锁定（阈值见 README 契约常量），不影响一次性二维码链接。
+- 默认局域网访问码只用于局域网/本机入口（`allowPublicAccessCode=true` 为例外，不建议）；同一 IP 连续输错达到上限会被临时锁定（阈值见 README 契约常量），不影响一次性二维码链接。
 - **不要转发**含 token 的二维码/链接截图；不要把完整 `status` 输出、`remote-control-state.json`、`remote-control-url.txt` 发到公开场合。
 - **不要公开或提交** `accessCode`、`remote-control-config.json`、设备 Cookie、SSH 私钥、Cloudflare 凭据/连接器 token、任何验证码或 2FA 码。
-- 不用时关闭 DSH，或把配置里 `"enabled": false`；已配置的公网隧道也按各手册停掉（插件不是系统服务）。
+- 不用时关闭 DSH，或把配置里 `"enabled": false` 后点「应用更改」；已配置的公网隧道也按各手册停掉（插件不是系统服务）。
 - 另一台设备的权限 = 这台电脑网页端的权限（读会话、发消息、审批、终端等）：只配对自己的设备；设备丢失时在面板移除该设备。
 
 ### 4.3 通用反向代理要求（所有公网入口）
@@ -205,8 +207,9 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 1. 确认用户的**操作系统与 DSH 形态**（Windows DSH Desktop 还是 Linux DSH CLI）、DSH 版本与已装插件；不要假设路径或端口；查看是否已有 `nginx` / Cloudflare / Tailscale Serve/Funnel 等在用配置。
 2. 让用户选入口（默认先做局域网；外出可选 Tailscale Funnel），把对应手册读完再动手。**任何修改路由器、DNS 注册商、云安全组、系统防火墙或删除/覆盖服务器配置的操作前，必须先得到用户明确确认。**
 3. 需要用户本人交互的步骤（Tailscale 登录、Cloudflare `tunnel login` 浏览器授权、域名注册商改 NS、另一台设备扫码/输码、SSH 密码/密钥设置）**必须让用户自己做**；你只给准确链接和等待确认，不索要密码、私钥、token 或 2FA 验证码。
-4. 修改配置前备份，使用 JSON 合并而不是整份覆盖；每改一次重启 DSH 并实际验证。
+4. 修改配置前备份，使用 JSON 合并而不是整份覆盖；手改后在面板点「应用更改」并实际验证（restart 类自动重启内核约 1 秒，无需重启 DSH；controller 未就绪才重启 DSH）；保留未知字段与旧别名，不写回 upstream 自动探测值。
 5. 绝不打印、回显或提交 `accessCode`、配对 token、设备 Cookie、私钥、Cloudflare 凭据；不要在公开文档/示例/提交中写入用户的真实域名/IP。
+6. 升级已有安装：先读 [docs/UPGRADING.md](UPGRADING.md) 并备份；手改文件后让用户在面板点「应用更改」（不要假设自动生效）；保留未知字段与旧别名，不要把 `upstream` 的自动探测值写回文件。
 
 ### 5.2 执行顺序
 
@@ -216,6 +219,7 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 4. 让用户刷新二维码，用另一台设备实际配对（公网用蜂窝数据验证）；首次在该主机名配对时 `devices` 数量应增加。只撤销你自己为测试配对的设备，**不要移除用户的真实设备**。
 5. **没有实际验证就不要说“已经能用”**：至少给出状态接口、URL 返回码/配对页、设备列表中的真实证据。若被权限、登录、DNS 传播或用户不在场卡住，停在确切一步说明还差什么，不要反复重试或猜测。
 6. 汇报：入口 URL、如何扫码/使用、当前隧道与设备状态、日志位置、备份位置、回退步骤。
+7. 升级已有安装：先读 [docs/UPGRADING.md](UPGRADING.md) 并备份配置；查看 `status` 的 `configState`/`parseError`；手改后让用户在面板点「应用更改」（不自动重启），再验证状态与连通性。
 
 安全红线（做任何一步都要遵守）：
 
@@ -241,13 +245,14 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
 1. 先检查我的系统、DSH 形态/版本、是否已有同名插件、配置文件位置，以及是否已有
    nginx / Cloudflare / Tailscale Serve/Funnel 等在用配置；我确认后再动手；
 2. 需要交互登录（Tailscale/Cloudflare/SSH/域名）时提醒我本人操作，不要向我要密码、私钥或验证码；
-3. 修改配置前备份，合并 JSON 字段而不是覆盖；每改一次记得重启 DSH 并验证；
+3. 修改配置前备份，合并 JSON 字段而不是覆盖；手改后在面板点「应用更改」并验证（restart 类自动重启内核约 1 秒，无需重启 DSH）；
 4. 不要公网开放 18765、不要打开 allowPublicAccessCode、不要把 token/访问码/凭据
    输出到对话、公开文档或 Git；
 5. Tailscale Funnel 没有插件管理的隧道，不要等 tunnel.active=true；用 tailscale funnel status
    + 公网 URL + 另一台设备的浏览器蜂窝配对来验收；
 6. 每一步告诉我实际验证到了什么（状态接口、URL、设备列表），不要编造成功；
    卡住就停在具体步骤并告诉我缺什么。
+7. 升级已有安装时先读 docs/UPGRADING.md 并备份现有配置；手改文件后在面板点「应用更改」（不自动生效），保留未知字段与旧别名，不写回 upstream 自动探测值。
 
 我确认后你再开始。完成后告诉我：入口地址、怎么扫码、怎么撤销设备、日志/备份/回退位置。
 ```
@@ -268,8 +273,11 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
 | 电脑重启后入口变了 / 打不开 | DSH 没启动，或端口/隧道地址变了；看面板和 `remote-control-url.txt`；Tailscale Funnel 必须用 `--bg` 开启才会在重启后自动恢复 |
 | 公网入口 502 / 连不上 | 隧道没起来、DSH 没开、隧道目标端口不是实际插件端口；Tailscale 查 `tailscale funnel status`，Cloudflare 查后台连接器，VPS 查脚本日志与 `18766` 监听；见对应手册排查表 |
 | 二维码扫不出来 | 用系统相机或 Safari/Chrome 扫，不要用会二次压缩/裁剪的 App；也可复制一次性链接到另一台设备的浏览器打开（保留完整 `#t=`） |
-| 忘记访问码 / 访问码被锁 | 看面板，或读配置文件的 `accessCode`（不要公开）；改配置后重启 DSH 换新码；连续输错达上限会临时锁定一段时间，等一会或改用二维码 |
+| 忘记访问码 / 访问码被锁 | 看面板，或读配置文件的 `accessCode`（不要公开）；在面板「更换访问码…」即时生效（旧码立即失效，已配对设备不受影响），手改 `accessCode` 后点「应用更改」；连续输错达上限会临时锁定一段时间，等一会或改用二维码 |
 | 想撤销某台设备 | 在面板「已配对设备」里移除（推荐）；只有要清空**全部**配对时才按 `statePath` 删除状态文件，见 [README → 配置说明](../README.md#配置说明) |
+| 面板改了设置什么时候生效？失败怎么办？ | live 字段保存即时生效（不重启、不断连）；LAN/端口/启停等保存后自动应用（约 1 秒内核重启，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配）；失败自动恢复上次成功配置，恢复未完成时按 [§4.1](#41-修改配置的标准流程) 提示重试应用/重启远程服务/运行诊断。 |
+| 手改配置后没生效 / 提示无法解析或带 BOM / 只读怎么办？ | 手改后须在面板点「应用更改」才生效；BOM 可直接读取；整份无效时不覆盖文件，按 [§4.1](#41-修改配置的标准流程) 给出行列/路径与「重新读取」；只读 home 显示原因且 `keepAwake` 仍可切换。升级/回退/备份恢复见 [UPGRADING.md](UPGRADING.md)。 |
+| 把设备登录有效期改小后设备少了？ | 超过新期限的已配对设备会在下一次内核启动时移除（本次保存若触发内核重启则立即移除），需要重新配对；应用前会先确认并显示提醒。详见 [§4.1](#41-修改配置的标准流程)。 |
 | 上传大文件报 413 / 流式输出卡住 | 见对应渠道手册排查表（反代需关闭缓冲、放宽请求体上限与读超时） |
 | 另一台设备的浏览器一直转圈 / 很慢 | 公网链路取决于隧道和所在网络；先测局域网是否正常；再看对应渠道手册 |
 | 离开一会儿后另一台设备就连不上 / 页面一直转圈 | 电脑可能已因闲置睡眠或休眠。Windows 可在「设置 → 远程控制」打开「保持电脑唤醒」（默认关闭）：只在远程控制运行、接电源且未主动合盖或睡眠时有效，电池供电时仍可能休眠。另检查 DSH 是否仍在运行、网络或隧道是否断开 |
