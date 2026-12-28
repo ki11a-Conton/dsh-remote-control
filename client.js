@@ -734,6 +734,8 @@ window.__ModuleLoader__.load({
     let HostStateDot = null;
     let HostSwitch = null;
     let HostSegmentedControl = null;
+    let HostInput = null;
+    let HostToast = null;
     try {
       const primitives = require('@deepseek-ai/dsh-client-ui-primitives');
       if (primitives && primitives.Button) HostButton = primitives.Button;
@@ -742,51 +744,56 @@ window.__ModuleLoader__.load({
       if (primitives && primitives.StateDot) HostStateDot = primitives.StateDot;
       if (primitives && primitives.Switch) HostSwitch = primitives.Switch;
       if (primitives && primitives.SegmentedControl) HostSegmentedControl = primitives.SegmentedControl;
+      if (primitives && primitives.Input) HostInput = primitives.Input;
+      if (primitives && primitives.Toast) HostToast = primitives.Toast;
     } catch (err) {
       try { console.warn('[remote-control] host primitives unavailable', err); } catch (ignore) { /* ignore */ }
     }
 
-    // Read-only capsule facts (the device count) are the host's Tag, so they
-    // share one geometry and palette with the rest of DSH (plugin cards,
-    // plugin market). `tone` is the host's own vocabulary.
+    // Read-only capsule facts (device count, pending) use the host Tag so they
+    // share geometry and palette with the rest of DSH.
     function RcTag(props) {
       if (HostTag) return h(HostTag, props);
       return h('span', {
         className: 'rc-tag-fallback' + (props.className ? ' ' + props.className : ''),
         'data-tone': props.tone || 'outline',
+        title: props.title,
       }, props.children);
     }
 
-    // Run state follows the host's plugin rows: a StateDot plus a quiet text
-    // label, no boxed pill of its own. Same colours and geometry as DSH uses
-    // for "running / idle" facts.
-    function RcStatus(props) {
-      const dot = HostStateDot
-        ? h(HostStateDot, { state: props.on ? 'done' : 'idle', size: 10 })
-        : h('span', { className: 'rc-dot-fallback', 'data-on': props.on ? '1' : '0', 'aria-hidden': 'true' });
-      return h('span', { className: 'rc-status' + (props.on ? '' : ' is-off'), role: 'status' }, dot, h('span', null, props.children));
-    }
-
-    // Host StateDot states are done / warning / error / idle; our checks map
-    // ok -> done, warn -> warning, fail -> error so colour, size and geometry
-    // match the rest of DSH. Fallback keeps the same palette without the host.
-    function RcStateDot(props) {
-      if (HostStateDot) return h(HostStateDot, { state: props.state, size: props.size || 10 });
+    function RcDot(props) {
+      const state = props.state || 'idle';
+      if (HostStateDot) return h(HostStateDot, { state: state, size: props.size || 10 });
       return h('span', {
-        className: 'rc-dot-fallback rc-dot-fallback-state',
-        'data-state': props.state,
+        className: 'rc-dot-fallback',
+        'data-state': state,
         'aria-hidden': 'true',
       });
+    }
+
+    // Run state follows the host's plugin rows: a StateDot plus a quiet text
+    // label. running=false uses the host's error dot (red), never idle grey.
+    function RcStatus(props) {
+      const state = props.state || (props.on ? 'done' : 'idle');
+      return h('span', { className: 'rc-status' + (props.on ? '' : ' is-off'), role: 'status', title: props.title },
+        RcDot({ state: state, size: 10 }),
+        h('span', null, props.children),
+      );
     }
 
     function RcButton(props) {
       if (HostButton) return h(HostButton, props);
       const { variant, size, className, children, ...rest } = props;
-      return h('button', Object.assign({ type: 'button', className: 'rc-btn-fallback' + (className ? ' ' + className : '') }, rest), children);
+      return h('button', Object.assign({
+        type: 'button',
+        'data-variant': variant || 'ghost',
+        'data-size': size || 'md',
+        className: 'rc-btn-fallback' + (className ? ' ' + className : ''),
+      }, rest), children);
     }
 
-    // Host Switch when the host runtime is present (the common case); the
-    // bare-DOM fallback keeps the same role, ARIA state and token palette.
+    // Host Switch when the host runtime is present; the bare-DOM fallback keeps
+    // the same role, ARIA state and token palette.
     function RcSwitch(props) {
       if (HostSwitch) return h(HostSwitch, props);
       return h('button', {
@@ -801,20 +808,154 @@ window.__ModuleLoader__.load({
       }, h('span', { className: 'rc-switch-fallback-thumb', 'aria-hidden': 'true' }));
     }
 
-    // Fallback confirmation dialog for bare DOMs without the host Modal. The
-    // real page always renders the host Modal (same mask, radius and buttons).
-    function RcModal(props) {
-      if (HostModal) return h(HostModal, props);
-      const onKeyDown = function (event) {
-        if (event.key === 'Escape' && props.onClose) props.onClose();
-      };
-      return h('div', { className: 'rc-modal-fallback-mask', role: 'presentation', onKeyDown: onKeyDown },
-        h('div', { className: 'rc-modal-fallback', role: 'dialog', 'aria-modal': 'true', 'aria-label': props.title, tabIndex: -1 },
-          h('h2', { className: 'rc-modal-fallback-title' }, props.title),
-          props.children,
-          h('div', { className: 'rc-modal-fallback-footer' }, props.footer),
+    // Host Input has no label/hint/invalid styling; the wrapper class supplies
+    // width and the error border, callers supply aria-invalid/describedby.
+    function RcInput(props) {
+      const { invalid, inputRef, className, ...rest } = props;
+      const cls = 'rc-input' + (invalid ? ' is-invalid' : '') + (className ? ' ' + className : '');
+      if (HostInput) {
+        const hostProps = Object.assign({}, rest, { className: cls });
+        if (inputRef) hostProps.ref = inputRef;
+        return h(HostInput, hostProps);
+      }
+      const inputProps = Object.assign({}, rest, { className: cls + ' rc-input-fallback' });
+      if (inputRef) inputProps.ref = inputRef;
+      return h('input', inputProps);
+    }
+
+    // Host SegmentedControl carries the tab/panel aria contract; the fallback
+    // mirrors the same ids, aria-controls, roving tabindex and arrow keys.
+    function RcSegmentedControl(props) {
+      const { id, value, options, onChange, label, disabled, className } = props;
+      if (HostSegmentedControl) {
+        return h(HostSegmentedControl, {
+          id: id, value: value, options: options, onChange: onChange,
+          label: label, disabled: disabled, className: className,
+        });
+      }
+      function onTabKey(event, index) {
+        let next = -1;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % options.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = options.length - 1;
+        if (next < 0) return;
+        if (event.preventDefault) event.preventDefault();
+        onChange(options[next].value);
+        const el = document.getElementById(id + '-' + options[next].value);
+        if (el && el.focus) el.focus();
+      }
+      return h('div', {
+        className: 'rc-seg-fallback' + (className ? ' ' + className : ''),
+        role: 'tablist', 'aria-label': label,
+      }, options.map(function (o, i) {
+        const selected = o.value === value;
+        return h('button', {
+          key: o.value,
+          id: id + '-' + o.value,
+          type: 'button',
+          role: 'tab',
+          className: 'rc-seg-tab' + (selected ? ' is-on' : ''),
+          'aria-selected': selected ? 'true' : 'false',
+          'aria-controls': id + '-' + o.value + '-panel',
+          tabIndex: selected ? 0 : -1,
+          disabled: !!(disabled || o.disabled),
+          title: o.title,
+          onClick: function () { if (!selected) onChange(o.value); },
+          onKeyDown: function (e) { onTabKey(e, i); },
+        }, o.label);
+      }));
+    }
+
+    // Fallback dialog for bare DOMs without the host Modal. It mirrors the
+    // host's focus trap, initial focus, Escape close and focus restore.
+    function RcModalFallback(props) {
+      const dialogRef = useRef(null);
+      useEffect(function () {
+        const previous = (typeof document !== 'undefined' && document.activeElement) || null;
+        const dialog = dialogRef.current;
+        function focusables() {
+          if (!dialog || !dialog.querySelectorAll) return [];
+          return Array.prototype.slice.call(dialog.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])'
+          ));
+        }
+        let target = dialog && dialog.querySelector ? dialog.querySelector('[data-modal-autofocus]') : null;
+        if (!target) {
+          const all = focusables();
+          target = all[0] || dialog;
+        }
+        if (target && target.focus) {
+          try { target.focus(); } catch (ignore) { /* ignore */ }
+        }
+        function onKeyDown(event) {
+          if (event.key === 'Escape') {
+            if (event.preventDefault) event.preventDefault();
+            if (props.onClose) props.onClose();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          const items = focusables();
+          if (!items.length) { if (event.preventDefault) event.preventDefault(); return; }
+          const first = items[0];
+          const last = items[items.length - 1];
+          const active = document.activeElement;
+          const inside = !!(dialog && dialog.contains && dialog.contains(active));
+          if (event.shiftKey) {
+            if (active === first || !inside) { if (event.preventDefault) event.preventDefault(); last.focus(); }
+          } else if (active === last || !inside) {
+            if (event.preventDefault) event.preventDefault(); first.focus();
+          }
+        }
+        document.addEventListener('keydown', onKeyDown, true);
+        return function () {
+          document.removeEventListener('keydown', onKeyDown, true);
+          try { if (previous && previous.focus) previous.focus(); } catch (ignore) { /* ignore */ }
+        };
+      }, []);
+      return h('div', {
+        className: 'rc-modal-fallback-mask', role: 'presentation',
+        onMouseDown: function (event) {
+          if (event.target === event.currentTarget && props.onClose) props.onClose();
+        },
+      },
+        h('div', {
+          className: 'rc-modal-fallback' + (props.className ? ' ' + props.className : ''),
+          role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'rc-modal-fallback-title',
+          'aria-describedby': props.description ? 'rc-modal-fallback-desc' : undefined,
+          tabIndex: -1, ref: dialogRef,
+        },
+          h('div', { className: 'rc-modal-fallback-head' },
+            h('h2', { id: 'rc-modal-fallback-title', className: 'rc-modal-fallback-title' }, props.title),
+            h('button', {
+              type: 'button', className: 'rc-modal-fallback-close',
+              'aria-label': props.closeLabel || 'Close',
+              onClick: function () { if (props.onClose) props.onClose(); },
+            }, '×'),
+          ),
+          props.description ? h('p', { id: 'rc-modal-fallback-desc', className: 'rc-modal-desc' }, props.description) : null,
+          h('div', { className: 'rc-modal-fallback-body' }, props.children),
+          props.footer ? h('div', { className: 'rc-modal-fallback-footer' }, props.footer) : null,
         ),
       );
+    }
+
+    function RcModal(props) {
+      if (HostModal) return h(HostModal, props);
+      return h(RcModalFallback, props);
+    }
+
+    function RcToast(props) {
+      const { text, onDone, tone } = props;
+      useEffect(function () {
+        if (HostToast) return undefined;
+        const timer = window.setTimeout(function () { if (onDone) onDone(); }, 2600);
+        return function () { window.clearTimeout(timer); };
+      }, [text]);
+      if (HostToast) {
+        return h(HostToast, { text: text, tone: tone || 'success', onDone: onDone, holdMs: 2600 });
+      }
+      return h('div', { className: 'rc-toast-fallback', role: 'status' }, text);
     }
 
     // ---- copy (zh / en) ------------------------------------------------------
@@ -829,37 +970,252 @@ window.__ModuleLoader__.load({
         subtitle: '从另一台设备的浏览器远程访问这台电脑上的 DSH。',
         statusOn: '运行中',
         statusOff: '未运行',
+        statusTitle: '本机服务正在监听；公网可达性见连接入口与诊断。',
         loading: '读取中…',
         loadFailed: '读取状态失败：{error}',
         retry: '重试',
+        diagRun: '运行诊断',
         scanTitle: '连接入口',
-        scanHint: '扫码或打开链接，一次有效。',
-        refresh: '刷新',
+        scanHint: '用另一台设备扫码或打开链接，一次有效；刷新后旧二维码和链接失效，已配对设备不受影响。',
+        refresh: '刷新二维码',
+        refreshing: '刷新中…',
         expiresAt: '有效至 {time}',
+        refreshFailed: '刷新失败：{error}',
         copy: '复制',
         copied: '已复制',
         copyEntryLabel: '复制「{entry}」链接',
         copyCodeLabel: '复制访问码',
+        qrMissing: '二维码不可用，请复制链接。',
+        entryEmptyTitle: '现在没有可用的连接入口。',
+        entryEmptyLanOff: '打开局域网访问后，同一 Wi-Fi 下的设备才能访问这台电脑；系统防火墙可能询问是否允许。',
+        entryEmptyNoAddr: '检查这台电脑是否已连接局域网。',
+        entryEmptyCustom: '监听地址由配置文件指定；请检查网络连接或运行诊断。',
+        enableLan: '开启局域网访问',
+        tunnelStopped: '公网隧道未运行，公网入口可能无法访问。',
+        runningFailedTitle: '远程服务未运行',
+        runningReasonDisabled: '远程控制已在配置文件中停用；启用后点「应用更改」。',
+        runningReasonListenFailed: '远程服务监听失败。',
+        runningReasonNoAddresses: '没有找到可用的访问地址。',
+        runningReasonConfigInvalid: '配置文件无法解析。',
+        runningReasonSafeMode: '远程服务处于安全模式。',
+        runningReasonGeneric: '远程服务未能启动。',
+        unsupportedConfig: '远程服务内核版本较旧，暂时无法在面板修改配置；重启 DSH 或更新插件后可用。',
+        lanAccessTitle: '局域网与访问码',
+        lanLabel: '局域网访问',
+        pendingTag: '待应用',
+        pendingTagTitle: '尚未生效，应用后生效',
+        lanOnDesc: '关闭会断开局域网已配对设备；上方连接入口包含「局域网 · WLAN」，请只在可信 Wi-Fi 下使用；系统防火墙可能询问是否允许。',
+        lanOffDesc: '已关闭；开启后上方连接入口会多出「局域网 · WLAN」，同一 Wi-Fi 下的设备才能访问，系统防火墙可能询问是否允许。',
+        lanPendingOnDesc: '配置已改为开启，尚未应用；当前局域网入口仍不可用。',
+        lanPendingOffDesc: '配置已改为关闭，尚未应用；当前局域网入口仍可用。',
+        lanCustomDesc: '监听地址由配置文件指定，此处不可切换；修改请编辑配置文件后应用。',
+        lanBusyDesc: '正在应用…（远程控制内核将重启，远程连接会短暂中断，已配对设备无需重配）',
+        lanFailed: '未能更改局域网访问，请重试。',
+        lanAddress: '当前局域网地址：{address}',
+        lanNoAddress: '没有发现局域网地址；检查网络连接或运行诊断',
+        configReadonly: '配置文件为只读，暂时无法更改。',
+        configInvalid: '配置文件有误，暂时无法更改。',
+        configSafeMode: '服务处于安全模式，暂时无法更改。',
+        configConflictRetry: '配置文件刚刚有更新，已刷新，请重试。',
         accessTitle: '访问码',
-        accessHint: '仅本机和局域网可用；出门在外请扫码。',
+        accessLabel: '访问码登录',
+        accessOnDesc: '同一 Wi-Fi 下的设备可输入此码登录；关闭后新设备只能扫码，已配对设备不受影响。',
+        accessOffDesc: '访问码登录已关闭，另一台设备只能扫码配对；已配对设备不受影响。',
+        accessPublicOnlyDesc: '公网入口可用此码登录；关闭后新设备只能扫码，已配对设备不受影响。',
+        accessPublicWarn: '公网入口也可用此码登录（风险较高）；建议只把码给可信设备。',
+        accessM2RowDesc: '访问码登录已开启。',
+        accessM2Title: '访问码登录已开启，但当前没有可用入口。',
+        accessM2LanOff: '局域网访问已关闭；在卡片顶部开启「局域网访问」后即可使用。',
+        accessM2NoAddr: '没有发现局域网地址；检查网络连接或运行诊断。',
+        accessUnavailRunning: '远程服务未运行时，访问码暂不可用。',
+        accessSaveBusy: '正在保存…',
+        accessSaveFailed: '未能保存访问码设置，请重试。',
+        pendingAccessCloseCode: '访问码登录关闭将在应用后生效；下方仍是当前访问码。',
+        pendingAccessClose: '访问码登录关闭将在应用后生效。',
+        pendingAccessOpen: '访问码登录开启将在应用后生效；当前尚未启用。',
+        pendingCodeNote: '配置中有新的访问码，应用后生效；下方仍是当前有效码。',
+        pendingInlineApply: '应用',
+        pendingInlineApplyAria: '应用配置更改',
+        pendingBlocked: '请先应用待处理更改。',
+        codeShownLabel: '当前访问码 {code}',
+        codeHiddenLabel: '访问码已隐藏',
+        codeHide: '隐藏',
+        codeShow: '显示',
+        codeHideAria: '隐藏访问码',
+        codeShowAria: '显示访问码',
+        changeCode: '更换访问码…',
+        changeCodeAria: '更换访问码',
+        changeTitle: '更换访问码',
+        changeDesc: '另一台设备下次登录时会使用新的 6 位码；已配对设备不受影响。',
+        changeHint: '保存后旧访问码立即失效；此项即时生效，不会中断连接。',
+        newCodeLabel: '新访问码',
+        newCodePlaceholder: '6 位数字',
+        regenerate: '换一组',
+        saveAndChange: '保存并更换',
+        savingCode: '正在更换…',
+        codeInvalidLen: '请输入 6 位数字。',
+        codeSame: '新访问码与当前相同。',
+        codeSaveFailed: '保存失败：{error}',
+        change409: '配置文件刚被修改，未保存；已载入最新配置，请核对后再点保存。',
+        codeChanged: '访问码已更换',
         devicesTitle: '已配对设备',
-        noDevices: '还没有已配对设备。',
+        noDevicesPairedAccess: '还没有已配对设备。用另一台设备扫码，或输入上方访问码登录。',
+        noDevicesPaired: '还没有已配对设备。用另一台设备扫码配对。',
+        noDevicesNoEntry: '还没有已配对设备。先在上方创建连接入口。',
         remove: '移除',
+        removeAria: '移除 {name}',
         removeTitle: '移除设备？',
-        removeDesc: '移除后，此设备需要重新扫码才能连接。',
-        cancel: '取消',
-        close: '关闭',
+        removeDesc: '移除后，此设备需要重新配对才能连接。',
+        removingDevice: '正在移除…',
         deviceFallback: '设备',
         pairedOn: '配对于 {date}',
         lastUsed: '最近使用 {time}',
-        codeLoginOff: '访问码登录已关闭，请扫码配对。',
-        emptyAddresses: '没有可用的访问地址。请检查配置里的 bind 和 publicBaseUrl。',
-        multiEntryHint: '出门在外用外网入口；同一 Wi-Fi 用局域网入口。',
+        removeFailed: '移除失败：{error}',
+        cancel: '取消',
+        close: '关闭',
         filesTitle: '文件',
+        configLabel: '配置文件',
+        stateLabel: '状态文件',
         powerTitle: '电源',
+        awakeLabel: '保持电脑唤醒',
+        awakeDesc: '远程控制运行期间，电脑不会因闲置睡眠。屏幕照常熄灭；用电池时仍可能休眠。',
+        awakeUnsupported: '仅 Windows 可用。',
+        awakeInactive: '尚未生效；可关闭再打开开关，或运行诊断。',
+        awakeFailed: '设置失败，请重试。',
+        awakeSaveFailed: '无法保存设置，请检查配置文件。',
+        localOnly: '此页面仅在本机可见。',
+        copyFailed: '复制失败，请手动选择文本复制。',
+        yesterday: '昨日 {time}',
+        tomorrow: '明日 {time}',
+        advTitle: '高级与部署',
+        advSummary: '端口 {port} · 公网入口 {count}',
+        advSummaryFallback: '端口 {port}（请求 {requested}） · 公网入口 {count}',
+        advDirty: '未保存的更改',
+        advConflictSummary: '草稿未保存 · 配置有冲突',
+        advIntro: '以下内容与上方文件卡是同一份配置；保存会写回该文件。保存后立即生效；仅修改端口或含重启字段时，远程控制内核会重启，远程连接会短暂中断，已配对设备无需重配。',
+        advPending: '此配置有更新，尚未应用。',
+        advPublicGroup: '公网入口',
+        advAdd: '+ 添加',
+        advRemove: '移除',
+        advPublicUrlLabel: '入口地址',
+        advPublicLabelLabel: '显示名称（可选）',
+        advPublicUrlPlaceholder: 'https://…',
+        advPublicLabelPlaceholder: '可选',
+        advPublicUrlAria: '公网入口 {n} 地址',
+        advPublicLabelAria: '公网入口 {n} 显示名称',
+        advPublicRemoveAria: '移除公网入口 {n}',
+        advPublicHelper: '这里只声明入口地址（只填 http:// 或 https:// 开头的来源，路径不生效）；实际转发由外部隧道和服务器完成。',
+        advPublicEmpty: '尚未配置公网入口；只在局域网使用可以留空。',
+        advNetworkGroup: '网络与有效期',
+        advPort: '监听端口',
+        advPortHint: '端口被占用时会自动改用其他端口；这里填写的值不会被改写。',
+        advPortFallback: '当前实际监听 {effective}（{requested} 被占用）。',
+        advPairTtl: '二维码有效期',
+        advPairTtlHint: '只影响之后新生成的二维码。',
+        advDeviceMaxAge: '设备登录有效期',
+        advDeviceMaxAgeHint: '超过这个天数未使用的设备会被移除，需要重新配对。',
+        advDeviceMaxAgeWarn: '超过 {n} 天未使用的已配对设备将在下次内核启动时被移除，需要重新配对；本次保存若触发内核重启则立即移除。',
+        advDeviceMaxAgeApprox: '约 {k} 台已超期。',
+        advUnitMinutes: '分钟',
+        advUnitDays: '天',
+        advSecurityGroup: '安全与外部（只读）',
+        advAllowPublic: '允许公网使用访问码',
+        advAllowPublicOff: '关闭',
+        advAllowPublicOn: '已开启（仅限配置文件修改）',
+        advAllowPublicWarn: '公网使用 6 位码风险较高；如需修改请在配置文件中编辑后应用。',
+        advBind: '监听地址',
+        advBindAuto: '自动',
+        advBindLoopback: '仅本机',
+        advBindCustom: '自定义（{bind}）',
+        advTunnels: '公网隧道',
+        advTunnelsNone: '未配置',
+        advTunnelsScript: '脚本：{path}',
+        advTunnelsMore: '另 {n} 个',
+        advTunnelsConfigured: '已配置 {n} 个',
+        advUpstream: '上游地址',
+        advUpstreamAuto: '由 DSH 自动提供',
+        advUpstreamConfig: '配置文件指定',
+        advUnknown: '另有 {n} 项未识别，原样保留',
+        advEnabledLabel: '启用状态',
+        advEnabledValue: '已停用（配置文件）',
+        advLogLevel: '日志级别（当前未生效）：{value}',
+        advExternal: 'SSH 目标/远程端口、密钥、Caddy/nginx、DNS 与防火墙由外部隧道脚本和服务器管理，不在此文件。',
+        advReadOnlyReason: '配置文件不可写，无法保存更改。',
+        advDiscard: '放弃更改',
+        advSave: '保存并应用',
+        advSaving: '正在应用…',
+        advSavingLive: '正在保存…',
+        advSaved: '已应用',
+        advSaveFailed: '保存失败：{error}',
+        advConflictTitle: '配置文件已在别处修改。当前草稿尚未保存。',
+        advConflictDesc: '「放弃草稿并重新载入」会用磁盘最新值替换表单。',
+        advConflictReload: '放弃草稿并重新载入',
+        advFieldPort: '请输入 1–65535 的端口。',
+        advFieldUrl: '请输入 http:// 或 https:// 开头的完整入口地址。',
+        advFieldUrlRequired: '请填写入口地址。',
+        advFieldTtl: '请输入 1–10080 分钟。',
+        advFieldAge: '请输入 1–3650 天。',
+        advFieldLabel: '显示名称不能超过 64 个字符。',
+        pendingTitle: '配置文件有更新，尚未应用',
+        pendingMissingTitle: '配置文件已被删除',
+        pendingMissingDesc: '可以按当前运行中的配置重建该文件；若高级区有未保存草稿，会一并写入。',
+        rebuildConfig: '重建配置文件',
+        rebuildingConfig: '正在重建…',
+        pendingDescRestart: '应用后需要重启远程控制内核，远程连接会短暂中断，已配对设备无需重配。',
+        pendingDescImpactLive: '应用后立即生效，不会中断连接；部分改动需要确认。',
+        pendingDescLive: '应用后立即生效，不会中断连接。',
+        pendingApply: '应用更改',
+        pendingApplying: '正在应用…',
+        pendingRecovering: '正在恢复远程服务…',
+        applyFailed: '应用失败：{error}',
+        applyRolledBack: '未能应用更改：{error}。已恢复原配置，未生效。',
+        applyRollbackFailed: '应用失败且自动恢复未完成：{error}。远程服务当前不可用；配置文件可能仍为未应用的新版本（被拒副本已保存）。',
+        applyRetryRecover: '重试恢复',
+        recoverFailed: '恢复失败：{error}',
+        recoverDefault: '恢复失败，远程服务仍不可用。',
+        recoverInvalid: '配置文件仍无法解析；请修正文件后再重试恢复。',
+        recoverStillDown: '远程服务仍未恢复，请稍后重试。',
+        reasonTimeout: '启动超时',
+        reasonExit: '新内核提前退出',
+        reasonSpawn: '无法启动新内核',
+        reasonCacheUnverified: '无法确认可回滚的缓存',
+        reasonUnreachable: '无法连接新内核',
+        parseErrorTitle: '配置文件无法解析',
+        parseErrorDesc: '配置文件无法解析：第 {line} 行第 {column} 列，{reason}。当前仍按上次设置运行；面板不会覆盖这个文件。',
+        parseErrorNoPos: '配置文件无法解析。当前仍按上次设置运行；面板不会覆盖这个文件。',
+        reloadConfig: '重新读取',
+        reloadingConfig: '正在读取…',
+        reloadFailed: '重新读取失败：{error}',
+        readonlyBanner: '配置文件为只读，无法在面板保存更改。',
+        conflictBannerTitle: '配置文件有更新；高级区有未保存草稿，请先处理冲突。',
+        conflictView: '查看冲突',
+        confirmTitle: '确认应用更改',
+        confirmCancel: '取消',
+        confirmContinue: '确认并继续',
+        confirmNote: '会同时应用待处理更新（不会额外中断连接）。',
+        confirm409: '配置文件刚被修改，已更新确认内容，请核对后再确认。',
+        cPort: '监听端口 {from} → {to}：远程控制内核将重启，远程连接短暂中断，已配对设备无需重配。',
+        cLanOn: '局域网访问：将开启；上方连接入口会多出「局域网 · WLAN」。',
+        cLanOff: '局域网访问：将关闭；局域网入口消失，已配对局域网设备会断开。',
+        cLanChange: '局域网访问：配置已更改。',
+        cAccessOff: '访问码登录：将关闭；新设备只能扫码，已配对设备不受影响。',
+        cAccessOn: '访问码登录：将开启；已配对设备不受影响。',
+        cPublicCode: '允许公网使用访问码：将开启；公网入口也可用 6 位码登录，风险提高。',
+        cDeviceAge: '设备登录有效期 {from} → {to} 天：超期设备将在下次内核启动时移除；本次含重启则立即移除。',
+        cDeviceAgeTo: '设备登录有效期将调整为 {to} 天：超期设备将在下次内核启动时移除；本次含重启则立即移除。',
+        cEnabledOff: '远程控制启用：将停用；远程入口与隧道停止。',
+        cEnabledOn: '远程控制启用：将开启；远程入口与隧道恢复。',
+        cPairTtl: '二维码有效期 {from} → {to} 分钟。',
+        cPairTtlTo: '二维码有效期将调整为 {to} 分钟。',
+        cPublicEntries: '公网入口：将使用配置中的 {count} 个入口。',
+        cCode: '访问码：将使用配置中的新访问码（不显示具体值）。',
+        cAllowPublicOff: '允许公网使用访问码：将关闭。',
+        cUpstream: '上游地址：将使用配置文件中的值。',
+        cTunnels: '公网隧道：将使用配置文件中的配置。',
+        cLogLevel: '日志级别：将使用配置文件中的值。',
+        cGeneric: '其他配置项将随本次更改一并应用。',
         diagTitle: '连通性',
-        diagHint: '检查 DSH 网页服务、局域网入口、配对状态、公网入口与保持唤醒。',
-        diagRun: '运行诊断',
+        diagHint: '从本机检查 DSH 网页服务、局域网入口、配对状态、公网入口与保持唤醒。本机探测通过不代表另一台设备一定能连上，请同时检查对方 Wi-Fi、防火墙与隧道。',
         diagRerun: '重新检查',
         diagBusy: '检查中…',
         diagFailed: '诊断失败：{error}',
@@ -867,52 +1223,59 @@ window.__ModuleLoader__.load({
         diagOk: '全部通过',
         diagWarn: '{count} 项需注意',
         diagFail: '{count} 项异常',
+        diagRest: '其余 {count} 项正常',
         diagStateOk: '正常',
         diagStateWarn: '注意',
         diagStateFail: '异常',
+        diagStateUnknown: '—',
+        diagUnknownTitle: '其他检查',
+        diagUnknownDetail: '未识别的检查项',
+        diagAccessOn: '访问码已启用',
+        diagAccessOff: '访问码已关闭',
         diagItems: {
           'upstream.ok': { title: 'DSH 网页服务', detail: '可访问（需登录）· {ms} ms' },
           'upstream.missing': { title: 'DSH 网页服务', detail: '没有可用的上游地址', hint: '重启 DSH；如果仍为空，确认插件随 DSH 启动' },
           'upstream.fail': { title: 'DSH 网页服务', detail: '连不上 {target}（{error}）', hint: 'DSH 可能已退出或换了端口；重启 DSH 后重试' },
           'lan.ok': { title: '局域网入口', detail: '{target} · {ms} ms' },
-          'lan.missing': { title: '局域网入口', detail: '没有发现可用的局域网地址', hint: '检查电脑是否连着局域网，或把 bind 改成具体的网卡 IP' },
+          'lan.missing': { title: '局域网入口', detail: '没有发现可用的局域网地址', hint: '检查电脑是否连着局域网，或运行诊断确认网络状态' },
           'lan.http': { title: '局域网入口', detail: '{target} 返回 HTTP {status}', hint: '端口被其它程序占用？重启 DSH 让插件重新选端口' },
           'lan.fail': { title: '局域网入口', detail: '连不上 {target}（{error}）', hint: '检查 Windows 防火墙是否放行该端口的专用网络，或访问设备是否在同一局域网' },
           'pairing.ok': { title: '配对状态', detail: '已配对 {count} 台设备 · {code}' },
-          'pairing.empty': { title: '配对状态', detail: '还没有设备完成配对', hint: '用另一台设备扫面板上的二维码，或在局域网入口输入访问码' },
+          'pairing.empty': { title: '配对状态', detail: '还没有设备完成配对', hint: '用另一台设备扫面板上的二维码，或输入访问码登录' },
           'tunnel.ok': { title: '公网隧道 · {name}', detail: '运行中' },
-          'tunnel.stopped': { title: '公网隧道 · {name}', detail: '未运行', hint: '在面板刷新或重启 DSH；看脚本同目录的 logs/ 是否可写' },
+          'tunnel.stopped': { title: '公网隧道 · {name}', detail: '未运行', hint: '检查隧道脚本是否在运行；运行诊断可确认公网入口是否可达' },
           'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
-          'public.http': { title: '{label}', detail: '返回 HTTP {status} · {ms} ms', hint: '隧道已通但没打到插件：确认隧道目标是本机 127.0.0.1 的插件端口' },
+          'public.http': { title: '{label}', detail: '返回 HTTP {status} · {ms} ms', hint: '隧道已通但没有连到这个服务：检查隧道配置的本地端口' },
           'public.timeout': { title: '{label}', detail: '探测超时（{ms} ms）', hint: '公网链路较慢或 IPv6 优先导致：换一个网络再试一次；局域网正常时可先不管' },
           'public.fail': { title: '{label}', detail: '不可达（{error}）', hint: '公网入口没通：检查隧道进程、域名解析与证书；局域网正常时优先用局域网入口' },
-          'public.missing': { title: '公网入口', status: 'warn', detail: '没有配置公网入口', hint: '只在局域网用可以忽略；出门使用请配置 Tailscale Funnel / Cloudflare / 自建服务器' },
+          'public.missing': { title: '公网入口', detail: '没有配置公网入口', hint: '只在局域网用可以忽略；出门使用请配置 Tailscale Funnel / Cloudflare / 自建服务器' },
           'awake.inactive': { title: '保持电脑唤醒', detail: '开关已打开但没有持有电源请求', hint: '在面板把开关关一下再打开；电池供电时系统可能撤销' },
         },
-        diagAccessOn: '访问码已启用',
-        diagAccessOff: '访问码已关闭',
-        fab: '远程',
-        sheetTitle: '远程访问',
-        sheetLayout: '布局',
-        sheetAuto: '自动重排',
-        sheetDesktop: '桌面布局',
-        sheetLayoutHint: '自动重排适合大多数情况；桌面布局按 1280 宽显示，需要双指缩放。',
-        sheetReconnect: '重新连接',
-        configLabel: '配置文件',
-        stateLabel: '状态文件',
-        localOnly: '此页面仅在本机可见。',
-        qrMissing: '二维码不可用，请复制链接。',
-        refreshFailed: '刷新失败：{error}',
-        removeFailed: '移除失败：{error}',
-        copyFailed: '复制失败，请手动选择文本复制。',
-        awakeLabel: '保持电脑唤醒',
-        awakeDesc: '远程控制运行期间，电脑不会因闲置睡眠。屏幕照常熄灭；用电池时仍可能休眠。',
-        awakeUnsupported: '仅 Windows 可用。',
-        awakeInactive: '尚未生效',
-        awakeFailed: '设置失败，请重试。',
-        awakeSaveFailed: '无法保存设置，请检查配置文件。',
-        yesterday: '昨日 {time}',
-        tomorrow: '明日 {time}',
+        issues: {
+          'disabled': '远程控制已在配置文件中停用。',
+          'listen-failed': '远程服务监听失败。',
+          'no-addresses': '没有找到可用的访问地址。',
+          'tunnel-stopped': '公网隧道未运行。',
+          'public-missing': '已配置公网隧道，但还没有填写公网入口。',
+          'config-invalid': '配置文件无法解析。',
+        },
+        issueGeneric: '远程服务报告了一个问题。',
+        issueAccessCodeReadOnly: '访问码已开启，但配置文件为只读且未设置访问码；访问码登录暂不可用。',
+        issueAccessCodeNoCode: '访问码已开启，但配置中没有设置访问码；访问码登录暂不可用。',
+        safeModeTitle: '远程服务处于安全模式',
+        safeModeDesc: '配置文件已修正，但远程服务仍处于安全模式；应用修复并重启远程服务后即可恢复。',
+        safeModeRecover: '应用修复并重启远程服务',
+        awakeConfigInvalid: '配置文件有误，暂时无法更改保持唤醒设置；请修正后重新读取。',
+        errUnknown: '未知错误',
+        errHttp: 'HTTP {status}',
+        errValidation: '填写的内容无效。',
+        errForbidden: '请求被拒绝。',
+        errTooLarge: '请求内容过大。',
+        errBadRequest: '请求无效。',
+        errCoreRestarting: '远程服务正在重启，请稍后再试。',
+        errWriteFailed: '无法写入配置文件。',
+        errConfigMissing: '配置文件不存在。',
+        errUnsupported: '远程服务内核版本较旧，暂时无法在面板修改配置；重启 DSH 或更新插件后可用。',
       },
       en: {
         navTitle: 'Remote Control',
@@ -920,90 +1283,312 @@ window.__ModuleLoader__.load({
         subtitle: "Access DSH on this computer remotely from another device's browser.",
         statusOn: 'Running',
         statusOff: 'Stopped',
+        statusTitle: 'The local service is listening; see Connection and diagnosis for public reachability.',
         loading: 'Loading…',
         loadFailed: "Couldn't load status: {error}",
         retry: 'Retry',
+        diagRun: 'Run diagnosis',
         scanTitle: 'Connection',
-        scanHint: 'Scan the code or open the link. Each entry works once.',
-        refresh: 'Refresh',
+        scanHint: 'Scan the code or open the link on another device; each entry works once. Refreshing invalidates the old QR code and link. Paired devices are unaffected.',
+        refresh: 'Refresh QR code',
+        refreshing: 'Refreshing…',
         expiresAt: 'Valid until {time}',
+        refreshFailed: "Couldn't refresh: {error}",
         copy: 'Copy',
         copied: 'Copied',
         copyEntryLabel: 'Copy link for {entry}',
         copyCodeLabel: 'Copy access code',
+        qrMissing: 'QR unavailable. Copy the link instead.',
+        entryEmptyTitle: 'No connection entry is available right now.',
+        entryEmptyLanOff: 'Turn on LAN access so devices on the same Wi-Fi can reach this computer; the system firewall may ask for permission.',
+        entryEmptyNoAddr: 'Check that this computer is connected to a local network.',
+        entryEmptyCustom: 'The listen address is set in the config file. Check the network connection or run diagnosis.',
+        enableLan: 'Turn on LAN access',
+        tunnelStopped: 'The public tunnel is not running; public entries may be unreachable.',
+        runningFailedTitle: 'Remote service is not running',
+        runningReasonDisabled: 'Remote control is disabled in the config file. Enable it there, then click "Apply changes".',
+        runningReasonListenFailed: 'The remote service could not start listening.',
+        runningReasonNoAddresses: 'No usable address was found for the remote service.',
+        runningReasonConfigInvalid: 'The config file cannot be parsed.',
+        runningReasonSafeMode: 'The remote service is in safe mode.',
+        runningReasonGeneric: 'The remote service could not start.',
+        unsupportedConfig: 'The remote service core is older and cannot change configuration from the panel yet; restart DSH or update the plugin to use it.',
+        lanAccessTitle: 'LAN & access code',
+        lanLabel: 'LAN access',
+        pendingTag: 'Pending',
+        pendingTagTitle: 'Not in effect yet; applies after applying',
+        lanOnDesc: 'Turning this off disconnects paired devices on the LAN; Connection above includes "LAN · WLAN", so use it only on trusted Wi-Fi; the system firewall may ask for permission.',
+        lanOffDesc: 'Off. Turning it on adds "LAN · WLAN" to Connection so devices on the same Wi-Fi can connect; the system firewall may ask for permission.',
+        lanPendingOnDesc: 'The config now says on; not applied yet. The LAN entry is still unavailable.',
+        lanPendingOffDesc: 'The config now says off; not applied yet. The LAN entry is still available.',
+        lanCustomDesc: 'The listen address is set in the config file, so it cannot be switched here. Edit the file and apply to change it.',
+        lanBusyDesc: 'Applying… (the remote control core will restart; remote connections drop briefly; paired devices stay paired)',
+        lanFailed: "Couldn't change LAN access. Try again.",
+        lanAddress: 'Current LAN address: {address}',
+        lanNoAddress: 'No LAN address found; check the network connection or run diagnosis',
+        configReadonly: 'The config file is read-only, so changes are unavailable right now.',
+        configInvalid: 'The config file has errors, so changes are unavailable right now.',
+        configSafeMode: 'The service is in safe mode, so changes are unavailable right now.',
+        configConflictRetry: 'The config file was just updated. It has been refreshed; try again.',
         accessTitle: 'Access code',
-        accessHint: 'Works on this computer and your local network. Scan a QR code when away.',
+        accessLabel: 'Access-code sign-in',
+        accessOnDesc: 'Devices on the same Wi-Fi can sign in with this code; turning it off leaves QR pairing for new devices, paired devices unaffected.',
+        accessOffDesc: 'Access-code sign-in is off. Other devices can only pair by scanning a QR code; paired devices are unaffected.',
+        accessPublicOnlyDesc: 'Public entries can sign in with this code; turning it off leaves QR pairing for new devices, paired devices unaffected.',
+        accessPublicWarn: 'Public entries can also sign in with this code (higher risk); share it only with trusted devices.',
+        accessM2RowDesc: 'Access-code sign-in is on.',
+        accessM2Title: 'Access-code sign-in is on, but no entry can use it right now.',
+        accessM2LanOff: 'LAN access is off; turn on "LAN access" at the top of this card to use it.',
+        accessM2NoAddr: 'No LAN address found; check the network connection or run diagnosis.',
+        accessUnavailRunning: 'The remote service is not running, so the access code is unavailable.',
+        accessSaveBusy: 'Saving…',
+        accessSaveFailed: "Couldn't save the access-code setting. Try again.",
+        pendingAccessCloseCode: 'Turning access-code sign-in off will take effect after applying; the code below is still current.',
+        pendingAccessClose: 'Turning access-code sign-in off will take effect after applying.',
+        pendingAccessOpen: 'Turning access-code sign-in on will take effect after applying; it is not active yet.',
+        pendingCodeNote: 'A new access code is in the config and takes effect after applying; the code below is still the current one.',
+        pendingInlineApply: 'Apply',
+        pendingInlineApplyAria: 'Apply configuration changes',
+        pendingBlocked: 'Apply the pending changes first.',
+        codeShownLabel: 'Current access code {code}',
+        codeHiddenLabel: 'Access code hidden',
+        codeHide: 'Hide',
+        codeShow: 'Show',
+        codeHideAria: 'Hide access code',
+        codeShowAria: 'Show access code',
+        changeCode: 'Change code…',
+        changeCodeAria: 'Change access code',
+        changeTitle: 'Change access code',
+        changeDesc: 'Another device will use the new 6-digit code next time it signs in; paired devices are unaffected.',
+        changeHint: 'Saving invalidates the old code immediately; this takes effect right away and does not interrupt connections.',
+        newCodeLabel: 'New access code',
+        newCodePlaceholder: '6 digits',
+        regenerate: 'New code',
+        saveAndChange: 'Save and change',
+        savingCode: 'Changing…',
+        codeInvalidLen: 'Enter 6 digits.',
+        codeSame: 'The new code matches the current one.',
+        codeSaveFailed: 'Save failed: {error}',
+        change409: 'The config file was just modified and your change was not saved. The latest config has been loaded; check it and click save again.',
+        codeChanged: 'Access code changed',
         devicesTitle: 'Paired devices',
-        noDevices: 'No paired devices yet.',
+        noDevicesPairedAccess: 'No paired devices yet. Scan with another device, or enter the access code above.',
+        noDevicesPaired: 'No paired devices yet. Pair with another device by scanning the QR code.',
+        noDevicesNoEntry: 'No paired devices yet. Create a connection entry above first.',
         remove: 'Remove',
+        removeAria: 'Remove {name}',
         removeTitle: 'Remove device?',
-        removeDesc: 'This device will need to scan a new QR code to connect again.',
-        cancel: 'Cancel',
-        close: 'Close',
+        removeDesc: 'After removal, this device will need to pair again to connect.',
+        removingDevice: 'Removing…',
         deviceFallback: 'Device',
         pairedOn: 'Paired {date}',
         lastUsed: 'Last used {time}',
-        codeLoginOff: 'Access-code sign-in is off. Scan a QR code to pair instead.',
-        emptyAddresses: 'No reachable address. Check bind and publicBaseUrl in the config.',
-        multiEntryHint: 'Use the public entry when away; the LAN entry works on the same Wi-Fi.',
+        removeFailed: "Couldn't remove: {error}",
+        cancel: 'Cancel',
+        close: 'Close',
         filesTitle: 'Files',
+        configLabel: 'Config file',
+        stateLabel: 'State file',
         powerTitle: 'Power',
+        awakeLabel: 'Keep this computer awake',
+        awakeDesc: "While remote control is running, this computer won't sleep when idle. The screen still turns off as usual; on battery, it may still sleep.",
+        awakeUnsupported: 'Available on Windows only.',
+        awakeInactive: 'Not in effect yet; turn the switch off and on again, or run diagnosis.',
+        awakeFailed: "Couldn't save. Try again.",
+        awakeSaveFailed: "Couldn't save. Check the config file.",
+        localOnly: 'This page is visible on this computer only.',
+        copyFailed: "Couldn't copy. Select the text and copy it manually.",
+        yesterday: 'Yesterday {time}',
+        tomorrow: 'Tomorrow {time}',
+        advTitle: 'Advanced & deployment',
+        advSummary: 'Port {port} · Public entries {count}',
+        advSummaryFallback: 'Port {port} (requested {requested}) · Public entries {count}',
+        advDirty: 'Unsaved changes',
+        advConflictSummary: 'Draft unsaved · config conflict',
+        advIntro: 'These settings live in the same config file as the Files card above; saving writes back to that file. Changes take effect immediately, except changing the port or any restart field restarts the remote control core and briefly interrupts remote connections; paired devices stay paired.',
+        advPending: 'This configuration has updates that are not applied yet.',
+        advPublicGroup: 'Public entries',
+        advAdd: '+ Add',
+        advRemove: 'Remove',
+        advPublicUrlLabel: 'Entry URL',
+        advPublicLabelLabel: 'Display name (optional)',
+        advPublicUrlPlaceholder: 'https://…',
+        advPublicLabelPlaceholder: 'Optional',
+        advPublicUrlAria: 'Public entry {n} URL',
+        advPublicLabelAria: 'Public entry {n} display name',
+        advPublicRemoveAria: 'Remove public entry {n}',
+        advPublicHelper: 'Entries are only declared here (an http:// or https:// origin; paths are ignored); external tunnels and servers do the forwarding.',
+        advPublicEmpty: 'No public entries configured; leave empty if you only use the LAN.',
+        advNetworkGroup: 'Network & expiry',
+        advPort: 'Listen port',
+        advPortHint: 'When the port is busy, another free port is used automatically; the value entered here is never rewritten.',
+        advPortFallback: 'Currently listening on {effective} ({requested} is busy).',
+        advPairTtl: 'QR code lifetime',
+        advPairTtlHint: 'Only affects QR codes generated afterwards.',
+        advDeviceMaxAge: 'Device sign-in lifetime',
+        advDeviceMaxAgeHint: 'Devices unused for longer than this are removed and must pair again.',
+        advDeviceMaxAgeWarn: 'Paired devices unused for more than {n} days will be removed at the next core start and must pair again; if this save restarts the core, they are removed immediately.',
+        advDeviceMaxAgeApprox: ' About {k} devices are already past due.',
+        advUnitMinutes: 'min',
+        advUnitDays: 'days',
+        advSecurityGroup: 'Security & external (read-only)',
+        advAllowPublic: 'Allow access code on public entries',
+        advAllowPublicOff: 'Off',
+        advAllowPublicOn: 'On (config file only)',
+        advAllowPublicWarn: 'Using a 6-digit code on public entries is risky; edit the config file and apply to change it.',
+        advBind: 'Listen address',
+        advBindAuto: 'Automatic',
+        advBindLoopback: 'This computer only',
+        advBindCustom: 'Custom ({bind})',
+        advTunnels: 'Public tunnels',
+        advTunnelsNone: 'Not configured',
+        advTunnelsScript: 'Script: {path}',
+        advTunnelsMore: 'Plus {n} more',
+        advTunnelsConfigured: '{n} configured',
+        advUpstream: 'Upstream address',
+        advUpstreamAuto: 'Provided by DSH automatically',
+        advUpstreamConfig: 'Set in the config file',
+        advUnknown: '{n} unrecognized entries kept as-is',
+        advEnabledLabel: 'Enabled',
+        advEnabledValue: 'Turned off (config file)',
+        advLogLevel: 'Log level (not active yet): {value}',
+        advExternal: 'SSH target/remote port, keys, Caddy/nginx, DNS and firewall are managed by external tunnel scripts and the server, not in this file.',
+        advReadOnlyReason: 'The config file is not writable, so changes cannot be saved.',
+        advDiscard: 'Discard changes',
+        advSave: 'Save & apply',
+        advSaving: 'Applying…',
+        advSavingLive: 'Saving…',
+        advSaved: 'Applied',
+        advSaveFailed: 'Save failed: {error}',
+        advConflictTitle: 'The config file was modified elsewhere. Your draft has not been saved.',
+        advConflictDesc: '"Discard draft and reload" replaces the form with the latest values from disk.',
+        advConflictReload: 'Discard draft and reload',
+        advFieldPort: 'Enter a port from 1 to 65535.',
+        advFieldUrl: 'Enter a full entry URL starting with http:// or https://.',
+        advFieldUrlRequired: 'Enter the entry URL.',
+        advFieldTtl: 'Enter 1 to 10080 minutes.',
+        advFieldAge: 'Enter 1 to 3650 days.',
+        advFieldLabel: 'Display names can be up to 64 characters.',
+        pendingTitle: 'The config file has updates that are not applied yet',
+        pendingMissingTitle: 'The config file was deleted',
+        pendingMissingDesc: 'Rebuild it from the running configuration; any unsaved draft in the advanced section is written too.',
+        rebuildConfig: 'Rebuild config file',
+        rebuildingConfig: 'Rebuilding…',
+        pendingDescRestart: 'Applying restarts the remote control core; remote connections drop briefly; paired devices stay paired.',
+        pendingDescImpactLive: 'Applying takes effect immediately without interrupting connections; some changes need confirmation.',
+        pendingDescLive: 'Applying takes effect immediately without interrupting connections.',
+        pendingApply: 'Apply changes',
+        pendingApplying: 'Applying…',
+        pendingRecovering: 'Recovering the remote service…',
+        applyFailed: 'Apply failed: {error}',
+        applyRolledBack: 'Could not apply changes: {error}. The previous configuration was restored; nothing took effect.',
+        applyRollbackFailed: 'Applying failed and automatic recovery did not finish: {error}. The remote service is unavailable; the config file may still hold the unapplied version (the rejected copy was saved).',
+        applyRetryRecover: 'Retry recovery',
+        recoverFailed: 'Recovery failed: {error}',
+        recoverDefault: 'Recovery failed; the remote service is still unavailable.',
+        recoverInvalid: 'The config file still cannot be parsed; fix the file and retry recovery.',
+        recoverStillDown: 'The remote service is still unavailable; try again in a moment.',
+        reasonTimeout: 'startup timed out',
+        reasonExit: 'the new core exited early',
+        reasonSpawn: 'the new core could not start',
+        reasonCacheUnverified: 'the rollback cache could not be verified',
+        reasonUnreachable: 'the new core could not be reached',
+        parseErrorTitle: 'The config file cannot be parsed',
+        parseErrorDesc: 'The config file cannot be parsed: line {line}, column {column}, {reason}. The last settings are still running; the panel will not overwrite this file.',
+        parseErrorNoPos: 'The config file cannot be parsed. The last settings are still running; the panel will not overwrite this file.',
+        reloadConfig: 'Reload',
+        reloadingConfig: 'Reloading…',
+        reloadFailed: 'Could not reload: {error}',
+        readonlyBanner: 'The config file is read-only, so changes cannot be saved from the panel.',
+        conflictBannerTitle: 'The config file has updates; the advanced section has an unsaved draft. Resolve the conflict first.',
+        conflictView: 'View conflict',
+        confirmTitle: 'Confirm applying changes',
+        confirmCancel: 'Cancel',
+        confirmContinue: 'Confirm and continue',
+        confirmNote: 'This also applies pending updates (without an extra interruption).',
+        confirm409: 'The config file was just modified. The confirmation has been updated; review it and confirm again.',
+        cPort: 'Listen port {from} → {to}: the remote control core will restart; remote connections drop briefly; paired devices stay paired.',
+        cLanOn: 'LAN access: turning on; "LAN · WLAN" will be added to Connection.',
+        cLanOff: 'LAN access: turning off; the LAN entry disappears and paired LAN devices will disconnect.',
+        cLanChange: 'LAN access: configuration changed.',
+        cAccessOff: 'Access-code sign-in: turning off; new devices can only pair by QR code, paired devices unaffected.',
+        cAccessOn: 'Access-code sign-in: turning on; paired devices unaffected.',
+        cPublicCode: 'Allow access code on public entries: turning on; public entries can also sign in with the 6-digit code, increasing risk.',
+        cDeviceAge: 'Device sign-in lifetime {from} → {to} days: overdue devices are removed at the next core start; immediately if this restarts the core.',
+        cDeviceAgeTo: 'Device sign-in lifetime will be set to {to} days: overdue devices are removed at the next core start; immediately if this restarts the core.',
+        cEnabledOff: 'Remote control: turning off; remote entries and tunnels stop.',
+        cEnabledOn: 'Remote control: turning on; remote entries and tunnels resume.',
+        cPairTtl: 'QR code lifetime {from} → {to} min.',
+        cPairTtlTo: 'QR code lifetime will be set to {to} min.',
+        cPublicEntries: 'Public entries: uses the {count} entries from the config.',
+        cCode: 'Access code: uses the new code from the config (not shown).',
+        cAllowPublicOff: 'Allow access code on public entries: turning off.',
+        cUpstream: 'Upstream address: uses the value from the config file.',
+        cTunnels: 'Public tunnels: uses the config from the config file.',
+        cLogLevel: 'Log level: uses the value from the config file.',
+        cGeneric: 'Other configuration items will be applied with this change.',
         diagTitle: 'Connectivity',
-        diagHint: 'Checks the DSH web service, the LAN entry, pairing, public entries and keep-awake.',
-        diagRun: 'Run diagnosis',
+        diagHint: "Checks the DSH web service, the LAN entry, pairing, public entries and keep-awake from this computer. A local check passing does not guarantee another device can connect; also check that device's Wi-Fi, firewall and tunnel.",
         diagRerun: 'Check again',
         diagBusy: 'Checking…',
-        diagFailed: "Diagnosis failed: {error}",
+        diagFailed: 'Diagnosis failed: {error}',
         diagEmpty: 'No results yet.',
         diagOk: 'All checks passed',
         diagWarn: '{count} to check',
         diagFail: '{count} failed',
+        diagRest: '{count} other checks OK',
         diagStateOk: 'OK',
         diagStateWarn: 'Note',
         diagStateFail: 'Failed',
+        diagStateUnknown: '—',
+        diagUnknownTitle: 'Other check',
+        diagUnknownDetail: 'Unrecognized check item',
+        diagAccessOn: 'access code on',
+        diagAccessOff: 'access code off',
         diagItems: {
           'upstream.ok': { title: 'DSH web service', detail: 'Reachable (sign-in required) · {ms} ms' },
           'upstream.missing': { title: 'DSH web service', detail: 'No upstream address', hint: 'Restart DSH; if it stays empty, check that the plugin starts with DSH' },
           'upstream.fail': { title: 'DSH web service', detail: "Can't reach {target} ({error})", hint: 'DSH may have exited or changed ports; restart DSH and try again' },
           'lan.ok': { title: 'LAN entry', detail: '{target} · {ms} ms' },
-          'lan.missing': { title: 'LAN entry', detail: 'No reachable LAN address', hint: 'Check that this computer is on a LAN, or set bind to a specific network interface IP' },
+          'lan.missing': { title: 'LAN entry', detail: 'No reachable LAN address', hint: 'Check that this computer is on a local network, or run diagnosis' },
           'lan.http': { title: 'LAN entry', detail: '{target} returned HTTP {status}', hint: 'Another program may hold the port; restart DSH so the plugin picks a new one' },
           'lan.fail': { title: 'LAN entry', detail: "Can't reach {target} ({error})", hint: 'Check that Windows Firewall allows the port on the private network, or that the device is on the same LAN' },
           'pairing.ok': { title: 'Pairing', detail: '{count} paired device(s) · {code}' },
-          'pairing.empty': { title: 'Pairing', detail: 'No device paired yet', hint: 'Scan the QR code from the other device, or enter the access code on the LAN entry' },
+          'pairing.empty': { title: 'Pairing', detail: 'No device paired yet', hint: 'Scan the QR code from another device, or enter the access code to sign in' },
           'tunnel.ok': { title: 'Public tunnel · {name}', detail: 'Running' },
-          'tunnel.stopped': { title: 'Public tunnel · {name}', detail: 'Not running', hint: 'Refresh the panel or restart DSH; check that logs/ beside the script is writable' },
+          'tunnel.stopped': { title: 'Public tunnel · {name}', detail: 'Not running', hint: 'Check that the tunnel script is running; run diagnosis to confirm whether public entries are reachable' },
           'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
-          'public.http': { title: '{label}', detail: 'Returned HTTP {status} · {ms} ms', hint: "The tunnel is up but didn't reach the plugin: point it at the plugin port on 127.0.0.1" },
+          'public.http': { title: '{label}', detail: 'Returned HTTP {status} · {ms} ms', hint: 'The tunnel is up but did not reach this service: check the local port in the tunnel configuration' },
           'public.timeout': { title: '{label}', detail: 'Probe timed out ({ms} ms)', hint: 'Slow public path or IPv6 preference: try again on cellular; ignore if LAN works' },
           'public.fail': { title: '{label}', detail: 'Unreachable ({error})', hint: "The public entry isn't working: check the tunnel, DNS and certificate; use the LAN entry when it works" },
-          'public.missing': { title: 'Public entry', status: 'warn', detail: 'No public entry configured', hint: 'Ignore if you only use LAN; for away use, configure Tailscale Funnel / Cloudflare / a self-hosted server' },
+          'public.missing': { title: 'Public entry', detail: 'No public entry configured', hint: 'Ignore if you only use LAN; for away use, configure Tailscale Funnel / Cloudflare / a self-hosted server' },
           'awake.inactive': { title: 'Keep this computer awake', detail: "On, but doesn't hold a power request", hint: 'Turn the switch off and on again in the panel; the system may revoke it on battery' },
         },
-        diagAccessOn: 'access code on',
-        diagAccessOff: 'access code off',
-        fab: 'Remote',
-        sheetTitle: 'Remote access',
-        sheetLayout: 'Layout',
-        sheetAuto: 'Reflow',
-        sheetDesktop: 'Desktop',
-        sheetLayoutHint: 'Reflow fits most screens; Desktop renders at 1280 px, pinch to zoom.',
-        sheetReconnect: 'Reconnect',
-        configLabel: 'Config file',
-        stateLabel: 'State file',
-        localOnly: 'This page is visible on this computer only.',
-        qrMissing: 'QR unavailable. Copy the link instead.',
-        refreshFailed: "Couldn't refresh: {error}",
-        removeFailed: "Couldn't remove: {error}",
-        copyFailed: "Couldn't copy. Select the text and copy it manually.",
-        awakeLabel: 'Keep this computer awake',
-        awakeDesc: "While remote control is running, this computer won't sleep when idle. The screen still turns off as usual; on battery, it may still sleep.",
-        awakeUnsupported: 'Available on Windows only.',
-        awakeInactive: 'Not in effect yet',
-        awakeFailed: "Couldn't save. Try again.",
-        awakeSaveFailed: "Couldn't save. Check the config file.",
-        yesterday: 'Yesterday {time}',
-        tomorrow: 'Tomorrow {time}',
+        issues: {
+          'disabled': 'Remote control is disabled in the config file.',
+          'listen-failed': 'The remote service could not start listening.',
+          'no-addresses': 'No usable address was found.',
+          'tunnel-stopped': 'The public tunnel is not running.',
+          'public-missing': 'Tunnels are configured but no public entry is set.',
+          'config-invalid': 'The config file cannot be parsed.',
+        },
+        issueGeneric: 'The remote service reported a problem.',
+        issueAccessCodeReadOnly: 'Access-code sign-in is on, but the config file is read-only and has no access code; sign-in is unavailable.',
+        issueAccessCodeNoCode: 'Access-code sign-in is on, but the config has no access code; sign-in is unavailable.',
+        safeModeTitle: 'The remote service is in safe mode',
+        safeModeDesc: 'The config file is fixed, but the remote service is still in safe mode; apply the fix and restart the remote service to recover.',
+        safeModeRecover: 'Apply fix and restart remote service',
+        awakeConfigInvalid: 'The config file has errors, so the keep-awake setting cannot be changed; fix it and reload.',
+        errUnknown: 'Unknown error',
+        errHttp: 'HTTP {status}',
+        errValidation: 'The value is invalid.',
+        errForbidden: 'The request was blocked.',
+        errTooLarge: 'The request is too large.',
+        errBadRequest: 'The request was invalid.',
+        errCoreRestarting: 'The remote service is restarting; try again in a moment.',
+        errWriteFailed: 'Could not write the config file.',
+        errConfigMissing: 'The config file is missing.',
+        errUnsupported: 'The remote service core is older and cannot change configuration from the panel yet; restart DSH or update the plugin to use it.',
       },
     };
 
@@ -1055,9 +1640,6 @@ window.__ModuleLoader__.load({
       return label.split(' · ').map(function (part) { return EN_LABEL_PARTS[part] || part; }).join(' · ');
     }
 
-    // The host returns language-neutral diagnosis items ({ code, status, params });
-    // the dictionary above turns them into the panel's sentences. Unknown codes
-    // pass through rather than rendering empty rows.
     function fillTemplate(template, params) {
       if (!template) return '';
       return String(template).replace(/\{(\w+)\}/g, function (match, name) {
@@ -1083,7 +1665,15 @@ window.__ModuleLoader__.load({
       const d = new Date(value);
       if (Number.isNaN(d.getTime())) return '';
       const now = new Date();
-      if (daysAgo(d, now) === -1) return translate(lang, 'tomorrow', { time: clockOf(d) });
+      const diff = daysAgo(d, now);
+      if (diff === -1) return translate(lang, 'tomorrow', { time: clockOf(d) });
+      if (diff < -1) {
+        const sameYear = d.getFullYear() === now.getFullYear();
+        if (lang === 'zh') {
+          return (sameYear ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + clockOf(d);
+        }
+        return (sameYear ? '' : d.getFullYear() + '/') + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + clockOf(d);
+      }
       return clockOf(d);
     }
 
@@ -1104,126 +1694,1062 @@ window.__ModuleLoader__.load({
         : d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
     }
 
-    // Layout only: buttons and the confirm dialog come from the host's Button
-    // and Modal components, with colours, radii and focus rings from the design
-    // tokens. Every address entry is one centred stack (label, QR, full link
-    // tile, Copy underneath); the access code repeats the same tile + Copy
-    // pattern. The link wraps inside a left-aligned box, never truncated.
+    // ---- pure config model / selectors --------------------------------------
+    // Everything here is data-in, data-out. The panel keeps the server snapshot
+    // and draft state; these helpers only classify them for rendering/testing.
+
+    const RESTART_FIELDS = ['bind', 'lanAccess', 'port', 'enabled', 'upstream', 'tunnelScript', 'tunnelPwsh', 'tunnels'];
+    const IMPACT_FIELDS = ['bind', 'lanAccess', 'port', 'enabled'];
+
+    function isPlainObject(v) {
+      return !!v && typeof v === 'object' && !Array.isArray(v);
+    }
+
+    function uniq(list) {
+      const out = [];
+      (list || []).forEach(function (item) { if (out.indexOf(item) < 0) out.push(item); });
+      return out;
+    }
+
+    function numOr(value, fallback) {
+      if (value === null || value === undefined || value === '') return fallback;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : fallback;
+    }
+
+    function clonePlain(v) {
+      if (Array.isArray(v)) return v.map(clonePlain);
+      if (isPlainObject(v)) {
+        const out = {};
+        Object.keys(v).forEach(function (k) { out[k] = clonePlain(v[k]); });
+        return out;
+      }
+      return v;
+    }
+
+    function normalizeConfigView(raw) {
+      if (!isPlainObject(raw)) return null;
+      let src = null;
+      if (isPlainObject(raw.view)) src = raw.view;
+      else if (isPlainObject(raw.config) && (raw.config.values || raw.config.state || raw.config.revision)) src = raw.config;
+      else if (raw.values || raw.state || raw.revision) src = raw;
+      if (!src) return null;
+      const values = isPlainObject(src.values) ? clonePlain(src.values) : {};
+      const ro = isPlainObject(src.readOnly) ? clonePlain(src.readOnly) : {};
+      if (src.upstreamSource !== undefined && ro.upstreamSource === undefined) ro.upstreamSource = src.upstreamSource;
+      const unknown = Array.isArray(src.preservedUnknownKeys)
+        ? src.preservedUnknownKeys.slice()
+        : (Array.isArray(src.unknownKeys) ? src.unknownKeys.slice() : []);
+      return {
+        values: values,
+        ro: ro,
+        upstreamSource: src.upstreamSource || ro.upstreamSource || '',
+        accessCode: isPlainObject(src.accessCode) ? clonePlain(src.accessCode) : null,
+        preservedUnknownKeys: unknown,
+        backupPath: src.backupPath || '',
+        configPath: src.configPath || '',
+        writable: src.writable !== false,
+        safeMode: src.safeMode === true,
+        revision: src.revision || (src.state === 'missing' ? 'missing' : ''),
+        activeRevision: src.activeRevision || '',
+        state: src.state || 'in-sync',
+        pendingFields: Array.isArray(src.pendingFields) ? src.pendingFields.slice() : [],
+        restartFields: Array.isArray(src.restartFields) ? src.restartFields.slice() : [],
+        parseError: src.parseError || null,
+        warnings: Array.isArray(src.warnings) ? src.warnings : [],
+      };
+    }
+
+    function viewValue(view, key) {
+      if (!view) return undefined;
+      if (view.values && Object.prototype.hasOwnProperty.call(view.values, key)) return view.values[key];
+      if (view.ro && Object.prototype.hasOwnProperty.call(view.ro, key)) return view.ro[key];
+      return undefined;
+    }
+
+    function configStateOf(status) {
+      return status && isPlainObject(status.configState) ? status.configState : null;
+    }
+
+    function lanAccessOf(view) {
+      const raw = viewValue(view, 'lanAccess');
+      if (raw === 'auto' || raw === 'loopback' || raw === 'custom') return raw;
+      const bind = viewValue(view, 'bind');
+      if (Array.isArray(bind)) {
+        const items = bind.map(function (x) { return String(x).trim(); });
+        if (items.length === 1 && items[0] === 'auto') return 'auto';
+        if (items.length > 0 && items.every(function (x) { return x === '127.0.0.1' || x === '::1' || x === 'localhost'; })) return 'loopback';
+        return 'custom';
+      }
+      return 'custom';
+    }
+
+    function publicBaseUrlsOf(view) {
+      const list = viewValue(view, 'publicBaseUrls');
+      if (Array.isArray(list)) return list.map(function (u) { return String(u); });
+      const single = viewValue(view, 'publicBaseUrl');
+      return single ? [String(single)] : [];
+    }
+
+    function publicLabelsOf(view) {
+      const labels = viewValue(view, 'publicLabels');
+      return isPlainObject(labels) ? labels : {};
+    }
+
+    function parseErrorParts(err) {
+      if (!err) return { line: null, column: null, reason: '' };
+      if (typeof err === 'string') {
+        const m = err.match(/^line\s+(\d+)\s+column\s+(\d+)\s*:?\s*(.*)$/i);
+        if (m) return { line: Number(m[1]), column: Number(m[2]), reason: m[3].trim() };
+        return { line: null, column: null, reason: err };
+      }
+      if (typeof err === 'object') {
+        const line = numOr(err.line, null);
+        const column = numOr(err.column, null);
+        const reason = err.message || err.short || err.reason || '';
+        if (line !== null && column !== null) return { line: line, column: column, reason: String(reason) };
+        if (reason) return parseErrorParts(String(reason));
+      }
+      return { line: null, column: null, reason: '' };
+    }
+
+    function parseKeyOf(parseError, state) {
+      if (!parseError && state !== 'invalid') return '';
+      if (typeof parseError === 'string' && parseError) return parseError;
+      if (parseError) {
+        try { return JSON.stringify(parseError); } catch (err) { return 'invalid'; }
+      }
+      return 'invalid';
+    }
+
+    // 6 digits via rejection sampling (bytes 250..255 would bias modulo 10).
+    function randomAccessCode() {
+      let out = '';
+      try {
+        const c = typeof crypto !== 'undefined' && crypto && crypto.getRandomValues ? crypto : null;
+        if (!c) throw new Error('no crypto');
+        const buf = new Uint8Array(1);
+        let guard = 0;
+        while (out.length < 6 && guard < 1000) {
+          guard += 1;
+          c.getRandomValues(buf);
+          if (buf[0] >= 250) continue;
+          out += String(buf[0] % 10);
+        }
+        if (out.length === 6) return out;
+      } catch (err) { /* fall through */ }
+      for (let i = 0; i < 6; i += 1) out += String(Math.floor(Math.random() * 10));
+      return out.slice(0, 6);
+    }
+
+    // publicLabels is keyed by hostname in the core (no scheme/port).
+    function originKey(url) {
+      try { return String(new URL(url).hostname || '').toLowerCase(); } catch (err) { return ''; }
+    }
+
+    function isHttpOrigin(url) {
+      try {
+        const u = new URL(url);
+        return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname;
+      } catch (err) { return false; }
+    }
+
+    function entriesDiffer(a, b) {
+      const left = Array.isArray(a) ? a : [];
+      const right = Array.isArray(b) ? b : [];
+      if (left.length !== right.length) return true;
+      for (let i = 0; i < left.length; i += 1) {
+        const l = left[i] || {};
+        const r = right[i] || {};
+        if (String(l.url || '').trim() !== String(r.url || '').trim()) return true;
+        if (String(l.label || '').trim() !== String(r.label || '').trim()) return true;
+      }
+      return false;
+    }
+
+    function labelsFromEntries(entries) {
+      const out = {};
+      (entries || []).forEach(function (entry) {
+        const url = String(entry.url || '').trim();
+        const label = String(entry.label || '').trim();
+        const key = originKey(url) || url.toLowerCase();
+        if (key && label) out[key] = label;
+      });
+      return out;
+    }
+
+    function savedLabelsMap(view) {
+      const labels = publicLabelsOf(view);
+      const out = {};
+      publicBaseUrlsOf(view).forEach(function (url) {
+        const raw = String(url).trim();
+        const key = originKey(raw);
+        const label = labels[key] || labels[raw.toLowerCase()] || '';
+        if (key && String(label).trim()) out[key] = String(label).trim();
+      });
+      return out;
+    }
+
+    function mapsEqual(a, b) {
+      const ak = Object.keys(a).sort();
+      const bk = Object.keys(b).sort();
+      if (ak.length !== bk.length) return false;
+      for (let i = 0; i < ak.length; i += 1) {
+        if (ak[i] !== bk[i] || a[ak[i]] !== b[bk[i]]) return false;
+      }
+      return true;
+    }
+
+    function draftFromConfig(view) {
+      const labels = publicLabelsOf(view);
+      const urls = publicBaseUrlsOf(view);
+      function str(key) {
+        const v = viewValue(view, key);
+        return v === null || v === undefined ? '' : String(v);
+      }
+      return {
+        port: str('port'),
+        publicEntries: urls.map(function (u) {
+          const raw = String(u).trim();
+          const key = originKey(raw);
+          return { url: raw, label: String(labels[key] || labels[raw.toLowerCase()] || '') };
+        }),
+        pairTtlMinutes: str('pairTtlMinutes'),
+        deviceMaxAgeDays: str('deviceMaxAgeDays'),
+      };
+    }
+
+    function draftIsDirty(draft, view) {
+      if (!draft || !view) return false;
+      const saved = draftFromConfig(view);
+      if (String(draft.port || '').trim() !== saved.port.trim()) return true;
+      if (String(draft.pairTtlMinutes || '').trim() !== saved.pairTtlMinutes.trim()) return true;
+      if (String(draft.deviceMaxAgeDays || '').trim() !== saved.deviceMaxAgeDays.trim()) return true;
+      return entriesDiffer(draft.publicEntries, saved.publicEntries);
+    }
+
+    function draftFieldsChanged(draft, view) {
+      const changed = [];
+      if (!draft || !view) return changed;
+      const saved = draftFromConfig(view);
+      if (String(draft.port || '').trim() !== saved.port.trim()) changed.push('port');
+      if (String(draft.pairTtlMinutes || '').trim() !== saved.pairTtlMinutes.trim()) changed.push('pairTtlMinutes');
+      if (String(draft.deviceMaxAgeDays || '').trim() !== saved.deviceMaxAgeDays.trim()) changed.push('deviceMaxAgeDays');
+      const draftEntries = draft.publicEntries || [];
+      const draftUrls = draftEntries.map(function (e) { return String(e.url || '').trim(); });
+      const savedUrls = saved.publicEntries.map(function (e) { return String(e.url || '').trim(); });
+      if (draftUrls.length !== savedUrls.length || draftUrls.some(function (u, i) { return u !== savedUrls[i]; })) {
+        changed.push('publicBaseUrls');
+      }
+      const draftLabels = labelsFromEntries(draftEntries);
+      if (!mapsEqual(draftLabels, savedLabelsMap(view))) changed.push('publicLabels');
+      return changed;
+    }
+
+    function draftChanges(draft, view) {
+      const changes = {};
+      if (!draft || !view) return changes;
+      const changed = draftFieldsChanged(draft, view);
+      if (changed.indexOf('port') >= 0) changes.port = Number(String(draft.port || '').trim());
+      if (changed.indexOf('pairTtlMinutes') >= 0) changes.pairTtlMinutes = Number(String(draft.pairTtlMinutes || '').trim());
+      if (changed.indexOf('deviceMaxAgeDays') >= 0) changes.deviceMaxAgeDays = Number(String(draft.deviceMaxAgeDays || '').trim());
+      if (changed.indexOf('publicBaseUrls') >= 0 || changed.indexOf('publicLabels') >= 0) {
+        changes.publicBaseUrls = (draft.publicEntries || []).map(function (e) { return String(e.url || '').trim(); });
+        changes.publicLabels = labelsFromEntries(draft.publicEntries);
+      }
+      return changes;
+    }
+
+    function advFieldId(fieldKey) {
+      if (fieldKey === 'port') return 'rc-adv-port';
+      if (fieldKey === 'pairTtlMinutes') return 'rc-adv-ttl';
+      if (fieldKey === 'deviceMaxAgeDays') return 'rc-adv-age';
+      if (/^url-\d+$/.test(fieldKey)) return 'rc-adv-url-' + fieldKey.slice(4);
+      if (/^label-\d+$/.test(fieldKey)) return 'rc-adv-label-' + fieldKey.slice(6);
+      return 'rc-adv-' + fieldKey;
+    }
+
+    function validateAdvancedDraft(draft, view) {
+      const errors = {};
+      const order = [];
+      function present(key) {
+        return !view || viewValue(view, key) !== undefined;
+      }
+      function intInRange(raw, min, max) {
+        const s = String(raw === null || raw === undefined ? '' : raw).trim();
+        if (!/^\d+$/.test(s)) return false;
+        const n = Number(s);
+        return n >= min && n <= max;
+      }
+      order.push('port');
+      if (present('port') && !intInRange(draft.port, 1, 65535)) errors.port = { key: 'advFieldPort' };
+      order.push('pairTtlMinutes');
+      if (present('pairTtlMinutes') && !intInRange(draft.pairTtlMinutes, 1, 10080)) errors.pairTtlMinutes = { key: 'advFieldTtl' };
+      order.push('deviceMaxAgeDays');
+      if (present('deviceMaxAgeDays') && !intInRange(draft.deviceMaxAgeDays, 1, 3650)) errors.deviceMaxAgeDays = { key: 'advFieldAge' };
+      const checkEntries = present('publicBaseUrls') || present('publicLabels');
+      (checkEntries ? (draft.publicEntries || []) : []).forEach(function (entry, i) {
+        const urlKey = 'url-' + i;
+        const labelKey = 'label-' + i;
+        order.push(urlKey);
+        const url = String(entry && entry.url ? entry.url : '').trim();
+        if (!url) errors[urlKey] = { key: 'advFieldUrlRequired' };
+        else if (!isHttpOrigin(url)) errors[urlKey] = { key: 'advFieldUrl' };
+        order.push(labelKey);
+        if (String(entry && entry.label ? entry.label : '').trim().length > 64) {
+          errors[labelKey] = { key: 'advFieldLabel' };
+        }
+      });
+      let first = null;
+      order.forEach(function (k) { if (!first && errors[k]) first = k; });
+      return { errors: errors, first: first };
+    }
+
+    function estimateExpiredDevices(devices, days, nowMs) {
+      const cutoff = nowMs - Number(days) * 86400000;
+      let estimable = false;
+      let count = 0;
+      (devices || []).forEach(function (d) {
+        const seen = Date.parse(d.lastSeenAt || d.last_seen_at || '');
+        const created = Date.parse(d.createdAt || d.created_at || '');
+        const last = Math.max(Number.isNaN(seen) ? 0 : seen, Number.isNaN(created) ? 0 : created);
+        if (last > 0) {
+          estimable = true;
+          if (last < cutoff) count += 1;
+        }
+      });
+      return estimable ? count : null;
+    }
+
+    function errorConfirmFields(err) {
+      if (!err) return [];
+      if (Array.isArray(err.fields) && err.fields.length) return err.fields.slice();
+      if (err.details && Array.isArray(err.details.fields) && err.details.fields.length) return err.details.fields.slice();
+      return [];
+    }
+
+    // Server-required confirm keys for the request (sent back as confirm[]).
+    function requiredConfirmFields(scope, changes, model) {
+      const out = [];
+      const add = function (f) { if (out.indexOf(f) < 0) out.push(f); };
+      const pf = model ? (model.pendingFields || []) : [];
+      const ch = isPlainObject(changes) ? changes : {};
+      if (scope === 'apply' || scope === 'recover' || scope === 'code') {
+        if (pf.indexOf('bind') >= 0) add('bind');
+        if (pf.indexOf('lanAccess') >= 0) add('lanAccess');
+        if (pf.indexOf('port') >= 0) add('port');
+        if (pf.indexOf('enabled') >= 0) add('enabled');
+        if (model.allowPublicImpact && pf.indexOf('allowPublicAccessCode') >= 0) add('allowPublicAccessCode');
+        if (pf.indexOf('accessCodeEnabled') >= 0 && model.accessEnabledApplied && !model.accessDiskEnabled) add('accessCodeEnabled');
+        if (model.deviceAgeDecreased && pf.indexOf('deviceMaxAgeDays') >= 0) add('deviceMaxAgeDays');
+      }
+      if (scope === 'lan' && ch.lanAccess !== undefined) add('lanAccess');
+      if (scope === 'access' && ch.accessCodeEnabled === false) add('accessCodeEnabled');
+      if (scope === 'advanced' || scope === 'rebuild') {
+        if (ch.port !== undefined) add('port');
+        if (ch.lanAccess !== undefined) add('lanAccess');
+        if (ch.deviceMaxAgeDays !== undefined) {
+          const appliedAge = model ? model.appliedDeviceMaxAge : null;
+          if (appliedAge === null || Number(ch.deviceMaxAgeDays) < appliedAge) add('deviceMaxAgeDays');
+        }
+      }
+      return out;
+    }
+
+    // Pending fields that are applied along with this write but not part of
+    // confirm[]: shown in the dialog so the user sees everything that changes.
+    function pendingDisplayExtras(fields, model) {
+      const extras = [];
+      const has = function (f) { return fields.indexOf(f) >= 0; };
+      const covered = function (raw) {
+        if (raw === 'bind' || raw === 'lanAccess') return has('bind') || has('lanAccess');
+        if (raw === 'publicBaseUrls' || raw === 'publicLabels') return has('publicBaseUrls');
+        return has(raw);
+      };
+      const pf = model && model.pending ? (model.pendingFields || []) : [];
+      pf.forEach(function (f) {
+        if (f === 'keepAwake' || covered(f)) return;
+        let display = f;
+        if (f === 'publicLabels') display = 'publicBaseUrls';
+        else if (f === 'tunnelScript' || f === 'tunnelPwsh' || f === 'tunnels') display = 'tunnels';
+        if (extras.indexOf(display) < 0) extras.push(display);
+      });
+      return extras;
+    }
+
+    function buildConfirmPlan(scope, changes, err, model) {
+      const fromErr = errorConfirmFields(err);
+      const fields = fromErr.length ? fromErr : requiredConfirmFields(scope, changes, model);
+      return { fields: fields, pending: pendingDisplayExtras(fields, model) };
+    }
+
+    function confirmFieldItems(fields, status, view, changes, applied) {
+      const out = [];
+      const ch = isPlainObject(changes) ? changes : {};
+      const snap = isPlainObject(applied) ? applied : {};
+      const fromPort = numOr(status && status.requestedPort, numOr(status && status.effectivePort, numOr(snap.port, viewValue(view, 'port'))));
+      const toPort = ch.port !== undefined ? ch.port : viewValue(view, 'port');
+      const ageKnown = status && status.deviceMaxAgeDays !== undefined && status.deviceMaxAgeDays !== null;
+      const fromAge = ageKnown ? numOr(status.deviceMaxAgeDays, null)
+        : (snap.deviceMaxAgeDays !== undefined ? numOr(snap.deviceMaxAgeDays, null) : numOr(viewValue(view, 'deviceMaxAgeDays'), null));
+      const toAge = ch.deviceMaxAgeDays !== undefined ? ch.deviceMaxAgeDays : viewValue(view, 'deviceMaxAgeDays');
+      const fromTtl = snap.pairTtlMinutes !== undefined ? numOr(snap.pairTtlMinutes, null) : null;
+      const toTtl = ch.pairTtlMinutes !== undefined ? ch.pairTtlMinutes : viewValue(view, 'pairTtlMinutes');
+      (fields || []).forEach(function (field) {
+        if (field === 'port') {
+          out.push({ field: field, key: 'cPort', params: { from: fromPort, to: toPort } });
+        } else if (field === 'lanAccess' || field === 'bind') {
+          let target;
+          if (ch.lanAccess !== undefined) target = ch.lanAccess;
+          else if (ch.bind !== undefined) target = undefined;
+          else target = lanAccessOf(view);
+          if (target === 'auto') out.push({ field: field, key: 'cLanOn', params: {} });
+          else if (target === 'loopback') out.push({ field: field, key: 'cLanOff', params: {} });
+          else out.push({ field: field, key: 'cLanChange', params: {} });
+        } else if (field === 'accessCodeEnabled') {
+          const target = ch.accessCodeEnabled !== undefined ? ch.accessCodeEnabled : viewValue(view, 'accessCodeEnabled');
+          out.push({ field: field, key: target === false ? 'cAccessOff' : 'cAccessOn', params: {} });
+        } else if (field === 'allowPublicAccessCode') {
+          const target = ch.allowPublicAccessCode !== undefined ? ch.allowPublicAccessCode : viewValue(view, 'allowPublicAccessCode');
+          out.push({ field: field, key: target === false ? 'cAllowPublicOff' : 'cPublicCode', params: {} });
+        } else if (field === 'deviceMaxAgeDays') {
+          const differs = fromAge !== null && toAge !== null && String(fromAge) !== String(toAge);
+          out.push({ field: field, key: differs ? 'cDeviceAge' : 'cDeviceAgeTo', params: { from: fromAge, to: toAge } });
+        } else if (field === 'enabled') {
+          const target = ch.enabled !== undefined ? ch.enabled : viewValue(view, 'enabled');
+          out.push({ field: field, key: target === false ? 'cEnabledOff' : 'cEnabledOn', params: {} });
+        } else if (field === 'pairTtlMinutes') {
+          const differs = fromTtl !== null && toTtl !== null && String(fromTtl) !== String(toTtl);
+          out.push({ field: field, key: differs ? 'cPairTtl' : 'cPairTtlTo', params: { from: fromTtl, to: toTtl } });
+        } else if (field === 'publicBaseUrls' || field === 'publicLabels') {
+          const count = Array.isArray(ch.publicBaseUrls) ? ch.publicBaseUrls.length : publicBaseUrlsOf(view).length;
+          out.push({ field: field, key: 'cPublicEntries', params: { count: count } });
+        } else if (field === 'accessCode') {
+          out.push({ field: field, key: 'cCode', params: {} });
+        } else if (field === 'upstream') {
+          out.push({ field: field, key: 'cUpstream', params: {} });
+        } else if (field === 'tunnels' || field === 'tunnelScript' || field === 'tunnelPwsh') {
+          out.push({ field: field, key: 'cTunnels', params: {} });
+        } else if (field === 'logLevel') {
+          out.push({ field: field, key: 'cLogLevel', params: {} });
+        } else {
+          out.push({ field: field, key: 'cGeneric', params: {} });
+        }
+      });
+      return out;
+    }
+
+    function derivePanelModel(status, config, lang, ui) {
+      ui = ui || {};
+      const cs = configStateOf(status);
+      const hasConfig = !!config;
+      const editable = !!(hasConfig && cs);
+      const recovery = !!ui.recovery;
+      const addresses = Array.isArray(status && status.addresses) ? status.addresses : [];
+      const devices = Array.isArray(status && status.devices) ? status.devices : [];
+      const running = !!(status && status.running) && !recovery;
+      const enabled = !(status && status.enabled === false);
+      const issues = Array.isArray(status && status.issues) ? status.issues : [];
+      const csFields = cs && Array.isArray(cs.pendingFields) ? cs.pendingFields : null;
+      const viewFields = config && Array.isArray(config.pendingFields) ? config.pendingFields : [];
+      const pendingFields = editable ? (csFields || viewFields) : [];
+      const state = (cs && cs.state) || (config && config.state) || 'in-sync';
+      const missing = state === 'missing';
+      const parseError = (cs && cs.parseError) || (config && config.parseError) || null;
+      const invalid = state === 'invalid' || !!parseError;
+      const safeMode = !!(cs && cs.safeMode === true) || !!(config && config.safeMode === true);
+      const readOnly = editable && !invalid && !safeMode && ((config && config.writable === false) || (cs && cs.writable === false));
+      const pending = editable && !invalid && !safeMode && !recovery && (state === 'external-change' || state === 'missing' || pendingFields.length > 0);
+      const lanAccess = config ? lanAccessOf(config) : 'custom';
+      const lanDiskOn = lanAccess === 'auto';
+      const lanCustom = lanAccess === 'custom';
+      const lanPending = editable && pending && pendingFields.some(function (f) { return f === 'bind' || f === 'lanAccess'; });
+      const hasLanAddress = addresses.some(function (a) { return a && a.kind === 'lan' && a.address; });
+      let lanAppliedOn;
+      if (!editable) {
+        lanAppliedOn = hasLanAddress;
+      } else if (status && (status.lanAccess === 'auto' || status.lanAccess === 'loopback' || status.lanAccess === 'custom')) {
+        lanAppliedOn = status.lanAccess === 'auto' || (status.lanAccess === 'custom' && (hasLanAddress || !!viewValue(config, 'lanReachable')));
+      } else if (lanCustom) {
+        lanAppliedOn = hasLanAddress || !!viewValue(config, 'lanReachable');
+      } else if (!lanPending) {
+        lanAppliedOn = lanDiskOn;
+      } else {
+        lanAppliedOn = hasLanAddress ? true : !lanDiskOn;
+      }
+      const bindRawForReach = config ? viewValue(config, 'bind') : null;
+      const bindReachable = Array.isArray(bindRawForReach) && bindRawForReach.some(function (x) {
+        const s = String(x).trim();
+        return s === 'auto' || s === '0.0.0.0' || s === '::' || (!!s && s !== '127.0.0.1' && s !== '::1' && s !== 'localhost');
+      });
+      const lanReachable = hasLanAddress || !!viewValue(config, 'lanReachable') || bindReachable;
+      const accessEnabledApplied = !!(status && status.accessCodeEnabled);
+      const accessCodeApplied = status && typeof status.accessCode === 'string' ? status.accessCode : '';
+      const accessPublic = status && status.accessCodePublic !== undefined
+        ? !!status.accessCodePublic
+        : !!(status && status.allowPublicAccessCode);
+      const accessUsable = status && status.accessCodeUsable !== undefined
+        ? !!status.accessCodeUsable
+        : !!(running && addresses.some(function (a) { return a && (a.kind !== 'public' || accessPublic); }));
+      const accessDiskEnabled = editable ? !!viewValue(config, 'accessCodeEnabled') : accessEnabledApplied;
+      const accessPending = editable && pending && pendingFields.indexOf('accessCodeEnabled') >= 0;
+      const codePendingRaw = editable && pending && pendingFields.indexOf('accessCode') >= 0;
+      const codePending = codePendingRaw && accessEnabledApplied && accessDiskEnabled && !accessPending && accessCodeApplied !== '';
+      const advPending = editable && pending && pendingFields.some(function (f) {
+        return ['bind', 'lanAccess', 'accessCodeEnabled', 'accessCode', 'keepAwake'].indexOf(f) < 0;
+      });
+      let restartFields = [];
+      if (editable && pending) {
+        if (cs && Array.isArray(cs.restartFields)) restartFields = restartFields.concat(cs.restartFields);
+        if (config && Array.isArray(config.restartFields)) restartFields = restartFields.concat(config.restartFields);
+        restartFields = restartFields.concat(pendingFields.filter(function (f) { return RESTART_FIELDS.indexOf(f) >= 0; }));
+        restartFields = uniq(restartFields).filter(function (f) {
+          if (f === 'lanAccess') return pendingFields.indexOf('lanAccess') >= 0 || pendingFields.indexOf('bind') >= 0;
+          return pendingFields.indexOf(f) >= 0;
+        });
+      }
+      const hasRestartPending = restartFields.length > 0;
+      const applied = isPlainObject(ui.applied) ? ui.applied : {};
+      const statusAge = status && status.deviceMaxAgeDays !== undefined && status.deviceMaxAgeDays !== null
+        ? numOr(status.deviceMaxAgeDays, null)
+        : null;
+      const appliedDeviceMaxAge = statusAge !== null
+        ? statusAge
+        : (applied.deviceMaxAgeDays !== undefined && applied.deviceMaxAgeDays !== null ? numOr(applied.deviceMaxAgeDays, null) : null);
+      let appliedAllowPublic = null;
+      if (status && typeof status.allowPublicAccessCode === 'boolean') appliedAllowPublic = status.allowPublicAccessCode;
+      else if (applied.allowPublicAccessCode !== undefined && applied.allowPublicAccessCode !== null) appliedAllowPublic = !!applied.allowPublicAccessCode;
+      else if (status && typeof status.accessCodePublic === 'boolean') appliedAllowPublic = !!status.accessCodePublic;
+      const diskDeviceAge = numOr(viewValue(config, 'deviceMaxAgeDays'), null);
+      const deviceAgeDecreased = editable && pendingFields.indexOf('deviceMaxAgeDays') >= 0
+        && (appliedDeviceMaxAge === null ? true : (diskDeviceAge !== null && diskDeviceAge < appliedDeviceMaxAge));
+      const diskAllowPublic = !!viewValue(config, 'allowPublicAccessCode');
+      const allowPublicImpact = editable && pendingFields.indexOf('allowPublicAccessCode') >= 0
+        && diskAllowPublic && appliedAllowPublic !== true;
+      let hasImpactPending = false;
+      if (pending) {
+        if (pendingFields.some(function (f) { return IMPACT_FIELDS.indexOf(f) >= 0; })) hasImpactPending = true;
+        if (pendingFields.indexOf('accessCodeEnabled') >= 0 && !accessDiskEnabled) hasImpactPending = true;
+        if (allowPublicImpact) hasImpactPending = true;
+        if (deviceAgeDecreased) hasImpactPending = true;
+      }
+      const pendingKind = missing ? 'missing' : (hasRestartPending ? 'restart' : (hasImpactPending ? 'impact' : 'live'));
+      const conflict = !!ui.conflict;
+      const busy = ui.busy || '';
+      const blocked = pending && !missing && (hasRestartPending || hasImpactPending);
+      const canApply = editable && pending && !invalid && !readOnly && !conflict && !missing && !recovery;
+      const canRebuild = editable && missing && !invalid && !readOnly && !safeMode && !conflict && !recovery;
+      const canWrite = editable && !invalid && !readOnly && !safeMode && !conflict && !recovery && !blocked;
+      const safeWritable = !((config && config.writable === false) || (cs && cs.writable === false));
+      const canSafeRecover = editable && safeMode && !invalid && !missing && !conflict && !recovery && safeWritable;
+      const effectivePort = numOr(status && status.effectivePort, numOr(status && status.port, numOr(viewValue(config, 'port'), 0)));
+      const requestedPort = numOr(status && status.requestedPort, numOr(viewValue(config, 'port'), effectivePort));
+      const portFallback = status && status.portFallback !== undefined
+        ? !!status.portFallback
+        : !!(requestedPort && effectivePort && requestedPort !== effectivePort);
+      const deviceMaxAgeApplied = appliedDeviceMaxAge;
+      const tunnels = Array.isArray(status && status.tunnels) ? status.tunnels : [];
+      const configuredTunnels = tunnels.filter(function (t) {
+        return t && t.configured !== false && (t.configured === true || t.script || t.name);
+      });
+      const legacyTunnel = status && status.tunnel && status.tunnel.configured && !status.tunnel.active;
+      const tunnelStopped = running && (configuredTunnels.some(function (t) { return !t.active; }) || !!legacyTunnel);
+      const runNotices = issues.filter(function (i) { return i && i.code !== 'tunnel-stopped'; });
+      let runningReasonKey = 'runningReasonGeneric';
+      if (!enabled) runningReasonKey = 'runningReasonDisabled';
+      else if (safeMode && !invalid) runningReasonKey = 'runningReasonSafeMode';
+      else if (issues.some(function (i) { return i && i.code === 'config-invalid'; })) runningReasonKey = 'runningReasonConfigInvalid';
+      else if (issues.some(function (i) { return i && i.code === 'listen-failed'; })) runningReasonKey = 'runningReasonListenFailed';
+      else if (issues.some(function (i) { return i && i.code === 'no-addresses'; })) runningReasonKey = 'runningReasonNoAddresses';
+
+      let lanDescKey = null;
+      if (editable) {
+        if (invalid) lanDescKey = 'configInvalid';
+        else if (safeMode) lanDescKey = 'configSafeMode';
+        else if (readOnly) lanDescKey = 'configReadonly';
+        else if (lanCustom) lanDescKey = 'lanCustomDesc';
+        else if (lanPending) lanDescKey = lanDiskOn ? 'lanPendingOnDesc' : 'lanPendingOffDesc';
+        else lanDescKey = lanDiskOn ? 'lanOnDesc' : 'lanOffDesc';
+      }
+      let accessDescKey = null;
+      if (editable) {
+        if (invalid) accessDescKey = 'configInvalid';
+        else if (safeMode) accessDescKey = 'configSafeMode';
+        else if (readOnly) accessDescKey = 'configReadonly';
+        else if (!running) accessDescKey = 'accessUnavailRunning';
+        else if (accessPending) {
+          accessDescKey = accessDiskEnabled
+            ? 'pendingAccessOpen'
+            : ((accessEnabledApplied && accessUsable) ? 'pendingAccessCloseCode' : 'pendingAccessClose');
+        } else if (accessEnabledApplied && !accessUsable) accessDescKey = 'accessM2RowDesc';
+        else if (accessEnabledApplied) accessDescKey = (accessPublic && !lanAppliedOn) ? 'accessPublicOnlyDesc' : 'accessOnDesc';
+        else accessDescKey = 'accessOffDesc';
+      }
+      const showM2 = editable && running && accessEnabledApplied && !accessUsable;
+      const showCodeArea = running && accessEnabledApplied && accessUsable;
+      const showPublicWarn = running && accessEnabledApplied && accessUsable && accessPublic;
+      const pendingDescKey = pendingKind === 'restart'
+        ? 'pendingDescRestart'
+        : (pendingKind === 'impact' ? 'pendingDescImpactLive' : 'pendingDescLive');
+      const lanAddr = addresses.filter(function (x) { return x && x.kind === 'lan' && x.address; })[0] || null;
+      return {
+        editable: editable,
+        legacy: !editable,
+        missing: missing,
+        safeMode: safeMode,
+        recoveryMode: recovery,
+        running: running,
+        enabled: enabled,
+        issues: issues,
+        runNotices: runNotices,
+        addresses: addresses,
+        devices: devices,
+        lanAccess: lanAccess,
+        lanDiskOn: lanDiskOn,
+        lanCustom: lanCustom,
+        lanAppliedOn: lanAppliedOn,
+        lanReachable: lanReachable,
+        lanPending: lanPending,
+        lanDescKey: lanDescKey,
+        showAddressLine: editable && running && lanAppliedOn,
+        lanAddress: lanAddr ? lanAddr.address : '',
+        accessEnabledApplied: accessEnabledApplied,
+        accessDiskEnabled: accessDiskEnabled,
+        accessCodeApplied: accessCodeApplied,
+        accessPublic: accessPublic,
+        accessUsable: accessUsable,
+        accessPending: accessPending,
+        codePending: codePending,
+        accessDescKey: accessDescKey,
+        showM2: showM2,
+        showCodeArea: showCodeArea,
+        showPublicWarn: showPublicWarn,
+        accessUnavailRunning: editable && !running,
+        pending: pending,
+        pendingFields: pendingFields,
+        restartFields: restartFields,
+        hasRestartPending: hasRestartPending,
+        hasImpactPending: hasImpactPending,
+        pendingKind: pendingKind,
+        pendingDescKey: pendingDescKey,
+        appliedDeviceMaxAge: appliedDeviceMaxAge,
+        appliedAllowPublic: appliedAllowPublic,
+        deviceAgeDecreased: deviceAgeDecreased,
+        allowPublicImpact: allowPublicImpact,
+        advPending: advPending,
+        blocked: blocked,
+        canApply: canApply,
+        canRebuild: canRebuild,
+        canSafeRecover: canSafeRecover,
+        canWrite: canWrite,
+        conflict: conflict,
+        invalid: invalid,
+        readOnly: readOnly,
+        parseError: parseError,
+        state: state,
+        busy: busy,
+        effectivePort: effectivePort,
+        requestedPort: requestedPort,
+        portFallback: portFallback,
+        deviceMaxAgeApplied: deviceMaxAgeApplied,
+        tunnelStopped: tunnelStopped,
+        runningReasonKey: runningReasonKey,
+        lang: lang || 'en',
+      };
+    }
+
+    // ---- single HTTP layer --------------------------------------------------
+    // Every panel request goes through here: no-store, CSRF header, JSON
+    // content type on writes, normalized errors, and 404/405/501 -> unsupported.
+
+    function normalizeApiError(status, data) {
+      const root = isPlainObject(data) ? data : {};
+      const eo = isPlainObject(root.error) ? root.error : {};
+      const code = eo.code || root.code || (typeof root.error === 'string' ? root.error : '') || ('http-' + status);
+      let message = eo.message || root.message || (typeof root.error === 'string' ? root.error : '') || root.detail || ('HTTP ' + status);
+      if (typeof message !== 'string') message = String(message);
+      const details = isPlainObject(eo.details) ? eo.details : (isPlainObject(root.details) ? root.details : {});
+      const fields = Array.isArray(eo.fields)
+        ? eo.fields
+        : (Array.isArray(details.fields) ? details.fields : (Array.isArray(root.fields) ? root.fields : []));
+      let view = null;
+      const viewRaw = eo.view || eo.config || root.view || root.config || details.view || details.config || null;
+      try { view = normalizeConfigView(viewRaw); } catch (e) { view = null; }
+      if (!view && details.revision && (details.values || details.state)) {
+        try { view = normalizeConfigView(details); } catch (e) { view = null; }
+      }
+      const err = new Error(message);
+      err.status = status;
+      err.code = code;
+      err.details = details;
+      err.field = eo.field || root.field || details.field || '';
+      err.fields = fields;
+      err.view = view;
+      err.data = data;
+      return err;
+    }
+
+    function apiRequest(method, path, body, options) {
+      const init = {
+        method: method,
+        cache: 'no-store',
+        credentials: 'same-origin',
+        headers: { accept: 'application/json', 'x-dsh-remote-control': '1' },
+      };
+      if (body !== undefined) {
+        init.headers['content-type'] = 'application/json';
+        init.body = JSON.stringify(body);
+      }
+      if (options && options.signal) init.signal = options.signal;
+      return window.fetch(NS + path, init).then(function (res) {
+        return Promise.resolve().then(function () { return res.json(); }).catch(function () { return null; }).then(function (data) {
+          if (res.ok) return data;
+          throw normalizeApiError(res.status, data);
+        });
+      });
+    }
+
+    const configApi = {
+      request: apiRequest,
+      getStatus: function () { return apiRequest('GET', '/status'); },
+      refreshQr: function () { return apiRequest('POST', '/refresh', {}); },
+      revokeDevice: function (id) { return apiRequest('POST', '/revoke', { id: id }); },
+      setKeepAwake: function (enabled) { return apiRequest('POST', '/keep-awake', { enabled: !!enabled }); },
+      doctor: function (signal) { return apiRequest('GET', '/doctor', undefined, { signal: signal }); },
+      getConfig: function () {
+        return apiRequest('GET', '/config').then(function (data) {
+          const view = normalizeConfigView(data);
+          if (!view) return { unsupported: true, view: null };
+          return { unsupported: false, view: view };
+        }, function (err) {
+          if (err && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'unsupported-config-api')) {
+            return { unsupported: true, view: null };
+          }
+          throw err;
+        });
+      },
+      saveConfig: function (baseRevision, changes, confirm) {
+        const body = { baseRevision: baseRevision, changes: changes };
+        if (Array.isArray(confirm) && confirm.length) body.confirm = confirm;
+        return apiRequest('POST', '/config', body);
+      },
+      applyConfig: function (baseRevision, confirm) {
+        const body = { baseRevision: baseRevision };
+        if (Array.isArray(confirm) && confirm.length) body.confirm = confirm;
+        return apiRequest('POST', '/config/apply', body);
+      },
+      setAccessCode: function (baseRevision, code, confirm) {
+        const body = { baseRevision: baseRevision, action: 'set', value: code };
+        if (Array.isArray(confirm) && confirm.length) body.confirm = confirm;
+        return apiRequest('POST', '/access-code', body);
+      },
+      regenerateCode: function (baseRevision) {
+        return apiRequest('POST', '/access-code', { baseRevision: baseRevision, action: 'regenerate' });
+      },
+    };
+
+    function humanErrorFor(err, tr) {
+      const code = err && err.code;
+      const map = {
+        'config-readonly': 'configReadonly',
+        'config-invalid': 'configInvalid',
+        'config-missing': 'errConfigMissing',
+        'config-conflict': 'configConflictRetry',
+        'validation-failed': 'errValidation',
+        'access-code-invalid': 'codeInvalidLen',
+        'core-restarting': 'errCoreRestarting',
+        'write-failed': 'errWriteFailed',
+        'payload-too-large': 'errTooLarge',
+        'bad-request': 'errBadRequest',
+        'forbidden-origin': 'errForbidden',
+        'forbidden-host': 'errForbidden',
+        'missing-csrf-header': 'errForbidden',
+        'unsupported-media-type': 'errBadRequest',
+        'restart-failed': 'errWriteFailed',
+        'rollback-failed': 'errWriteFailed',
+        'recovery-failed': 'recoverDefault',
+        'unsupported-config-api': 'errUnsupported',
+      };
+      if (code && map[code]) return tr(map[code]);
+      if (err && err.message) {
+        const msg = String(err.message);
+        if (currentLang() === 'zh' || !/[\u3400-\u9fff]/.test(msg)) return msg;
+      }
+      if (err && err.status) return tr('errHttp', { status: err.status });
+      return tr('errUnknown');
+    }
+
+    function reasonTextFor(err, tr) {
+      const reason = err && err.details ? err.details.reason : '';
+      if (reason === 'timeout') return tr('reasonTimeout');
+      if (reason === 'exit') return tr('reasonExit');
+      if (reason === 'spawn') return tr('reasonSpawn');
+      if (reason === 'cache-unverified') return tr('reasonCacheUnverified');
+      if (reason === 'unreachable') return tr('reasonUnreachable');
+      if (reason === 'invalid') return tr('recoverInvalid');
+      if (reason) return String(reason);
+      return humanErrorFor(err, tr);
+    }
+
+    // Layout only: every control comes from the host primitives with token
+    // fallbacks; only the QR white plate and the two centred values remain.
     const PANEL_CSS = `
 .rc { display: flex; flex-direction: column; gap: 16px; width: 100%; min-width: 0; color: var(--dsw-alias-label-primary); container-type: inline-size; font-family: inherit; }
 .rc, .rc * { box-sizing: border-box; }
-/* Header rhythm mirrors the host's own Remote connection settings card:
-   a 16px title, a 6px gap, then a 14px tertiary intro. */
 .rc-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-/* The plugin detail page already shows the title, description and status tag. */
 [data-plugin-detail] [data-plugin-config] .rc-head[data-rc-settings-only='1'] { display: none; }
 .rc-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .rc-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-/* Same rhythm as the host plugin rows' StateDot + label (gap 6, 12.5/18). */
 .rc-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 18px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-.rc-dot-fallback { position: relative; display: inline-block; flex: none; width: 10px; height: 10px; }
+.rc-dot-fallback { flex: none; display: inline-block; position: relative; width: 10px; height: 10px; }
 .rc-dot-fallback::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
-.rc-dot-fallback[data-on='1']::after { background: var(--dsw-alias-state-success-primary); }
-.rc-dot-fallback-state { flex: none; display: inline-block; position: relative; width: 10px; height: 10px; }
-.rc-dot-fallback-state::after { content: ''; position: absolute; inset: 20%; border-radius: 50%; background: var(--dsw-alias-state-idle-primary); }
-.rc-dot-fallback-state[data-state='done']::after { background: var(--dsw-alias-state-success-primary); }
-.rc-dot-fallback-state[data-state='warning']::after { background: var(--dsw-alias-state-warn-primary, #c98a00); }
-.rc-dot-fallback-state[data-state='error']::after { background: var(--dsw-alias-state-error-primary); }
-.rc-sub { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
+.rc-dot-fallback[data-state='done']::after { background: var(--dsw-alias-state-success-primary); }
+.rc-dot-fallback[data-state='warning']::after { background: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-dot-fallback[data-state='error']::after { background: var(--dsw-alias-state-error-primary); }
+.rc-dot-fallback[data-state='ongoing']::after { background: transparent; border: 1.5px solid var(--dsw-alias-state-business-primary); box-sizing: border-box; }
+.rc-dot-slot { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 20px; }
+.rc-sub { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .rc-card { display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 16px; border: 0.5px solid var(--dsw-alias-settings-card-stroke); border-radius: var(--dsw-radius-xl); background: var(--dsw-alias-settings-card-fill); }
-.rc-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 36px; }
+.rc-card-head { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 36px; flex-wrap: wrap; }
 .rc-card-title { margin: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.rc-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rc-card-actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
-.rc-count { margin-left: auto; }
+.rc-count { display: inline-flex; align-items: center; margin-left: auto; }
 /* Fallback capsules mirror the host Tag geometry, used only without the host. */
 .rc-tag-fallback { display: inline-flex; align-items: center; border-radius: 999px; padding: 1px 8px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; }
-.rc-tag-fallback[data-tone='outline'] { border: 0.5px solid var(--dsw-alias-border-l4); color: var(--dsw-alias-label-tertiary); }
+.rc-tag-fallback[data-tone='outline'] { border: 0.5px solid var(--dsw-alias-border-l4); color: var(--dsw-alias-label-secondary); }
 .rc-tag-fallback[data-tone='neutral'] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
 .rc-tag-fallback[data-tone='success'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 10%, transparent); color: var(--dsw-alias-state-success-primary); }
-.rc-tag-fallback[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 12%, transparent); color: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-tag-fallback[data-tone='warning'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 16%, transparent); color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 55%, var(--dsw-alias-label-primary)); }
 .rc-tag-fallback[data-tone='danger'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); color: var(--dsw-alias-state-error-primary); }
 .rc-copy { min-width: 96px; }
+.rc-refresh { min-width: 104px; }
+.rc-change { min-width: 80px; }
+.rc-code-toggle { min-width: 64px; }
 .rc-danger { color: var(--dsw-alias-state-error-primary); }
-.rc-btn-fallback { display: inline-flex; align-items: center; justify-content: center; height: 36px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-md); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; white-space: nowrap; box-shadow: inset 0 0 0 1px var(--dsw-alias-border-l3); }
+.rc-pending-tag { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 16%, transparent); color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 55%, var(--dsw-alias-label-primary)); }
+.rc-btn-fallback { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 36px; padding: 0 14px; border: 0; border-radius: var(--dsw-radius-md, 12px); background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; cursor: pointer; white-space: nowrap; }
+.rc-btn-fallback[data-variant='outline'] { box-shadow: inset 0 0 0 0.5px var(--dsw-alias-border-l3); }
+.rc-btn-fallback[data-variant='primary'] { background: var(--dsw-alias-button-primary-fill); color: var(--dsw-alias-label-primary-foreground); }
+@media (hover: hover) {
+  .rc-btn-fallback[data-variant='ghost']:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+  .rc-btn-fallback[data-variant='outline']:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+  .rc-btn-fallback[data-variant='primary']:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover); }
+}
 .rc-btn-fallback:disabled { opacity: 0.4; cursor: not-allowed; }
-.rc-hint { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-.rc-hint.is-error { font-size: 13px; color: var(--dsw-alias-state-error-primary); }
-.rc-tabs { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.rc-tab { box-sizing: border-box; max-width: 100%; height: 28px; padding: 0 12px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
-.rc-tab:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.rc-tab.is-on { border-color: transparent; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-primary); font-weight: 500; }
-.rc-tab:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
-.rc-entry { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
+.rc-btn-fallback[data-size='sm'] { height: 28px; padding: 0 10px; border-radius: var(--dsw-radius-sm, 8px); font-size: 12px; line-height: 18px; }
+.rc-btn-fallback:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.rc-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-hint.is-error { color: var(--dsw-alias-state-error-primary); }
+.rc-legacy-note { padding: 0 4px; }
+.rc-pending { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 12px; border: 0.5px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 26%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 7%, transparent); }
+.rc-pending.is-error { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, transparent); }
+.rc-pending > .rc-dot-slot { height: auto; align-self: flex-start; margin-top: 2px; }
+.rc-pending > button { flex: none; }
+.rc-pending-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-pending-title { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-pending-desc { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-run-notice { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 4px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-run-notice.is-error { color: var(--dsw-alias-state-error-primary); }
+.rc-run-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.rc-hint-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
+.rc-scan-hint { flex: 1 1 280px; min-width: 0; }
+.rc-entry-slot { display: flex; align-items: center; justify-content: center; width: 100%; min-width: 0; min-height: 36px; }
+.rc-entry-slot > * { max-width: 100%; min-width: 0; }
+.rc-entry-name { margin: 0; max-width: 100%; font-size: 14px; line-height: 22px; font-weight: 500; text-align: center; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-entry { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; min-width: 0; }
 .rc-qr { flex: none; width: 176px; height: 176px; padding: 10px; border-radius: var(--dsw-radius-lg); background: #ffffff; overflow: hidden; box-shadow: 0 0 0 0.5px var(--dsw-alias-border-l3); }
 .rc-qr > div { width: 100%; height: 100%; }
 .rc-qr svg { display: block; width: 100%; height: 100%; }
 .rc-qr-fallback { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 8px; color: #555; font-size: 12px; line-height: 18px; text-align: center; }
-/* Every value is a centred stack: QR, then the link tile, then Copy. The
-   access code repeats the same tile + Copy pattern, so a value never competes
-   with its action. */
 .rc-link { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; min-width: 0; }
 .rc-link-box { display: flex; align-items: center; width: 100%; min-width: 0; min-height: 48px; padding: 10px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); }
-/* The whole pairing URL is shown, wrapped and left-aligned; only the box is full width. */
 .rc-link-box code { display: block; width: 100%; min-width: 0; white-space: normal; overflow-wrap: anywhere; text-align: left; font-family: var(--dsh-font-family-code-default); font-size: 13px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
-.rc-link > button { flex: none; }
-.rc-secret { display: flex; flex-direction: column; align-items: center; gap: 12px; min-width: 0; }
-.rc-code { display: flex; align-items: center; justify-content: center; min-width: 240px; max-width: 100%; min-height: 72px; padding: 12px 28px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); font-family: var(--dsh-font-family-code-default); font-variant-numeric: tabular-nums; font-size: 34px; line-height: 44px; font-weight: 600; letter-spacing: 0.2em; padding-inline-start: calc(28px + 0.2em); color: var(--dsw-alias-label-primary); }
-.rc-secret > button { flex: none; }
+.rc-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; min-width: 0; padding: 6px 0 2px; }
+.rc-empty-title { margin: 0; font-size: 14px; line-height: 22px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-empty-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.rc-seg-fallback { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px; padding: 4px; max-width: 100%; border-radius: 12px; background: var(--dsw-alias-interactive-bg-hover); }
+.rc-seg-tab { box-sizing: border-box; min-width: 0; height: 28px; padding: 0 16px; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px; line-height: 20px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.rc-seg-tab.is-on { background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-soft); }
+.rc-seg-tab:disabled { cursor: not-allowed; opacity: 0.4; }
+.rc-seg-tab:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: -2px; }
+.rc-divider { width: 100%; margin: 0; border: 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; }
+.rc-row-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.rc-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.rc-row-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
+.rc-row-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-lan-desc { min-height: 36px; }
+.rc-row-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-row-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+.rc-desc-inline { display: flex; align-items: center; flex-wrap: wrap; column-gap: 6px; row-gap: 2px; }
+.rc-inline-apply { margin: -4px 0; padding: 0 8px; min-height: 28px; }
+.rc-lan-address { min-height: 18px; margin-top: 2px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-lan-address.is-missing { color: var(--dsw-alias-label-secondary); }
+.rc-warn-line { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-warn-line .rc-dot-slot { height: 18px; }
+.rc-warn-text { color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 55%, var(--dsw-alias-label-primary)); overflow-wrap: anywhere; }
+.rc-note-block { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rc-note-title { margin: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-note-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-note-line { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-note-line .rc-dot-slot { height: 18px; }
+.rc-secret { display: flex; flex-direction: column; align-items: center; gap: 12px; width: 100%; min-width: 0; }
+.rc-code { display: flex; align-items: center; justify-content: center; width: 240px; min-width: 240px; max-width: 100%; height: 72px; min-height: 72px; padding: 12px 28px 12px calc(28px + 0.2em); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-lg); background: var(--dsw-alias-bg-layer-1); font-family: var(--dsh-font-family-code-default); font-variant-numeric: tabular-nums; font-size: 34px; line-height: 44px; font-weight: 600; letter-spacing: 0.2em; color: var(--dsw-alias-label-primary); overflow: hidden; }
+.rc-code-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; width: 100%; }
 .rc-devices { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .rc-device { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .rc-device:first-child { border-top: 0; padding-top: 0; }
 .rc-device:last-child { padding-bottom: 0; }
 .rc-device-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rc-device-name { font-size: 14px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
-.rc-device-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.rc-device > button { flex: none; }
-/* Same row rhythm as the host's General settings: a 14px label, then the
-   value beneath it, rows separated by hairlines. */
+.rc-device-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rc-file-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
 .rc-file { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .rc-file:first-child { border-top: 0; padding-top: 0; }
 .rc-file:last-child { padding-bottom: 0; }
 .rc-file-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
-.rc-file-path { min-width: 0; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-/* Diagnostics rows: a state dot, the check and its advice. */
-.rc-diag { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
-.rc-diag-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.rc-diag-item:first-child { border-top: 0; padding-top: 0; }
-.rc-diag-item:last-child { padding-bottom: 0; }
-.rc-diag-item > .rc-dot-fallback-state { margin-top: 5px; }
-.rc-diag-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.rc-diag-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; min-width: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
-.rc-diag-main { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
-.rc-diag-state { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); white-space: nowrap; }
-.rc-diag-name { font-weight: 500; }
-.rc-diag-detail { color: var(--dsw-alias-label-secondary); }
-.rc-diag-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-
-/* A setting row inside a card (not a card head): same left text / right
-   control rhythm as the host's General settings rows. */
-.rc-awake-row { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-width: 0; }
-.rc-awake-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
-.rc-switch-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
-.rc-switch-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-/* Bare-DOM fallback only; the host Switch brings its own stylesheet. */
-.rc-switch-fallback { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; corner-shape: round; background: var(--dsw-alias-border-l3); cursor: pointer; }
+.rc-file-path { min-width: 0; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-row-desc, .rc-switch-note { overflow-wrap: anywhere; }
+.rc-switch-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-switch-fallback { box-sizing: border-box; position: relative; flex: 0 0 auto; width: 36px; height: 20px; padding: 2px; border: 0; border-radius: 999px; background: var(--dsw-alias-border-l3); cursor: pointer; }
 .rc-switch-fallback[aria-checked='true'] { background: var(--dsw-alias-brand-primary); }
 .rc-switch-fallback:disabled { cursor: default; opacity: 0.5; }
 .rc-switch-fallback:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .rc-switch-fallback-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: var(--dsw-alias-label-primary-foreground); transition: transform 120ms ease; }
 .rc-switch-fallback[aria-checked='false'] .rc-switch-fallback-thumb { background: var(--dsw-alias-switch-thumb); }
 .rc-switch-fallback[aria-checked='true'] .rc-switch-fallback-thumb { transform: translateX(16px); }
-.rc-foot { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); overflow-wrap: anywhere; }
-/* Confirm-dialog body (rendered inside the host Modal). */
+.rc-foot { margin: 0; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+/* Diagnostics rows */
+.rc-diag { display: flex; flex-direction: column; gap: 0; margin: 0; padding: 0; list-style: none; }
+.rc-diag-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-diag-item:first-child { border-top: 0; padding-top: 0; }
+.rc-diag-item:last-child { padding-bottom: 0; }
+.rc-diag-item > .rc-dot-slot { height: 20px; }
+.rc-diag-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rc-diag-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
+.rc-diag-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-diag-name { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-diag-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-diag-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-diag-state { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
+.rc-diag-summary { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-diag-summary-rest { margin-left: auto; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-secondary); }
+.rc-diag-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+/* Advanced & deployment */
+.rc-adv { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rc-adv-toggle { display: flex; align-items: center; gap: 12px; width: 100%; height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: left; cursor: pointer; }
+@media (hover: hover) { .rc-adv-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); } }
+.rc-adv-toggle:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.rc-adv-toggle-title { flex: 0 0 auto; font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
+.rc-adv-summary { min-width: 0; overflow: hidden; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.rc-adv-summary.is-dirty { color: var(--dsw-alias-label-secondary); font-weight: 500; }
+.rc-adv-chevron { flex: none; width: 8px; height: 8px; margin-left: auto; margin-right: 4px; border-right: 1.5px solid var(--dsw-alias-label-secondary); border-bottom: 1.5px solid var(--dsw-alias-label-secondary); transform: rotate(45deg) translateY(-2px); }
+.rc-adv-toggle[aria-expanded='true'] .rc-adv-chevron { transform: rotate(-135deg) translate(-2px, 0); }
+.rc-adv-card { gap: 0; }
+.rc-adv-intro { margin: 0; padding-bottom: 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-pending { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.rc-adv-errors { padding-bottom: 10px; }
+.rc-adv-group { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-adv-group:last-of-type { padding-bottom: 0; }
+.rc-adv-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; }
+.rc-adv-group-title { margin: 0; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 22px; font-weight: 500; }
+.rc-adv-add { flex: none; }
+.rc-adv-url-list { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.rc-adv-url-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rc-adv-url-item + .rc-adv-url-item { padding-top: 10px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-adv-url-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.rc-adv-sublabel { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-adv-remove { flex: none; margin: -4px -6px -4px 0; }
+.rc-adv-helper { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-fields { display: flex; flex-direction: column; min-width: 0; }
+.rc-adv-field-block + .rc-adv-field-block { border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-adv-field { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; min-width: 0; padding: 9px 0; }
+.rc-adv-field-block:first-child .rc-adv-field { padding-top: 2px; }
+.rc-adv-field-block:last-child .rc-adv-field { padding-bottom: 0; }
+.rc-adv-text { flex: 1 1 auto; min-width: 0; }
+.rc-adv-field-label { display: block; color: var(--dsw-alias-label-primary); font-size: 14px; line-height: 22px; font-weight: 400; }
+.rc-adv-field-hint { margin: 2px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-fallback { margin: 2px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-control { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+.rc-adv-control .rc-input { width: 96px; flex: none; }
+.rc-adv-unit { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; white-space: nowrap; }
+.rc-adv-field-block > .rc-field-error, .rc-adv-field-block > .rc-warn-line { margin: 0 0 8px; }
+.rc-ro-list { display: flex; flex-direction: column; gap: 0; margin: 0; min-width: 0; }
+.rc-ro-row { display: flex; align-items: baseline; justify-content: space-between; gap: 24px; min-width: 0; padding: 6px 0; }
+.rc-ro-row:first-child { padding-top: 0; }
+.rc-ro-row:last-child { padding-bottom: 0; }
+.rc-ro-row dt { flex: none; margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
+.rc-ro-row dd { margin: 0; min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; text-align: right; overflow-wrap: anywhere; }
+.rc-adv-warning { margin: 2px 0 0; font-size: 12px; line-height: 18px; }
+.rc-ro-note { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-external { margin: 4px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-adv-footnote { margin: 2px 0 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.rc-save-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
+.rc-save-status { flex: 1 1 160px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-save-status.is-error { color: var(--dsw-alias-state-error-primary); }
+.rc-save-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rc-save-desc { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-save-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+/* Inputs */
+.rc-input { width: 100%; min-width: 0; }
+.rc-input.is-invalid { border-color: var(--dsw-alias-state-error-primary); }
+.rc-input-fallback { height: 32px; width: 100%; min-width: 0; padding: 0 10px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: inherit; font-size: 14px; line-height: 22px; outline: none; }
+.rc-input::placeholder, .rc-input input::placeholder, .rc-input-fallback::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
+.rc-input-fallback:focus { border-color: var(--dsw-alias-state-business-primary); }
+.rc-input-fallback.is-invalid { border-color: var(--dsw-alias-state-error-primary); }
+.rc-input-fallback:disabled { opacity: 0.5; cursor: not-allowed; }
+/* Dialog content (portaled by the host Modal, so never scoped under .rc) */
+.rc-modal-desc { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rc-field-label { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-field-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-field-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
+.rc-code-input-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.rc-code-input-row .rc-input { flex: 1 1 140px; min-width: 0; width: auto; }
+.rc-code-input-row > button { flex: none; }
+.rc-code-input { font-family: var(--dsh-font-family-code-default); font-variant-numeric: tabular-nums; letter-spacing: 0.12em; }
 .rc-confirm-text { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
-.rc-confirm-device { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin-top: 12px; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.rc-confirm-device { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
+.rc-confirm-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
+.rc-confirm-list li { overflow-wrap: anywhere; }
+.rc-confirm-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-confirm-note.is-error { color: var(--dsw-alias-state-error-primary); }
 .rc-confirm-danger { color: var(--dsw-alias-label-primary-foreground); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); }
 @media (hover: hover) { .rc-confirm-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 90%, var(--dsw-alias-label-primary)); } }
+.rc-write-error { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rc-error-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rc-path { display: block; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; user-select: all; }
+.rc-diag-modal { width: min(440px, 100%); max-width: min(440px, calc(100vw - 48px)); }
+/* Bare-DOM modal fallback */
 .rc-modal-fallback-mask { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,0.4)); }
-.rc-modal-fallback { display: flex; flex-direction: column; gap: 16px; width: min(380px, 100%); padding: 24px; border-radius: var(--dsw-radius-panel, 20px); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-prominent); }
-.rc-modal-fallback-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
-.rc-modal-fallback-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.rc-modal-fallback { display: flex; flex-direction: column; gap: 16px; width: min(380px, 100%); max-height: calc(100vh - 48px); padding: 22px 24px 24px; border-radius: var(--dsw-radius-panel, 28px); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-prominent); }
+.rc-modal-fallback.rc-diag-modal { width: min(440px, 100%); }
+.rc-modal-fallback-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.rc-modal-fallback-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
+.rc-modal-fallback-close { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.rc-modal-fallback-close:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
+.rc-modal-fallback-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.rc-modal-fallback-footer { flex: none; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.rc-toast-fallback { position: fixed; top: 40px; left: 50%; transform: translateX(-50%); z-index: 1100; width: max-content; max-width: min(640px, calc(100vw - 48px)); padding: 12px 16px; border-radius: 16px; background: var(--dsw-alias-toast-bg, #353638); color: var(--dsw-alias-toast-label, #ffffff); font-size: 14px; line-height: 22px; box-shadow: var(--dsw-shadow-lv3, var(--dsw-elevation-prominent)); pointer-events: none; }
+@container (max-width: 480px) {
+  .rc-adv-field { flex-direction: column; align-items: stretch; gap: 6px; }
+  .rc-adv-control { align-self: stretch; }
+  .rc-adv-control .rc-input { flex: 1 1 auto; width: auto; }
+}
+@container (max-width: 400px) {
+  .rc-adv-summary:not(.is-dirty) { display: none; }
+  .rc-pending { flex-direction: column; align-items: flex-start; }
+  .rc-pending > button { align-self: flex-end; }
+  .rc-pending > .rc-dot-slot { align-self: flex-start; }
+  .rc-hint-row { flex-direction: column; align-items: flex-start; }
+}
+@media (pointer: coarse) {
+  .rc-input-fallback { font-size: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rc-switch-fallback-thumb { transition: none; }
+}
 `;
 
     function installPanelCss() {
@@ -1254,131 +2780,847 @@ window.__ModuleLoader__.load({
     function Panel() {
       const lang = useLang();
       const tx = useCallback(function (key, params) { return translate(lang, key, params); }, [lang]);
+      const txRef = useRef(tx);
+      txRef.current = tx;
+      function tr(key, params) { return translate(currentLang(), key, params); }
+
       const [status, setStatus] = useState(null);
+      const statusRef = useRef(null);
+      const [config, setConfig] = useState(null);
+      const configRef = useRef(null);
+      const [configChecked, setConfigChecked] = useState(false);
+      const configSupportedRef = useRef(null);
+      const configUnsupportedRef = useRef(false);
+      const unsupportedSigRef = useRef('');
+      const appliedSnapRef = useRef(null);
       const [error, setError] = useState('');
       const [note, setNote] = useState('');
-      const [refreshing, setRefreshing] = useState(false);
-      const [revoking, setRevoking] = useState('');
-      const [pendingRemove, setPendingRemove] = useState(null);
-      const [copiedKey, setCopiedKey] = useState('');
+      const [busy, setBusy] = useState('');
+      const busyRef = useRef('');
+      const busyStartRef = useRef(0);
+      const [slowBusy, setSlowBusy] = useState(false);
+      const [writeError, setWriteErrorState] = useState(null);
+      const writeErrorRef = useRef(null);
+      const [parseStable, setParseStable] = useState(false);
+      const parseKeyRef = useRef('');
+      const parseSeenRef = useRef(0);
+      const parseTimerRef = useRef(null);
       const [entryIndex, setEntryIndex] = useState(0);
-      const [awakeBusy, setAwakeBusy] = useState(false);
-      const [awakeError, setAwakeError] = useState('');
-      const alive = useRef(true);
+      const [showCode, setShowCode] = useState(true);
+      const [copiedKey, setCopiedKey] = useState('');
       const copyTimer = useRef(null);
-      const awakeBusyRef = useRef(false);
+      const [awakeError, setAwakeError] = useState('');
+      const [pendingRemove, setPendingRemove] = useState(null);
+      const [advancedOpen, setAdvancedOpen] = useState(false);
+      const [draft, setDraft] = useState(null);
+      const draftRef = useRef(null);
+      const draftBaseRef = useRef('');
+      const [conflict, setConflict] = useState(false);
+      const conflictRef = useRef(false);
+      const [fieldErrors, setFieldErrors] = useState({});
+      const [advSaved, setAdvSaved] = useState(false);
+      const advSavedTimer = useRef(null);
+      const [confirm, setConfirm] = useState(null);
+      const confirmRef = useRef(null);
+      const [codeModal, setCodeModal] = useState(null);
+      const codeInputRef = useRef(null);
+      const [diag, setDiag] = useState(null);
+      const diagSeqRef = useRef(0);
+      const diagAbortRef = useRef(null);
+      const [toast, setToast] = useState(null);
+      const toastIdRef = useRef(0);
+      const alive = useRef(true);
+      const advancedCardRef = useRef(null);
+      const pendingConflictFocusRef = useRef(false);
 
-      const load = useCallback(async function () {
+      function commitStatus(next) { statusRef.current = next; setStatus(next); }
+      function commitConfig(next) { configRef.current = next; setConfig(next); }
+      function commitDraft(next) { draftRef.current = next; setDraft(next); }
+      function commitConflict(next) { conflictRef.current = next; setConflict(next); }
+      function commitSupported(next) { configSupportedRef.current = next; }
+      function commitConfirm(next) { confirmRef.current = next; setConfirm(next); }
+      function setWriteError(next) {
+        const value = typeof next === 'function' ? next(writeErrorRef.current) : next;
+        writeErrorRef.current = value;
+        setWriteErrorState(value);
+      }
+
+      function snapshotApplied(view) {
+        if (!view) return;
+        if (view.safeMode === true) return;
+        const pf = Array.isArray(view.pendingFields) ? view.pendingFields : [];
+        if ((view.state || 'in-sync') !== 'in-sync' || pf.length > 0) return;
+        const allow = viewValue(view, 'allowPublicAccessCode');
+        appliedSnapRef.current = {
+          deviceMaxAgeDays: numOr(viewValue(view, 'deviceMaxAgeDays'), null),
+          allowPublicAccessCode: allow === undefined ? null : !!allow,
+          pairTtlMinutes: numOr(viewValue(view, 'pairTtlMinutes'), null),
+          lanAccess: lanAccessOf(view),
+          port: numOr(viewValue(view, 'port'), null),
+        };
+      }
+
+      function syncStatusFromView(view) {
+        const s = statusRef.current;
+        if (!s || !view || !s.configState) return;
+        const state = view.state || 'in-sync';
+        if (view.revision === s.configState.revision && state === s.configState.state) return;
+        commitStatus(Object.assign({}, s, {
+          configState: Object.assign({}, s.configState, {
+            revision: view.revision,
+            state: state,
+            pendingFields: Array.isArray(view.pendingFields) ? view.pendingFields.slice() : [],
+            parseError: view.parseError || null,
+          }),
+        }));
+      }
+
+      function configAdvancedDiffer(a, b) {
+        if (!a || !b) return false;
+        const da = draftFromConfig(a);
+        const db = draftFromConfig(b);
+        if (da.port.trim() !== db.port.trim()) return true;
+        if (da.pairTtlMinutes.trim() !== db.pairTtlMinutes.trim()) return true;
+        if (da.deviceMaxAgeDays.trim() !== db.deviceMaxAgeDays.trim()) return true;
+        return entriesDiffer(da.publicEntries, db.publicEntries);
+      }
+
+      function adoptConfig(next, opts) {
+        if (!next) return;
+        const prev = configRef.current;
+        const wasDirty = !!(draftRef.current && prev && draftIsDirty(draftRef.current, prev));
+        const own = !!(opts && opts.own);
+        commitConfig(next);
+        snapshotApplied(next);
+        if (own) syncStatusFromView(next);
+        if (!draftRef.current || !wasDirty) {
+          commitDraft(draftFromConfig(next));
+          draftBaseRef.current = next.revision || '';
+          if (conflictRef.current) { commitConflict(false); setFieldErrors({}); }
+          return;
+        }
+        const advChanged = configAdvancedDiffer(prev, next);
+        if (own && !advChanged) {
+          draftBaseRef.current = next.revision || '';
+          return;
+        }
+        if (advChanged || (next.revision && next.revision !== draftBaseRef.current)) {
+          commitConflict(true);
+        }
+      }
+
+      async function refreshStatusQuiet() {
         try {
-          const res = await window.fetch(NS + '/status', { cache: 'no-store', headers: { accept: 'application/json' } });
-          if (!res.ok) throw new Error('HTTP ' + res.status);
-          const data = await res.json();
-          if (alive.current) {
-            // A write in flight owns keepAwake; let its response win instead
-            // of an older poll overwriting the switch with a stale value.
-            if (awakeBusyRef.current) {
-              setStatus(function (prev) {
-                return prev && prev.keepAwake && data
-                  ? Object.assign({}, data, { keepAwake: prev.keepAwake })
-                  : data;
-              });
-            } else {
-              setStatus(data);
+          const data = await configApi.getStatus();
+          if (data && alive.current) commitStatus(data);
+          return data;
+        } catch (err) { return null; }
+      }
+
+      function markUnsupported() {
+        configUnsupportedRef.current = true;
+        unsupportedSigRef.current = configStateOf(statusRef.current) ? 'has-config-state' : 'no-config-state';
+        commitSupported(false);
+        commitConfig(null);
+        setConfigChecked(true);
+      }
+
+      async function refreshConfig(opts) {
+        opts = opts || {};
+        if (configUnsupportedRef.current && !opts.force) return;
+        try {
+          const res = await configApi.getConfig();
+          if (!alive.current) return;
+          if (res && res.unsupported) { markUnsupported(); return; }
+          if (res && res.view) {
+            if (configStateOf(statusRef.current)) {
+              configUnsupportedRef.current = false;
+              unsupportedSigRef.current = '';
+              commitSupported(true);
+              adoptConfig(res.view, { own: !!opts.own });
             }
-            setError('');
-            // A stale local toggle error clears once the core reports none.
-            if (data && data.keepAwake && !data.keepAwake.error) setAwakeError('');
           }
         } catch (err) {
-          if (alive.current) setError(String(err && err.message ? err.message : err));
+          if (alive.current && opts.surface) setNote(tr('reloadFailed', { error: humanErrorFor(err, tr) }));
         }
-      }, []);
+      }
+
+      async function pullStatus() {
+        try {
+          const data = await configApi.getStatus();
+          if (!alive.current) return null;
+          if (!busyRef.current) {
+            commitStatus(data);
+            setError('');
+            if (data && data.keepAwake && !data.keepAwake.error) setAwakeError('');
+          }
+          return data;
+        } catch (err) {
+          if (alive.current && !statusRef.current) setError(humanErrorFor(err, tr));
+          return null;
+        }
+      }
+
+      async function checkConfig(statusData) {
+        configUnsupportedRef.current = false;
+        unsupportedSigRef.current = '';
+        let res;
+        try { res = await configApi.getConfig(); } catch (err) { res = { error: err }; }
+        if (!alive.current) return;
+        if (res && res.unsupported) { markUnsupported(); return; }
+        if (res && res.view) {
+          const hasCs = !!configStateOf(statusData);
+          if (!hasCs) {
+            configUnsupportedRef.current = true;
+            unsupportedSigRef.current = 'no-config-state';
+            commitSupported(false);
+            commitConfig(null);
+            setConfigChecked(true);
+            return;
+          }
+          commitSupported(hasCs);
+          adoptConfig(res.view, { own: false });
+        } else {
+          commitSupported(false);
+          commitConfig(null);
+        }
+        setConfigChecked(true);
+      }
+
+      async function pollOnce() {
+        if (busyRef.current) return;
+        const data = await pullStatus();
+        if (!data) return;
+        const cs = configStateOf(data);
+        if (configUnsupportedRef.current) {
+          const sig = cs ? 'has-config-state' : 'no-config-state';
+          if (sig !== unsupportedSigRef.current) {
+            configUnsupportedRef.current = false;
+            checkConfig(data);
+          }
+          return;
+        }
+        if (!configSupportedRef.current) {
+          if (configStateOf(data)) checkConfig(data);
+          return;
+        }
+        const cur = configRef.current;
+        if (!cur || !cs) return;
+        if ((cs.revision && cs.revision !== cur.revision) || ((cs.state || 'in-sync') !== (cur.state || 'in-sync'))) {
+          refreshConfig();
+        }
+      }
 
       useEffect(function () {
         alive.current = true;
-        load();
-        const timer = window.setInterval(load, 5000);
+        (async function () {
+          const data = await pullStatus();
+          if (!alive.current) return;
+          await checkConfig(data);
+        })();
+        const timer = window.setInterval(pollOnce, 5000);
+        function onWake() {
+          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          pollOnce();
+        }
+        window.addEventListener('focus', onWake);
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onWake);
+        }
         return function () {
           alive.current = false;
           window.clearInterval(timer);
+          window.removeEventListener('focus', onWake);
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onWake);
+          }
           if (copyTimer.current) window.clearTimeout(copyTimer.current);
+          if (advSavedTimer.current) window.clearTimeout(advSavedTimer.current);
+          if (parseTimerRef.current) window.clearTimeout(parseTimerRef.current);
+          if (diagAbortRef.current) { try { diagAbortRef.current.abort(); } catch (ignore) { /* ignore */ } }
         };
-      }, [load]);
+      }, []);
 
-      function postErrorMessage(data, status) {
-        // Backend errors may carry a short machine code or a human message;
-        // keep the panel honest about why a write failed without dumping a
-        // Win32 stack into a settings row.
-        const raw = data && (data.message || data.detail || data.error);
-        return typeof raw === 'string' && raw ? raw : 'HTTP ' + status;
+      // A half-written file from an external editor should not flash/announce
+      // a parse error on the first poll: wait for a second sighting or 1.5s.
+      useEffect(function () {
+        const cs = configStateOf(status);
+        const key = parseKeyOf(cs && cs.parseError, cs && cs.state);
+        if (!key) {
+          parseKeyRef.current = '';
+          parseSeenRef.current = 0;
+          if (parseTimerRef.current) { window.clearTimeout(parseTimerRef.current); parseTimerRef.current = null; }
+          if (parseStable) setParseStable(false);
+          return;
+        }
+        if (key === parseKeyRef.current) {
+          parseSeenRef.current += 1;
+        } else {
+          parseKeyRef.current = key;
+          parseSeenRef.current = 1;
+          if (parseStable) setParseStable(false);
+          if (parseTimerRef.current) window.clearTimeout(parseTimerRef.current);
+          parseTimerRef.current = window.setTimeout(function () {
+            parseTimerRef.current = null;
+            if (alive.current) setParseStable(true);
+          }, 1500);
+        }
+        if (parseSeenRef.current >= 2) {
+          if (parseTimerRef.current) { window.clearTimeout(parseTimerRef.current); parseTimerRef.current = null; }
+          if (!parseStable) setParseStable(true);
+        }
+      }, [status]);
+
+      useEffect(function () {
+        if (!busy) return undefined;
+        const timer = window.setInterval(function () {
+          if (Date.now() - busyStartRef.current > 5000) setSlowBusy(true);
+        }, 500);
+        return function () { window.clearInterval(timer); };
+      }, [busy]);
+
+      useEffect(function () {
+        if (!codeModal) return undefined;
+        const timer = window.setTimeout(function () {
+          try {
+            const el = codeInputRef.current;
+            if (el && el.focus) {
+              el.focus();
+              if (el.select) el.select();
+            }
+          } catch (ignore) { /* ignore */ }
+        }, 0);
+        return function () { window.clearTimeout(timer); };
+      }, [codeModal ? codeModal.seq : 0, !!codeModal]);
+
+      useEffect(function () {
+        if (!advancedOpen || !conflict || !pendingConflictFocusRef.current) return undefined;
+        const timer = window.setTimeout(function () {
+          pendingConflictFocusRef.current = false;
+          const btn = document.getElementById('rc-adv-discard');
+          if (btn && btn.focus) { try { btn.focus(); } catch (ignore) { /* ignore */ } }
+          if (advancedCardRef.current && advancedCardRef.current.scrollIntoView) {
+            try { advancedCardRef.current.scrollIntoView({ block: 'nearest' }); } catch (ignore) { /* ignore */ }
+          }
+        }, 0);
+        return function () { window.clearTimeout(timer); };
+      }, [advancedOpen, conflict]);
+
+      function startBusy(kind) {
+        busyRef.current = kind;
+        busyStartRef.current = Date.now();
+        setBusy(kind);
+        setSlowBusy(false);
       }
-
-      async function post(path, body) {
-        const res = await window.fetch(NS + '/' + path, {
-          method: 'POST',
-          cache: 'no-store',
-          headers: { accept: 'application/json', 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
-          body: JSON.stringify(body || {}),
+      function endBusy() {
+        busyRef.current = '';
+        setBusy('');
+        setSlowBusy(false);
+      }
+      function baseRevisionNow() {
+        const cs = configStateOf(statusRef.current);
+        if (cs && cs.revision) return cs.revision;
+        const c = configRef.current;
+        if (c && c.revision) return c.revision;
+        if (c && c.activeRevision) return c.activeRevision;
+        return 'missing';
+      }
+      function modelNow() {
+        const we = writeErrorRef.current;
+        return derivePanelModel(statusRef.current, configRef.current, currentLang(), {
+          conflict: conflictRef.current,
+          busy: busyRef.current,
+          applied: appliedSnapRef.current,
+          recovery: !!(we && we.rolledBack === false),
         });
-        let data = null;
-        try { data = await res.json(); } catch (err) { data = null; }
-        if (!res.ok) throw Object.assign(new Error(postErrorMessage(data, res.status)), { status: res.status, data: data });
-        return data;
+      }
+      function focusAdvField(fieldKey) {
+        focusById(advFieldId(fieldKey));
+      }
+      function focusById(id) {
+        window.setTimeout(function () {
+          try { const el = document.getElementById(id); if (el && el.focus) el.focus(); } catch (ignore) { /* ignore */ }
+        }, 0);
+      }
+      function focusCodeInput() {
+        window.setTimeout(function () {
+          try { const el = codeInputRef.current; if (el && el.focus) el.focus(); } catch (ignore) { /* ignore */ }
+        }, 0);
+      }
+      function showToast(text) {
+        toastIdRef.current += 1;
+        setToast({ text: text, id: toastIdRef.current });
+      }
+      function openConfirm(kind, changes, plan) {
+        commitConfirm({
+          kind: kind,
+          changes: changes || null,
+          fields: (plan && plan.fields) || [],
+          pending: (plan && plan.pending) || [],
+          note: '',
+        });
+      }
+      function refreshConfirmPlan() {
+        const c = confirmRef.current;
+        if (!c) return;
+        const m = modelNow();
+        const plan = buildConfirmPlan(c.kind, c.changes, null, m);
+        const merged = plan.fields.slice();
+        requiredConfirmFields('apply', null, m).forEach(function (f) {
+          if (f === 'bind' && merged.indexOf('lanAccess') >= 0) return;
+          if (f === 'lanAccess' && merged.indexOf('bind') >= 0) return;
+          if (merged.indexOf(f) < 0) merged.push(f);
+        });
+        commitConfirm(Object.assign({}, c, {
+          fields: merged,
+          pending: pendingDisplayExtras(merged, m),
+          note: tr('confirm409'),
+        }));
       }
 
-      async function onRefresh() {
-        if (refreshing) return;
-        setRefreshing(true);
+      async function handleWriteFailure(scope, err) {
+        if (!alive.current) return;
+        const t = tr;
+        if (err && (err.status === 404 || err.status === 405 || err.status === 501 || err.code === 'unsupported-config-api')) {
+          markUnsupported();
+          return;
+        }
+        if (err && (err.code === 'config-invalid' || err.status === 422)) {
+          await refreshConfig({ force: true });
+          await refreshStatusQuiet();
+          const msg = humanErrorFor(err, t);
+          if (scope === 'advanced') setWriteError({ scope: 'advanced', text: t('advSaveFailed', { error: msg }) });
+          else if (scope === 'apply') setWriteError({ scope: 'apply', text: t('applyFailed', { error: msg }) });
+          else if (scope === 'access') setWriteError({ scope: 'access', text: msg });
+          else setWriteError({ scope: 'lan', text: msg });
+          return;
+        }
+        if (err && err.code === 'config-conflict') {
+          if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig();
+          await refreshStatusQuiet();
+          if (scope === 'advanced' && draftRef.current && configRef.current && draftIsDirty(draftRef.current, configRef.current)) {
+            commitConflict(true);
+          } else if (scope !== 'advanced') {
+            setWriteError({ scope: scope, text: t('configConflictRetry') });
+          }
+          return;
+        }
+        const hasRolled = !!(err && err.details && typeof err.details.rolledBack === 'boolean');
+        if (hasRolled || (err && (err.code === 'restart-failed' || err.code === 'rollback-failed'))) {
+          const rolledBack = hasRolled ? !!err.details.rolledBack : (err.code === 'restart-failed');
+          const reason = reasonTextFor(err, t);
+          if (rolledBack) {
+            setWriteError({ scope: scope, text: t('applyRolledBack', { error: reason }), rolledBack: true });
+            if (err.view) adoptConfig(err.view, { own: true }); else await refreshConfig({ own: true });
+            await refreshStatusQuiet();
+            if (configRef.current) draftBaseRef.current = configRef.current.revision || '';
+            if (conflictRef.current) { commitConflict(false); }
+          } else {
+            setWriteError({
+              scope: scope,
+              text: t('applyRollbackFailed', { error: reason }),
+              rolledBack: false,
+              configPath: (err.details && err.details.configPath) || (configRef.current && configRef.current.configPath) || (statusRef.current && statusRef.current.configPath) || '',
+              rejectedPath: (err.details && err.details.rejectedPath) || '',
+            });
+          }
+          return;
+        }
+        if (scope === 'advanced' && err && err.code === 'validation-failed') {
+          const field = err.field || (err.details && err.details.field) || '';
+          const errs = {};
+          if (field === 'port') errs.port = { key: 'advFieldPort' };
+          else if (field === 'pairTtlMinutes') errs.pairTtlMinutes = { key: 'advFieldTtl' };
+          else if (field === 'deviceMaxAgeDays') errs.deviceMaxAgeDays = { key: 'advFieldAge' };
+          else if (field === 'publicBaseUrls') errs['url-0'] = { key: 'advFieldUrl' };
+          else if (field === 'publicLabels') errs['label-0'] = { key: 'advFieldLabel' };
+          if (Object.keys(errs).length) {
+            setFieldErrors(errs);
+            focusAdvField(Object.keys(errs)[0]);
+            return;
+          }
+        }
+        const msg = humanErrorFor(err, t);
+        if (scope === 'advanced') setWriteError({ scope: 'advanced', text: t('advSaveFailed', { error: msg }) });
+        else if (scope === 'apply') setWriteError({ scope: 'apply', text: t('applyFailed', { error: msg }) });
+        else if (scope === 'access') setWriteError({ scope: 'access', text: t('accessSaveFailed') });
+        else setWriteError({ scope: 'lan', text: t('lanFailed') });
+      }
+
+      // One write runner for every config mutation: single-flight busy,
+      // confirmation-required -> one dialog, 409 -> refresh + recompute,
+      // rollback/recovery failure handling and success refreshes.
+      async function runWrite(scope, payload, confirmFields) {
+        if (busyRef.current) return;
+        const busyKind = scope === 'rebuild' ? 'advanced' : scope;
+        const isRecovery = scope === 'recover';
+        const isCode = scope === 'code';
+        const isAdvanced = scope === 'advanced' || scope === 'rebuild';
+        const changes = isPlainObject(payload && payload.changes) ? payload.changes : null;
+        startBusy(busyKind);
+        if (!isRecovery) {
+          setWriteError(null);
+          if (isAdvanced) setAdvSaved(false);
+        }
+        try {
+          const rev = baseRevisionNow();
+          let res;
+          if (scope === 'lan') res = await configApi.saveConfig(rev, { lanAccess: payload && payload.nextOn ? 'auto' : 'loopback' }, confirmFields);
+          else if (scope === 'access') res = await configApi.saveConfig(rev, { accessCodeEnabled: !!(payload && payload.nextEnabled) }, confirmFields);
+          else if (isAdvanced) res = await configApi.saveConfig(rev, changes || {}, confirmFields);
+          else if (scope === 'apply' || isRecovery) res = await configApi.applyConfig(rev, confirmFields);
+          else if (isCode) res = await configApi.setAccessCode(rev, payload && payload.code, confirmFields);
+          const nextView = normalizeConfigView(res);
+          if (isAdvanced) {
+            if (nextView) {
+              commitConfig(nextView);
+              snapshotApplied(nextView);
+              syncStatusFromView(nextView);
+              commitDraft(draftFromConfig(nextView));
+              draftBaseRef.current = nextView.revision || '';
+              commitConflict(false);
+              setFieldErrors({});
+            }
+            await refreshStatusQuiet();
+            if (!nextView) {
+              await refreshConfig();
+              if (configRef.current) {
+                commitDraft(draftFromConfig(configRef.current));
+                draftBaseRef.current = configRef.current.revision || '';
+                commitConflict(false);
+                setFieldErrors({});
+              }
+            }
+            if (confirmRef.current) commitConfirm(null);
+            setWriteError(null);
+            setAdvSaved(true);
+            if (advSavedTimer.current) window.clearTimeout(advSavedTimer.current);
+            advSavedTimer.current = window.setTimeout(function () { if (alive.current) setAdvSaved(false); }, 1600);
+          } else if (isCode) {
+            if (nextView) adoptConfig(nextView, { own: true });
+            await refreshStatusQuiet();
+            if (!nextView) await refreshConfig({ own: true });
+            setCodeModal(null);
+            setShowCode(true);
+            setWriteError(null);
+            showToast(tr('codeChanged'));
+          } else if (isRecovery) {
+            if (nextView) adoptConfig(nextView, { own: true });
+            const fresh = await refreshStatusQuiet();
+            if (!nextView) await refreshConfig({ own: true });
+            if (confirmRef.current) commitConfirm(null);
+            const respondedOk = !!(res && res.ok === true && (res.restarted === true || (res.changed === false && res.restartRequired === false)));
+            if ((fresh && fresh.running) || respondedOk) {
+              setWriteError(null);
+            } else {
+              const prev = writeErrorRef.current;
+              if (prev) setWriteError(Object.assign({}, prev, { retryError: tr('recoverStillDown') }));
+            }
+          } else {
+            if (nextView) adoptConfig(nextView, { own: true });
+            await refreshStatusQuiet();
+            if (!nextView) await refreshConfig({ own: true });
+            if (confirmRef.current) commitConfirm(null);
+            if (scope === 'access' && payload && payload.nextEnabled) setShowCode(true);
+            setWriteError(null);
+          }
+        } catch (err) {
+          if (err && err.code === 'confirmation-required') {
+            endBusy();
+            const confirmKind = isAdvanced ? 'advanced' : scope;
+            const confirmChanges = changes
+              || (scope === 'lan' ? { lanAccess: payload && payload.nextOn ? 'auto' : 'loopback' } : null)
+              || (scope === 'access' ? { accessCodeEnabled: !!(payload && payload.nextEnabled) } : null)
+              || (isCode ? { code: payload && payload.code } : null);
+            const plan = buildConfirmPlan(scope, confirmChanges, err, modelNow());
+            if (confirmRef.current) commitConfirm(Object.assign({}, confirmRef.current, { fields: plan.fields, pending: plan.pending }));
+            else openConfirm(confirmKind, confirmChanges, plan);
+            return;
+          }
+          if (err && err.code === 'config-conflict' && confirmRef.current) {
+            if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
+            await refreshStatusQuiet();
+            refreshConfirmPlan();
+            return;
+          }
+          if (isCode) {
+            if (err && err.code === 'config-conflict') {
+              if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
+              await refreshStatusQuiet();
+              setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('change409') }) : prev; });
+              return;
+            }
+            if (confirmRef.current) commitConfirm(null);
+            if (err && (err.code === 'config-invalid' || err.status === 422)) {
+              await refreshConfig({ force: true });
+              await refreshStatusQuiet();
+              setCodeModal(function (prev) {
+                return prev ? Object.assign({}, prev, { error: tr('codeSaveFailed', { error: humanErrorFor(err, tr) }) }) : prev;
+              });
+              return;
+            }
+            const msg = err && err.code === 'access-code-invalid'
+              ? tr('codeInvalidLen')
+              : tr('codeSaveFailed', { error: humanErrorFor(err, tr) });
+            setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: msg }) : prev; });
+            focusCodeInput();
+            return;
+          }
+          if (confirmRef.current) commitConfirm(null);
+          if (isRecovery) {
+            if (err && err.code === 'config-conflict') {
+              if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
+              await refreshStatusQuiet();
+            }
+            let reason;
+            if (err && err.code === 'recovery-failed' && err.details && err.details.reason === 'invalid') reason = tr('recoverInvalid');
+            else if (err && err.code === 'recovery-failed') reason = reasonTextFor(err, tr);
+            else reason = humanErrorFor(err, tr);
+            const prevErr = writeErrorRef.current;
+            if (prevErr) setWriteError(Object.assign({}, prevErr, { retryError: tr('recoverFailed', { error: reason }) }));
+            else setWriteError({ scope: 'apply', text: tr('recoverFailed', { error: reason }), rolledBack: false });
+            return;
+          }
+          if (isAdvanced && err && err.code === 'config-conflict') {
+            if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
+            await refreshStatusQuiet();
+            commitConflict(true);
+            return;
+          }
+          await handleWriteFailure(isAdvanced ? 'advanced' : scope, err);
+        } finally {
+          if (busyRef.current === busyKind) endBusy();
+        }
+      }
+
+      async function executeLanWrite(nextOn, confirmFields) {
+        return runWrite('lan', { nextOn: !!nextOn }, confirmFields);
+      }
+
+      async function executeAccessWrite(nextEnabled, confirmFields) {
+        return runWrite('access', { nextEnabled: !!nextEnabled }, confirmFields);
+      }
+
+      async function executeApply(confirmFields) {
+        const m = modelNow();
+        if (m.missing || m.recoveryMode) return;
+        return runWrite('apply', {}, confirmFields);
+      }
+
+      async function executeAdvancedSave(changes, confirmFields) {
+        return runWrite('advanced', { changes: changes }, confirmFields);
+      }
+
+      async function submitCodeChange() {
+        if (busyRef.current) return;
+        const modal = codeModal;
+        if (!modal) return;
+        const code = modal.code;
+        if (!/^\d{6}$/.test(code)) {
+          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeInvalidLen') }) : prev; });
+          focusCodeInput();
+          return;
+        }
+        if (statusRef.current && statusRef.current.accessCode && statusRef.current.accessCode === code) {
+          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeSame') }) : prev; });
+          focusCodeInput();
+          return;
+        }
+        return runWrite('code', { code: code }, null);
+      }
+
+      function onToggleLan(next) {
+        if (busyRef.current) return;
+        const m = modelNow();
+        if (!m.canWrite || m.lanCustom) return;
+        executeLanWrite(!!next, null);
+      }
+      function onToggleAccess(next) {
+        if (busyRef.current) return;
+        const m = modelNow();
+        if (!m.canWrite) return;
+        executeAccessWrite(!!next, null);
+      }
+      function onApplyPending() {
+        if (busyRef.current) return;
+        const m = modelNow();
+        if (m.missing) { onRebuildMissing(); return; }
+        if (m.recoveryMode) return;
+        if (!m.canApply) return;
+        executeApply(null);
+      }
+      function onRetryRecover() {
+        if (busyRef.current) return;
+        runWrite('recover', {}, null);
+      }
+      function onSafeRecover() {
+        if (busyRef.current) return;
+        const m = modelNow();
+        if (!m.canSafeRecover) return;
+        runWrite('apply', {}, null);
+      }
+      function onRebuildMissing() {
+        if (busyRef.current) return;
+        const view = configRef.current;
+        if (!view) return;
+        const d = draftRef.current || draftFromConfig(view);
+        if (draftIsDirty(d, view)) {
+          const validation = validateAdvancedDraft(d, view);
+          if (validation.first) {
+            setAdvancedOpen(true);
+            setFieldErrors(validation.errors);
+            focusAdvField(validation.first);
+            return;
+          }
+          const changes = draftChanges(d, view);
+          if (Object.keys(changes).length) {
+            runWrite('rebuild', { changes: changes }, null);
+            return;
+          }
+        }
+        // A non-empty no-op patch satisfies the API while rebuilding from active_raw_bytes.
+        const ttl = numOr(viewValue(view, 'pairTtlMinutes'), 30);
+        runWrite('rebuild', { changes: { pairTtlMinutes: ttl } }, null);
+      }
+      function onSaveAdvanced() {
+        if (busyRef.current) return;
+        const m = modelNow();
+        const view = configRef.current;
+        const d = draftRef.current || (view ? draftFromConfig(view) : null);
+        if (!m.canWrite || !view || !d) return;
+        const validation = validateAdvancedDraft(d, view);
+        if (validation.first) {
+          setFieldErrors(validation.errors);
+          focusAdvField(validation.first);
+          return;
+        }
+        setFieldErrors({});
+        const changes = draftChanges(d, view);
+        if (!Object.keys(changes).length) return;
+        executeAdvancedSave(changes, null);
+      }
+      function onDiscardDraft() {
+        if (busyRef.current) return;
+        const view = configRef.current;
+        if (!view) return;
+        commitDraft(draftFromConfig(view));
+        draftBaseRef.current = view.revision || '';
+        commitConflict(false);
+        setFieldErrors({});
+        setWriteError(null);
+        setAdvSaved(false);
+      }
+      function onReloadConflict() {
+        if (busyRef.current) return;
+        const view = configRef.current;
+        if (view) {
+          commitDraft(draftFromConfig(view));
+          draftBaseRef.current = view.revision || '';
+        }
+        commitConflict(false);
+        setFieldErrors({});
+        setAdvSaved(false);
+        refreshConfig();
+      }
+      function onViewConflict() {
+        pendingConflictFocusRef.current = true;
+        setAdvancedOpen(true);
+      }
+      function openChangeCode() {
+        if (busyRef.current) return;
+        setCodeModal({ code: randomAccessCode(), error: '', seq: 1 });
+      }
+      function regenerateCodeCandidate() {
+        if (busyRef.current) return;
+        setCodeModal(function (prev) { return prev ? { code: randomAccessCode(), error: '', seq: (prev.seq || 1) + 1 } : prev; });
+      }
+      function closeCodeModal() {
+        if (busyRef.current === 'code') return;
+        setCodeModal(null);
+      }
+      function closeConfirm() {
+        if (busyRef.current) return;
+        commitConfirm(null);
+      }
+      function onConfirmContinue() {
+        const c = confirmRef.current;
+        if (!c || busyRef.current) return;
+        const fields = c.fields || [];
+        if (c.kind === 'lan') executeLanWrite(!!(c.changes && c.changes.lanAccess === 'auto'), fields);
+        else if (c.kind === 'access') executeAccessWrite(!!(c.changes && c.changes.accessCodeEnabled), fields);
+        else if (c.kind === 'advanced') executeAdvancedSave(c.changes, fields);
+        else if (c.kind === 'apply') executeApply(fields);
+        else if (c.kind === 'code') runWrite('code', { code: (c.changes && c.changes.code) || (codeModal && codeModal.code) }, fields);
+        else if (c.kind === 'recover') runWrite('recover', {}, fields);
+      }
+      function closeRemoveModal() {
+        if (busyRef.current === 'revoke') return;
+        setPendingRemove(null);
+      }
+
+      async function onRefreshQr() {
+        if (busyRef.current || !statusRef.current) return;
+        startBusy('refresh');
         setNote('');
         try {
-          const data = await post('refresh');
-          setStatus(data);
-          setError('');
+          const data = await configApi.refreshQr();
+          if (alive.current) {
+            commitStatus(data);
+            setError('');
+            setShowCode(true);
+          }
         } catch (err) {
-          setNote(tx('refreshFailed', { error: String(err && err.message ? err.message : err) }));
+          if (alive.current) setNote(tr('refreshFailed', { error: humanErrorFor(err, tr) }));
         } finally {
-          setRefreshing(false);
+          if (busyRef.current === 'refresh') endBusy();
         }
       }
 
       async function onRevoke(device) {
-        if (!device || revoking) return;
-        setRevoking(device.id);
+        if (!device || busyRef.current) return;
+        startBusy('revoke');
         setNote('');
         try {
-          const data = await post('revoke', { id: device.id });
-          setStatus(data);
-          setError('');
-          setPendingRemove(null);
+          const data = await configApi.revokeDevice(device.id);
+          if (alive.current) {
+            commitStatus(data);
+            setError('');
+            setPendingRemove(null);
+          }
         } catch (err) {
-          setNote(tx('removeFailed', { error: String(err && err.message ? err.message : err) }));
-          setPendingRemove(null);
+          if (alive.current) {
+            setNote(tr('removeFailed', { error: humanErrorFor(err, tr) }));
+            setPendingRemove(null);
+          }
         } finally {
-          setRevoking('');
+          if (busyRef.current === 'revoke') endBusy();
         }
       }
 
       async function onToggleAwake(next) {
-        if (awakeBusyRef.current) return;
-        awakeBusyRef.current = true;
-        setAwakeBusy(true);
+        if (busyRef.current) return;
+        startBusy('awake');
         setAwakeError('');
         try {
-          const data = await post('keep-awake', { enabled: !!next });
+          const data = await configApi.setKeepAwake(!!next);
           if (alive.current) {
-            if (data && data.keepAwake) { setStatus(data); setError(''); }
-            else { await load(); }
+            if (data && data.keepAwake) { commitStatus(data); setError(''); } else await refreshStatusQuiet();
             setAwakeError('');
+            await refreshConfig({ own: true });
           }
         } catch (err) {
           if (alive.current) {
-            if (err && err.status === 501) setAwakeError(tx('awakeUnsupported'));
-            else if (err && err.data && err.data.detail === 'persist-failed') setAwakeError(tx('awakeSaveFailed'));
-            else setAwakeError(tx('awakeFailed'));
+            if (err && err.status === 501) setAwakeError(tr('awakeUnsupported'));
+            else if (err && err.data && err.data.detail === 'persist-failed') setAwakeError(tr('awakeSaveFailed'));
+            else if (err && (err.status === 422 || err.code === 'config-invalid')) {
+              setAwakeError(tr('awakeConfigInvalid'));
+              await refreshConfig({ force: true });
+              await refreshStatusQuiet();
+            }
+            else setAwakeError(tr('awakeFailed'));
           }
         } finally {
-          awakeBusyRef.current = false;
-          if (alive.current) setAwakeBusy(false);
+          if (busyRef.current === 'awake') endBusy();
         }
       }
 
@@ -1390,17 +3632,133 @@ window.__ModuleLoader__.load({
         };
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(text).then(done, function () { setNote(tx('copyFailed')); });
+            navigator.clipboard.writeText(text).then(done, function () { setNote(tr('copyFailed')); });
           } else {
-            setNote(tx('copyFailed'));
+            setNote(tr('copyFailed'));
           }
-        } catch (err) { setNote(tx('copyFailed')); }
+        } catch (err) { setNote(tr('copyFailed')); }
       }
 
+      async function onReloadConfig() {
+        if (busyRef.current) return;
+        startBusy('reload');
+        setNote('');
+        try {
+          const res = await configApi.getConfig();
+          if (res && res.unsupported) { markUnsupported(); return; }
+          if (res && res.view) {
+            adoptConfig(res.view, { own: false });
+            await refreshStatusQuiet();
+            if ((res.view.state === 'invalid' || res.view.parseError)) {
+              parseKeyRef.current = parseKeyOf(res.view.parseError, res.view.state);
+              parseSeenRef.current = 2;
+              if (parseTimerRef.current) { window.clearTimeout(parseTimerRef.current); parseTimerRef.current = null; }
+              setParseStable(true);
+            }
+          }
+        } catch (err) {
+          if (alive.current) setNote(tr('reloadFailed', { error: humanErrorFor(err, tr) }));
+        } finally {
+          if (busyRef.current === 'reload') endBusy();
+        }
+      }
+
+      async function retryInitial() {
+        setError('');
+        const data = await pullStatus();
+        if (data) await checkConfig(data);
+      }
+
+      async function runDoctor() {
+        const seq = ++diagSeqRef.current;
+        if (diagAbortRef.current) { try { diagAbortRef.current.abort(); } catch (ignore) { /* ignore */ } }
+        let ctrl = null;
+        try { if (typeof AbortController !== 'undefined') ctrl = new AbortController(); } catch (ignore) { ctrl = null; }
+        diagAbortRef.current = ctrl;
+        setDiag({ open: true, loading: true, items: [], error: '' });
+        try {
+          const data = await configApi.doctor(ctrl ? ctrl.signal : undefined);
+          if (!alive.current || seq !== diagSeqRef.current) return;
+          setDiag({ open: true, loading: false, items: Array.isArray(data && data.items) ? data.items : [], error: '' });
+        } catch (err) {
+          if (seq !== diagSeqRef.current) return;
+          if (err && err.name === 'AbortError') return;
+          if (!alive.current) return;
+          setDiag({ open: true, loading: false, items: [], error: humanErrorFor(err, tr) });
+        }
+      }
+      function openDiag() {
+        if (busyRef.current) return;
+        runDoctor();
+      }
+      function closeDiag() {
+        diagSeqRef.current += 1;
+        if (diagAbortRef.current) { try { diagAbortRef.current.abort(); } catch (ignore) { /* ignore */ } diagAbortRef.current = null; }
+        setDiag(null);
+      }
+
+      function mutateDraft(mutator, clearErrorKeys) {
+        const prev = draftRef.current || (configRef.current ? draftFromConfig(configRef.current) : null);
+        if (!prev) return;
+        const next = mutator(prev);
+        if (!next) return;
+        draftRef.current = next;
+        setDraft(next);
+        setAdvSaved(false);
+        if (clearErrorKeys && clearErrorKeys.length) {
+          setFieldErrors(function (errors) {
+            if (!errors) return errors;
+            let changed = false;
+            const copy = Object.assign({}, errors);
+            clearErrorKeys.forEach(function (k) { if (copy[k]) { delete copy[k]; changed = true; } });
+            return changed ? copy : errors;
+          });
+        }
+      }
+      function setDraftField(name, value) {
+        mutateDraft(function (prev) {
+          const next = Object.assign({}, prev);
+          next[name] = value;
+          return next;
+        }, [name]);
+      }
+      function setPublicEntry(index, field, value) {
+        mutateDraft(function (prev) {
+          const entries = (prev.publicEntries || []).map(function (e) { return { url: e.url, label: e.label }; });
+          if (!entries[index]) return null;
+          entries[index][field] = value;
+          return Object.assign({}, prev, { publicEntries: entries });
+        }, [(field === 'url' ? 'url-' : 'label-') + index]);
+      }
+      function addPublicEntry() {
+        let index = -1;
+        mutateDraft(function (prev) {
+          const entries = (prev.publicEntries || []).concat([{ url: '', label: '' }]);
+          index = entries.length - 1;
+          return Object.assign({}, prev, { publicEntries: entries });
+        });
+        if (index >= 0) focusById('rc-adv-url-' + index);
+      }
+      function removePublicEntry(index) {
+        mutateDraft(function (prev) {
+          return Object.assign({}, prev, {
+            publicEntries: (prev.publicEntries || []).filter(function (e, i) { return i !== index; }),
+          });
+        });
+        setFieldErrors({});
+      }
+
+      // ---- view -------------------------------------------------------------
+      const recoveryMode = !!(writeError && writeError.rolledBack === false);
+      const serviceRunning = !!(status && status.running) && !recoveryMode;
       const title = h('div', { className: 'rc-head', 'data-rc-settings-only': '1' },
         h('div', { className: 'rc-title-row' },
           h('h2', { className: 'rc-title' }, tx('title')),
-          status ? h(RcStatus, { on: !!status.running }, status.running ? tx('statusOn') : tx('statusOff')) : null,
+          status ? h(RcStatus, {
+            on: serviceRunning,
+            state: serviceRunning ? 'done' : 'error',
+            title: tx('statusTitle'),
+          }, serviceRunning ? tx('statusOn') : tx('statusOff')) : null,
         ),
         h('p', { className: 'rc-sub' }, tx('subtitle')),
       );
@@ -1412,219 +3770,1045 @@ window.__ModuleLoader__.load({
         return h('div', { className: 'rc' }, title,
           h('section', { className: 'rc-card' },
             h('p', { className: 'rc-hint is-error', role: 'alert' }, tx('loadFailed', { error: error })),
-            h('div', { style: { display: 'flex' } }, h(RcButton, { variant: 'outline', onClick: load }, tx('retry'))),
+            h('div', { style: { display: 'flex' } }, h(RcButton, { variant: 'outline', onClick: retryInitial }, tx('retry'))),
+          ),
+        );
+      }
+      if (status && !configChecked) {
+        return h('div', { className: 'rc' }, title, h('p', { className: 'rc-hint' }, tx('loading')));
+      }
+
+      const model = derivePanelModel(status, config, lang, {
+        conflict: conflict,
+        busy: busy,
+        applied: appliedSnapRef.current,
+        recovery: recoveryMode,
+      });
+
+      function issueParamsText(issue) {
+        const code = issue && issue.code;
+        if (code === 'access-code-unavailable') {
+          const reason = issue.params && issue.params.reason;
+          return tx(reason === 'read-only' ? 'issueAccessCodeReadOnly' : 'issueAccessCodeNoCode');
+        }
+        const table = DICT[lang] && DICT[lang].issues;
+        const en = DICT.en.issues;
+        const text = (table && table[code]) || (en && en[code]) || tx('issueGeneric');
+        return fillTemplate(text, issue && issue.params);
+      }
+
+      function pendingTagNode() {
+        return h('span', { className: 'rc-pending-tag', title: tx('pendingTagTitle') }, tx('pendingTag'));
+      }
+
+      function inlineApplyNode() {
+        if (!model || !model.canApply) return null;
+        if (busy === 'apply') {
+          return h(RcButton, {
+            key: 'apply', variant: 'ghost', size: 'sm', className: 'rc-inline-apply',
+            'aria-label': tx('pendingInlineApplyAria'), 'aria-busy': 'true', disabled: true,
+          }, tx('pendingApplying'));
+        }
+        return h(RcButton, {
+          key: 'apply', variant: 'ghost', size: 'sm', className: 'rc-inline-apply',
+          'aria-label': tx('pendingInlineApplyAria'), disabled: busy !== '',
+          onClick: onApplyPending,
+        }, tx('pendingInlineApply'));
+      }
+
+      function renderWriteError(err, withActions) {
+        if (!err) return null;
+        const children = [h('p', { key: 'msg', className: 'rc-row-error', role: 'alert' }, err.text)];
+        if (err.rolledBack === false && withActions !== false) {
+          children.push(h('div', { key: 'acts', className: 'rc-error-actions' },
+            h(RcButton, {
+              variant: 'outline', size: 'sm', onClick: onRetryRecover, disabled: busy !== '',
+              'aria-busy': busy === 'recover' ? 'true' : undefined,
+            }, busy === 'recover' ? tx('pendingRecovering') : tx('applyRetryRecover')),
+            h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+          ));
+          if (err.configPath) children.push(h('code', { key: 'cfg', className: 'rc-path' }, err.configPath));
+          if (err.rejectedPath) children.push(h('code', { key: 'rej', className: 'rc-path' }, err.rejectedPath));
+        }
+        if (err.retryError) children.push(h('p', { key: 'retry', className: 'rc-row-error', role: 'alert' }, err.retryError));
+        return h('div', { className: 'rc-write-error' }, children);
+      }
+
+      function renderNoticeNodes() {
+        if (!model.running) return null;
+        let texts = [];
+        let hasError = false;
+        if (model.runNotices.length) {
+          texts = model.runNotices.map(function (it) {
+            if (it && (it.level === 'error' || it.severity === 'error')) hasError = true;
+            return issueParamsText(it);
+          });
+        } else if (model.legacy && Array.isArray(status.errors) && status.errors.length) {
+          // Old core has no issues[]: keep its read-only warnings, but never
+          // leak the core's Chinese sentences into the English UI.
+          const raw = status.errors.map(String);
+          texts = [currentLang() === 'zh' ? raw.join(' / ') : tx('issueGeneric')];
+          hasError = raw.some(function (line) { return /error|fail/i.test(line); })
+            || (currentLang() === 'zh' && /失败|错误/.test(raw.join(' ')));
+        } else {
+          return null;
+        }
+        return h('div', { className: 'rc-run-notice' + (hasError ? ' is-error' : ''), role: hasError ? 'alert' : 'status' },
+          h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: hasError ? 'error' : 'warning' })),
+          h('span', { className: 'rc-run-notice-text' }, texts.join(' ')),
+          h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+        );
+      }
+
+      function renderPendingBar() {
+        if (writeError && writeError.rolledBack === false) {
+          return h('div', {
+            className: 'rc-pending is-error', role: 'alert',
+            'aria-busy': busy === 'recover' ? 'true' : undefined,
+          },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'error' })),
+            h('div', { className: 'rc-pending-text' }, renderWriteError(writeError)),
+          );
+        }
+        if (model.invalid) {
+          if (!parseStable) return null;
+          const parts = parseErrorParts(model.parseError);
+          const cfgPath = (config && config.configPath) || status.configPath || '';
+          const desc = parts.line !== null && parts.column !== null
+            ? tx('parseErrorDesc', { line: parts.line, column: parts.column, reason: parts.reason || '—' })
+            : tx('parseErrorNoPos') + (parts.reason ? ' ' + parts.reason : '');
+          return h('div', { className: 'rc-pending is-error', role: 'alert', 'aria-busy': busy === 'reload' ? 'true' : undefined },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'error' })),
+            h('div', { className: 'rc-pending-text' },
+              h('div', { className: 'rc-pending-title' }, tx('parseErrorTitle')),
+              h('div', { className: 'rc-pending-desc' }, desc),
+              cfgPath ? h('code', { className: 'rc-path' }, cfgPath) : null,
+            ),
+            h(RcButton, {
+              variant: 'outline', onClick: onReloadConfig, disabled: busy !== '',
+              'aria-busy': busy === 'reload' ? 'true' : undefined,
+            }, busy === 'reload' ? tx('reloadingConfig') : tx('reloadConfig')),
+          );
+        }
+        if (model.safeMode) {
+          return h('div', {
+            className: 'rc-pending is-error', role: 'alert',
+            'aria-busy': (busy === 'reload' || busy === 'apply') ? 'true' : undefined,
+          },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'error' })),
+            h('div', { className: 'rc-pending-text' },
+              h('div', { className: 'rc-pending-title' }, tx(model.missing ? 'pendingMissingTitle' : 'safeModeTitle')),
+              h('div', { className: 'rc-pending-desc' }, tx(model.missing ? 'pendingMissingDesc' : 'safeModeDesc')),
+              (writeError && writeError.scope === 'apply')
+                ? h('div', { key: 'err', className: 'rc-write-error' }, renderWriteError(writeError, true))
+                : null,
+            ),
+            h(RcButton, {
+              variant: 'outline', onClick: onSafeRecover,
+              disabled: busy !== '' || !model.canSafeRecover,
+              'aria-busy': busy === 'apply' ? 'true' : undefined,
+            }, busy === 'apply'
+              ? (slowBusy ? tx('pendingRecovering') : tx('pendingApplying'))
+              : tx('safeModeRecover')),
+            h(RcButton, {
+              variant: 'ghost', onClick: onReloadConfig, disabled: busy !== '',
+              'aria-busy': busy === 'reload' ? 'true' : undefined,
+            }, busy === 'reload' ? tx('reloadingConfig') : tx('reloadConfig')),
+          );
+        }
+        if (model.conflict) {
+          return h('div', { className: 'rc-pending', role: 'status' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('div', { className: 'rc-pending-text' },
+              h('div', { className: 'rc-pending-title' }, tx('conflictBannerTitle')),
+              h('div', { className: 'rc-pending-desc' }, tx('advConflictDesc')),
+            ),
+            h(RcButton, { variant: 'outline', onClick: onViewConflict }, tx('conflictView')),
+          );
+        }
+        if (model.readOnly) {
+          return h('div', { className: 'rc-pending', role: 'status' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('div', { className: 'rc-pending-text' }, h('div', { className: 'rc-pending-desc' }, tx('readonlyBanner'))),
+          );
+        }
+        if (model.missing) {
+          return h('div', {
+            className: 'rc-pending', role: 'status',
+            'aria-busy': busy === 'advanced' ? 'true' : undefined,
+          },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('div', { className: 'rc-pending-text' },
+              h('div', { className: 'rc-pending-title' }, tx('pendingMissingTitle')),
+              h('div', { className: 'rc-pending-desc' }, tx('pendingMissingDesc')),
+            ),
+            h(RcButton, {
+              variant: 'outline', onClick: onApplyPending,
+              disabled: busy !== '' || !model.canRebuild,
+              'aria-busy': busy === 'advanced' ? 'true' : undefined,
+            }, busy === 'advanced' ? tx('rebuildingConfig') : tx('rebuildConfig')),
+          );
+        }
+        const applyErr = writeError && writeError.scope === 'apply' ? writeError : null;
+        if (!model.pending && !applyErr) return null;
+        const hasErr = !!applyErr;
+        const applying = busy === 'apply';
+        const children = [];
+        if (model.pending) {
+          children.push(h('div', { key: 't', className: 'rc-pending-title' }, tx('pendingTitle')));
+          children.push(h('div', { key: 'd', className: 'rc-pending-desc' }, tx(model.pendingDescKey)));
+        }
+        if (applyErr) children.push(h('div', { key: 'e' }, renderWriteError(applyErr)));
+        return h('div', {
+          className: 'rc-pending' + (hasErr ? ' is-error' : ''), role: hasErr ? 'alert' : 'status',
+          'aria-busy': applying ? 'true' : undefined,
+        },
+          h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: hasErr ? 'error' : 'warning' })),
+          h('div', { className: 'rc-pending-text' }, children),
+          model.pending ? h(RcButton, {
+            variant: 'outline', onClick: onApplyPending,
+            disabled: busy !== '' || !model.canApply,
+            'aria-busy': applying ? 'true' : undefined,
+          }, applying ? (slowBusy ? tx('pendingRecovering') : tx('pendingApplying')) : tx('pendingApply')) : null,
+        );
+      }
+
+      function renderScanCard() {
+        const cardLabel = tx('scanTitle');
+        if (!model.running) {
+          return h('section', { className: 'rc-card', 'aria-label': cardLabel },
+            h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, cardLabel)),
+            h('div', { className: 'rc-empty' },
+              h('p', { className: 'rc-empty-title' }, tx('runningFailedTitle')),
+              h('p', { className: 'rc-hint' }, tx(model.runningReasonKey)),
+              h('div', { className: 'rc-empty-actions' },
+                h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+              ),
+            ),
+          );
+        }
+        const addresses = model.addresses;
+        const hasEntry = addresses.length > 0;
+        const expires = formatExpiry(status.pairExpiresAt, lang);
+        const head = h('div', { className: 'rc-card-head' },
+          h('h3', { className: 'rc-card-title' }, cardLabel),
+          hasEntry ? h('div', { className: 'rc-card-actions' },
+            expires ? h('span', { className: 'rc-meta', role: 'timer' }, tx('expiresAt', { time: expires })) : null,
+            h(RcButton, {
+              variant: 'outline', className: 'rc-refresh', onClick: onRefreshQr, disabled: busy !== '',
+              'aria-describedby': 'rc-scan-hint', 'aria-busy': busy === 'refresh' ? 'true' : undefined,
+            }, busy === 'refresh' ? tx('refreshing') : tx('refresh')),
+          ) : null,
+        );
+        let body = null;
+        if (!hasEntry) {
+          let reasonKey = 'entryEmptyNoAddr';
+          if (model.editable && model.lanAccess === 'loopback') reasonKey = 'entryEmptyLanOff';
+          else if (model.editable && model.lanAccess === 'custom') reasonKey = 'entryEmptyCustom';
+          const showEnable = model.editable && model.lanAccess === 'loopback' && !model.invalid && !model.readOnly && !model.conflict;
+          const disableTitle = !model.canWrite && model.blocked ? tx('pendingBlocked') : undefined;
+          body = h('div', { className: 'rc-empty' },
+            h('p', { className: 'rc-empty-title' }, tx('entryEmptyTitle')),
+            h('p', { className: 'rc-hint' }, tx(reasonKey)),
+            (model.editable && (model.readOnly || model.invalid))
+              ? h('p', { className: 'rc-hint' }, tx(model.invalid ? 'configInvalid' : 'configReadonly'))
+              : null,
+            h('div', { className: 'rc-empty-actions' },
+              showEnable ? h(RcButton, {
+                variant: 'outline', onClick: function () { onToggleLan(true); },
+                disabled: busy !== '' || !model.canWrite, title: disableTitle,
+              }, busy === 'lan' ? (slowBusy ? tx('pendingRecovering') : tx('pendingApplying')) : tx('enableLan')) : null,
+              h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+            ),
+          );
+        } else {
+          const index = Math.min(Math.max(0, entryIndex), addresses.length - 1);
+          const current = addresses[index] || {};
+          const url = current && current.url ? current.url : '';
+          const key = 'addr-' + (current.address || index);
+          const label = entryLabel(current.label, current.address, lang);
+          const multi = addresses.length > 1;
+          let slot = null;
+          if (multi) {
+            const options = addresses.map(function (a, i) {
+              return { value: 'entry-' + i, label: entryLabel(a.label, a.address, lang).split(' · ').pop() };
+            });
+            slot = h(RcSegmentedControl, {
+              id: 'rc-entry', label: cardLabel, value: 'entry-' + index, options: options,
+              onChange: function (next) {
+                const i = parseInt(String(next).slice('entry-'.length), 10);
+                if (Number.isFinite(i)) setEntryIndex(i);
+              },
+            });
+          } else {
+            slot = h('p', { className: 'rc-entry-name' }, label);
+          }
+          const panelProps = multi ? {
+            id: 'rc-entry-entry-' + index + '-panel', role: 'tabpanel',
+            'aria-labelledby': 'rc-entry-entry-' + index,
+          } : {};
+          body = h(React.Fragment, null,
+            h('div', { className: 'rc-hint-row' },
+              h('p', { id: 'rc-scan-hint', className: 'rc-hint rc-scan-hint' }, tx('scanHint')),
+              h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+            ),
+            h('div', { className: 'rc-entry-slot' }, slot),
+            h('div', Object.assign({ className: 'rc-entry' }, panelProps),
+              h('div', { className: 'rc-qr', role: 'img', 'aria-label': label },
+                current.qrSvg
+                  ? h('div', { dangerouslySetInnerHTML: { __html: current.qrSvg } })
+                  : h('div', { className: 'rc-qr-fallback' }, tx('qrMissing')),
+              ),
+              h('div', { className: 'rc-link' },
+                h('div', { className: 'rc-link-box' }, h('code', {}, url)),
+                h(RcButton, {
+                  variant: 'outline', className: 'rc-copy', disabled: !url,
+                  'aria-label': tx('copyEntryLabel', { entry: label }),
+                  onClick: function () { onCopy(key, url); },
+                }, copiedKey === key ? tx('copied') : tx('copy')),
+              ),
+            ),
+          );
+        }
+        return h('section', { className: 'rc-card', 'aria-label': cardLabel },
+          head,
+          body,
+          model.tunnelStopped ? h('div', { className: 'rc-warn-line' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('span', { className: 'rc-warn-text' }, tx('tunnelStopped')),
+          ) : null,
+        );
+      }
+
+      function renderLanRow() {
+        const rowBusy = busy === 'lan';
+        const lanErr = writeError && writeError.scope === 'lan' ? writeError : null;
+        const blockedNote = model.blocked && !model.lanPending;
+        const descKey = rowBusy ? (slowBusy ? 'pendingRecovering' : 'lanBusyDesc') : model.lanDescKey;
+        const showInline = model.lanPending && model.canApply;
+        const describedBy = 'rc-lan-desc' + (blockedNote ? ' rc-lan-blocked' : '');
+        const checked = model.lanCustom ? model.lanReachable : model.lanDiskOn;
+        const disabled = busy !== '' || !model.canWrite || model.lanCustom;
+        const switchTitle = model.lanCustom
+          ? tx('lanCustomDesc')
+          : (model.blocked && !model.lanPending ? tx('pendingBlocked') : undefined);
+        return h('div', { className: 'rc-row', 'aria-busy': rowBusy ? 'true' : undefined },
+          h('div', { className: 'rc-row-text' },
+            h('div', { className: 'rc-row-head' },
+              h('span', { className: 'rc-row-label' }, tx('lanLabel')),
+              model.lanPending ? pendingTagNode() : null,
+            ),
+            h('div', { id: 'rc-lan-desc', className: 'rc-row-desc rc-lan-desc rc-desc-inline', 'aria-live': 'polite' },
+              h('span', null, tx(descKey)),
+              showInline ? inlineApplyNode() : null,
+            ),
+            blockedNote ? h('p', { id: 'rc-lan-blocked', className: 'rc-row-note' }, tx('pendingBlocked')) : null,
+            lanErr ? renderWriteError(lanErr, !model.recoveryMode) : null,
+            h('div', { className: 'rc-lan-address' + (model.showAddressLine && !model.lanAddress ? ' is-missing' : '') },
+              model.showAddressLine
+                ? (model.lanAddress ? tx('lanAddress', { address: model.lanAddress }) : tx('lanNoAddress'))
+                : '',
+            ),
+          ),
+          h(RcSwitch, {
+            checked: checked, disabled: disabled, label: tx('lanLabel'), title: switchTitle,
+            describedBy: describedBy,
+            onChange: function (next) { onToggleLan(next); },
+          }),
+        );
+      }
+
+      function renderAccessRow() {
+        const rowBusy = busy === 'access';
+        const accessErr = writeError && writeError.scope === 'access' ? writeError : null;
+        const blockedNote = model.blocked && !model.accessPending;
+        const descKey = rowBusy ? (slowBusy ? 'pendingRecovering' : 'accessSaveBusy') : model.accessDescKey;
+        const showInline = model.accessPending && model.canApply && !model.showM2;
+        const describedBy = 'rc-access-desc' + (blockedNote ? ' rc-access-blocked' : '');
+        const disabled = busy !== '' || !model.canWrite;
+        const switchTitle = model.blocked && !model.accessPending ? tx('pendingBlocked') : undefined;
+        const parts = [];
+        parts.push(h('div', { key: 'row', className: 'rc-row', 'aria-busy': rowBusy ? 'true' : undefined },
+          h('div', { className: 'rc-row-text' },
+            h('div', { className: 'rc-row-head' },
+              h('span', { className: 'rc-row-label' }, tx('accessLabel')),
+              (model.accessPending || model.codePending) ? pendingTagNode() : null,
+            ),
+            h('div', { id: 'rc-access-desc', className: 'rc-row-desc rc-desc-inline', 'aria-live': 'polite' },
+              h('span', null, tx(descKey)),
+              showInline ? inlineApplyNode() : null,
+            ),
+            blockedNote ? h('p', { id: 'rc-access-blocked', className: 'rc-row-note' }, tx('pendingBlocked')) : null,
+            accessErr ? renderWriteError(accessErr, !model.recoveryMode) : null,
+          ),
+          h(RcSwitch, {
+            checked: model.accessDiskEnabled, disabled: disabled, label: tx('accessLabel'), title: switchTitle,
+            describedBy: describedBy,
+            onChange: function (next) { onToggleAccess(next); },
+          }),
+        ));
+        if (model.showPublicWarn) {
+          parts.push(h('div', { key: 'pubwarn', className: 'rc-warn-line' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('span', { className: 'rc-warn-text' }, tx('accessPublicWarn')),
+          ));
+        }
+        if (model.showM2) {
+          const m2Inline = model.canApply && (model.accessPending || model.codePending);
+          parts.push(h('div', { key: 'm2', className: 'rc-note-block', role: 'status' },
+            h('p', { className: 'rc-note-title' }, tx('accessM2Title')),
+            h('p', { className: 'rc-note-desc rc-desc-inline' },
+              h('span', null, tx(model.lanAppliedOn ? 'accessM2NoAddr' : 'accessM2LanOff')),
+              m2Inline ? inlineApplyNode() : null,
+            ),
+          ));
+        }
+        if (model.codePending && model.showCodeArea) {
+          parts.push(h('div', { key: 'codepending', className: 'rc-note-line' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('span', { className: 'rc-desc-inline' },
+              h('span', null, tx('pendingCodeNote')),
+              inlineApplyNode(),
+            ),
+          ));
+        }
+        if (model.showCodeArea) {
+          parts.push(renderCodeBlock(true, 'secret'));
+        }
+        return h(React.Fragment, null, parts);
+      }
+
+      function renderCodeBlock(allowChange, key) {
+        const changeDisabled = busy !== '' || !model.canWrite;
+        return h('div', { key: key, className: 'rc-secret' },
+          h('div', {
+            className: 'rc-code', role: 'img',
+            'aria-label': showCode ? tx('codeShownLabel', { code: model.accessCodeApplied }) : tx('codeHiddenLabel'),
+          }, showCode ? model.accessCodeApplied : '••••••'),
+          h('div', { className: 'rc-code-actions' },
+            h(RcButton, {
+              variant: 'ghost', className: 'rc-code-toggle',
+              'aria-label': showCode ? tx('codeHideAria') : tx('codeShowAria'),
+              onClick: function () { setShowCode(!showCode); },
+            }, showCode ? tx('codeHide') : tx('codeShow')),
+            h(RcButton, {
+              variant: 'outline', className: 'rc-copy',
+              'aria-label': tx('copyCodeLabel'), disabled: !model.accessCodeApplied,
+              onClick: function () { onCopy('code', model.accessCodeApplied); },
+            }, copiedKey === 'code' ? tx('copied') : tx('copy')),
+            allowChange ? h(RcButton, {
+              variant: 'ghost', className: 'rc-change',
+              'aria-label': tx('changeCodeAria'), disabled: changeDisabled,
+              title: model.blocked ? tx('pendingBlocked') : undefined,
+              onClick: openChangeCode,
+            }, tx('changeCode')) : null,
           ),
         );
       }
 
-      const addresses = status.addresses || [];
-      const devices = status.devices || [];
-      const warnings = status.errors || [];
-      const accessCodeOn = status.accessCodeEnabled && status.accessCode;
-      const awake = status.keepAwake && typeof status.keepAwake === 'object' ? status.keepAwake : null;
-      const expires = formatExpiry(status.pairExpiresAt, lang);
-      const alert = warnings.length ? warnings.join(' / ') : error;
-      const feedback = note || (alert ? tx('loadFailed', { error: alert }) : '');
+      function renderLegacyAccess() {
+        if (!model.running) return h('p', { className: 'rc-hint' }, tx('accessUnavailRunning'));
+        if (model.accessEnabledApplied && model.accessCodeApplied) {
+          return renderCodeBlock(false);
+        }
+        return h('p', { className: 'rc-hint' }, tx('accessOffDesc'));
+      }
 
-      const scanCard = h('section', { className: 'rc-card', 'aria-label': tx('scanTitle') },
-        h('div', { className: 'rc-card-head' },
-          h('h3', { className: 'rc-card-title' }, tx('scanTitle')),
-          h('div', { className: 'rc-card-actions' },
-            expires ? h('span', { className: 'rc-meta', role: 'timer' }, tx('expiresAt', { time: expires })) : null,
-            h(RcButton, { variant: 'outline', onClick: onRefresh, disabled: refreshing }, tx('refresh')),
-          ),
-        ),
-        h('p', { className: 'rc-hint' }, tx('scanHint')),
-        addresses.length === 0
-          ? h('p', { className: 'rc-hint' }, tx('emptyAddresses'))
-          : (function () {
-            // One QR at a time: four stacked QR codes made the card ~1.8k px
-            // tall. The tabs keep every entry one tap away and the panel
-            // matches the host's compact settings rhythm.
-            const index = Math.min(entryIndex, addresses.length - 1);
-            const current = addresses[index];
-            const url = current && current.url ? current.url : '';
-            const key = 'addr-' + (current.address || index);
-            const label = entryLabel(current.label, current.address, lang);
-            const entryTabs = addresses.length > 1
-              ? (function () {
-                const options = addresses.map(function (a, i) {
-                  return { value: 'entry-' + i, label: entryLabel(a.label, a.address, lang).split(' · ').pop() };
-                });
-                if (HostSegmentedControl) {
-                  return h(HostSegmentedControl, {
-                    id: 'rc-entry', label: tx('scanTitle'),
-                    value: 'entry-' + index,
-                    options: options,
-                    onChange: function (next) {
-                      const i = parseInt(String(next).slice('entry-'.length), 10);
-                      if (Number.isFinite(i)) setEntryIndex(i);
-                    },
-                    className: 'rc-tabs',
-                  });
-                }
-                return h('div', { className: 'rc-tabs', role: 'tablist', 'aria-label': tx('scanTitle') },
-                  options.map(function (o, i) {
-                    return h('button', {
-                      type: 'button', key: o.value,
-                      className: 'rc-tab' + (i === index ? ' is-on' : ''),
-                      role: 'tab', 'aria-selected': i === index ? 'true' : 'false',
-                      onClick: function () { setEntryIndex(i); },
-                    }, o.label);
-                  }));
-              })()
-              : null;
-            return h(React.Fragment, null,
-              entryTabs,
-              h('div', { className: 'rc-entry' },
-                addresses.length === 1 ? h('p', { className: 'rc-entry-name' }, label) : null,
-                h('div', { className: 'rc-qr', role: 'img', 'aria-label': label },
-                  current.qrSvg
-                    ? h('div', { dangerouslySetInnerHTML: { __html: current.qrSvg } })
-                    : h('div', { className: 'rc-qr-fallback' }, tx('qrMissing')),
-                ),
-                h('div', { className: 'rc-link' },
-                  h('div', { className: 'rc-link-box' }, h('code', {}, url)),
-                  h(RcButton, {
-                    variant: 'outline', className: 'rc-copy', disabled: !url,
-                    'aria-label': tx('copyEntryLabel', { entry: label }),
-                    onClick: function () { onCopy(key, url); },
-                  }, copiedKey === key ? tx('copied') : tx('copy')),
-                ),
-              ),
-            );
-          })(),
-        addresses.length > 1 ? h('p', { className: 'rc-hint' }, tx('multiEntryHint')) : null,
-      );
-
-      const accessCard = accessCodeOn
-        ? h('section', { className: 'rc-card', 'aria-label': tx('accessTitle') },
-          h('div', { className: 'rc-card-head' },
-            h('h3', { className: 'rc-card-title' }, tx('accessTitle')),
-          ),
-          h('p', { className: 'rc-hint' }, tx('accessHint')),
-          h('div', { className: 'rc-secret' },
-            h('div', { className: 'rc-code' }, status.accessCode),
-            h(RcButton, {
-              variant: 'outline', className: 'rc-copy', disabled: !status.accessCode,
-              'aria-label': tx('copyCodeLabel'),
-              onClick: function () { onCopy('code', status.accessCode); },
-            }, copiedKey === 'code' ? tx('copied') : tx('copy')),
-          ),
-        )
-        : h('section', { className: 'rc-card', 'aria-label': tx('accessTitle') },
-          h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('accessTitle'))),
-          h('p', { className: 'rc-hint' }, tx('codeLoginOff')),
+      function renderLanAccessCard() {
+        const cardTitle = model.editable ? tx('lanAccessTitle') : tx('accessTitle');
+        const children = [];
+        if (model.editable) {
+          children.push(h(React.Fragment, { key: 'lan' }, renderLanRow()));
+          children.push(h('hr', { key: 'divider', className: 'rc-divider' }));
+          children.push(h(React.Fragment, { key: 'access' }, renderAccessRow()));
+        } else {
+          children.push(h(React.Fragment, { key: 'access' }, renderLegacyAccess()));
+        }
+        return h('section', { className: 'rc-card', 'aria-label': cardTitle },
+          h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, cardTitle)),
+          children,
         );
+      }
 
-      const devicesCard = h('section', { className: 'rc-card', 'aria-label': tx('devicesTitle') },
-        h('div', { className: 'rc-card-head' },
-          h('h3', { className: 'rc-card-title' }, tx('devicesTitle')),
-          h(RcTag, { tone: 'neutral', className: 'rc-count' }, String(devices.length)),
-        ),
-        devices.length === 0
-          ? h('p', { className: 'rc-hint' }, tx('noDevices'))
-          : h('ul', { className: 'rc-devices' }, devices.map(function (d) {
-            const meta = [tx('lastUsed', { time: formatWhen(d.lastSeenAt, lang) }) || '', tx('pairedOn', { date: formatDate(d.createdAt, lang) }) || '']
-              .filter(Boolean).join(' · ');
-            return h('li', { className: 'rc-device', key: d.id },
-              h('div', { className: 'rc-device-info' },
-                h('div', { className: 'rc-device-name' }, d.name || tx('deviceFallback')),
-                meta ? h('div', { className: 'rc-device-meta' }, meta) : null,
-              ),
-              h(RcButton, {
-                variant: 'outline', className: 'rc-danger', disabled: revoking !== '',
-                onClick: function () { if (!revoking) setPendingRemove(d); },
-              }, tx('remove')),
-            );
-          })),
-      );
-
-      const filesCard = h('section', { className: 'rc-card', 'aria-label': tx('filesTitle') },
-        h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('filesTitle'))),
-        h('ul', { className: 'rc-file-list' },
-          h('li', { className: 'rc-file' },
-            h('div', { className: 'rc-file-label' }, tx('configLabel')),
-            h('div', { className: 'rc-file-path' }, status.configPath || '—'),
+      function renderDevicesCard() {
+        const devices = model.devices;
+        let emptyKey = 'noDevicesNoEntry';
+        if (model.addresses.length > 0) {
+          emptyKey = (model.accessEnabledApplied && model.accessUsable) ? 'noDevicesPairedAccess' : 'noDevicesPaired';
+        }
+        return h('section', { className: 'rc-card', 'aria-label': tx('devicesTitle') },
+          h('div', { className: 'rc-card-head' },
+            h('h3', { className: 'rc-card-title' }, tx('devicesTitle')),
+            h('span', { className: 'rc-count' }, h(RcTag, { tone: 'neutral' }, String(devices.length))),
           ),
-          h('li', { className: 'rc-file' },
-            h('div', { className: 'rc-file-label' }, tx('stateLabel')),
-            h('div', { className: 'rc-file-path' }, status.statePath || '—'),
-          ),
-        ),
-      );
+          devices.length === 0
+            ? h('p', { className: 'rc-hint' }, tx(emptyKey))
+            : h('ul', { className: 'rc-devices' }, devices.map(function (d) {
+              const meta = [
+                tx('lastUsed', { time: formatWhen(d.lastSeenAt, lang) }) || '',
+                tx('pairedOn', { date: formatDate(d.createdAt, lang) }) || '',
+              ].filter(Boolean).join(' · ');
+              const name = d.name || tx('deviceFallback');
+              return h('li', { className: 'rc-device', key: d.id },
+                h('div', { className: 'rc-device-info' },
+                  h('div', { className: 'rc-device-name' }, name),
+                  meta ? h('div', { className: 'rc-device-meta' }, meta) : null,
+                ),
+                h(RcButton, {
+                  variant: 'ghost', className: 'rc-danger',
+                  'aria-label': tx('removeAria', { name: name }),
+                  disabled: busy !== '',
+                  onClick: function () { if (!busyRef.current) setPendingRemove(d); },
+                }, tx('remove')),
+              );
+            })),
+        );
+      }
 
-      // Keep-awake preference. Hidden on an older core that reports no
-      // keepAwake, so the panel never shows a switch that cannot work.
-      let awakeCard = null;
-      if (awake) {
+      function renderPowerCard() {
+        const awake = status.keepAwake && typeof status.keepAwake === 'object' ? status.keepAwake : null;
+        if (!awake) return null;
         const unsupported = awake.supported === false;
         const awakeOn = !!awake.enabled;
         const active = !!awake.active;
-        const descId = 'rc-awake-desc';
         const lockedReason = unsupported ? tx('awakeUnsupported') : '';
         const inactive = awakeOn && !active && !unsupported;
-        awakeCard = h('section', { className: 'rc-card', 'aria-label': tx('powerTitle') },
-          h('div', { className: 'rc-card-head' },
-            h('h3', { className: 'rc-card-title' }, tx('powerTitle')),
-          ),
-          h('div', { className: 'rc-awake-row' },
-            h('div', { className: 'rc-awake-text' },
-              h('div', { className: 'rc-file-label' }, tx('awakeLabel')),
-              h('p', { id: descId, className: 'rc-switch-desc' }, unsupported ? lockedReason : tx('awakeDesc')),
+        const awakeBusy = busy === 'awake';
+        return h('section', { className: 'rc-card', 'aria-label': tx('powerTitle') },
+          h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('powerTitle'))),
+          h('div', { className: 'rc-row', 'aria-busy': awakeBusy ? 'true' : undefined },
+            h('div', { className: 'rc-row-text' },
+              h('span', { className: 'rc-row-label' }, tx('awakeLabel')),
+              h('p', { id: 'rc-awake-desc', className: 'rc-row-desc' }, unsupported ? lockedReason : tx('awakeDesc')),
             ),
             h(RcSwitch, {
               checked: awakeOn,
-              disabled: awakeBusy || unsupported,
+              disabled: busy !== '' || unsupported,
               label: tx('awakeLabel'),
               title: lockedReason || undefined,
-              describedBy: descId,
+              describedBy: 'rc-awake-desc',
               onChange: function (next) { onToggleAwake(next); },
             }),
           ),
           inactive ? h('p', { className: 'rc-switch-note', role: 'status' }, tx('awakeInactive')) : null,
-          awakeError ? h('p', { className: 'rc-hint is-error', role: 'alert' }, awakeError) : null,
+          awakeError ? h('p', { className: 'rc-row-error', role: 'alert' }, awakeError) : null,
         );
       }
 
-      const removeDialog = pendingRemove ? h(RcModal, {
-        open: true,
-        onClose: function () { if (!revoking) setPendingRemove(null); },
-        title: tx('removeTitle'),
-        closeLabel: tx('close'),
-        footer: [
-          h(RcButton, {
-            key: 'cancel', variant: 'outline', disabled: revoking !== '',
-            onClick: function () { setPendingRemove(null); },
-          }, tx('cancel')),
-          h(RcButton, {
-            key: 'remove', variant: 'primary', className: 'rc-confirm-danger', disabled: revoking !== '',
-            onClick: function () { onRevoke(pendingRemove); },
-          }, tx('remove')),
-        ],
-      },
-        h('p', { className: 'rc-confirm-text' }, tx('removeDesc')),
-        h('div', { className: 'rc-confirm-device' },
-          h('div', { className: 'rc-device-name' }, pendingRemove.name || tx('deviceFallback')),
-          h('div', { className: 'rc-device-meta' }, [
-            tx('lastUsed', { time: formatWhen(pendingRemove.lastSeenAt, lang) }) || '',
-            tx('pairedOn', { date: formatDate(pendingRemove.createdAt, lang) }) || '',
-          ].filter(Boolean).join(' · ')),
-        ),
-      ) : null;
+      function renderFilesCard() {
+        return h('section', { className: 'rc-card', 'aria-label': tx('filesTitle') },
+          h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, tx('filesTitle'))),
+          h('ul', { className: 'rc-file-list' },
+            h('li', { className: 'rc-file' },
+              h('div', { className: 'rc-file-label' }, tx('configLabel')),
+              h('div', { className: 'rc-file-path' }, status.configPath || '—'),
+            ),
+            h('li', { className: 'rc-file' },
+              h('div', { className: 'rc-file-label' }, tx('stateLabel')),
+              h('div', { className: 'rc-file-path' }, status.statePath || '—'),
+            ),
+          ),
+        );
+      }
+
+      function renderAdvancedCard() {
+        const view = config;
+        const editableDraft = draft || draftFromConfig(view);
+        const dirty = draftIsDirty(editableDraft, view);
+        const conflictNow = conflict;
+        const disabled = busy !== '' || !model.canWrite;
+        const busyAdv = busy === 'advanced';
+        const changesNow = dirty ? draftChanges(editableDraft, view) : {};
+        const willRestart = changesNow.port !== undefined || model.hasRestartPending;
+        const busyLabel = slowBusy ? tx('pendingRecovering') : (willRestart ? tx('advSaving') : tx('advSavingLive'));
+        const children = [];
+        children.push(h('p', { key: 'intro', className: 'rc-adv-intro' }, tx('advIntro')));
+        if (model.readOnly) children.push(h('p', { key: 'ro', className: 'rc-row-note' }, tx('advReadOnlyReason')));
+        else if (model.invalid) children.push(h('p', { key: 'inv', className: 'rc-row-note' }, tx('configInvalid')));
+        else if (model.safeMode) children.push(h('p', { key: 'safe', className: 'rc-row-note' }, tx('configSafeMode')));
+        if (model.pending && model.canApply && !conflictNow) {
+          children.push(h('div', { key: 'advpending', className: 'rc-adv-pending' },
+            h('span', null, tx('advPending')),
+            inlineApplyNode(),
+          ));
+        }
+        if (writeError && writeError.scope === 'advanced') {
+          children.push(h('div', { key: 'advErr', className: 'rc-adv-errors' }, renderWriteError(writeError, !model.recoveryMode)));
+        }
+
+        const entries = editableDraft.publicEntries || [];
+        const urlItems = entries.map(function (entry, i) {
+          const urlErr = fieldErrors['url-' + i];
+          const labelErr = fieldErrors['label-' + i];
+          return h('div', { className: 'rc-adv-url-item', key: 'pub-' + i },
+            h('div', { className: 'rc-adv-url-head' },
+              h('label', { className: 'rc-adv-sublabel', htmlFor: 'rc-adv-url-' + i }, tx('advPublicUrlLabel')),
+              h(RcButton, {
+                variant: 'ghost', size: 'sm', className: 'rc-danger rc-adv-remove',
+                'aria-label': tx('advPublicRemoveAria', { n: i + 1 }), disabled: disabled,
+                onClick: function () { removePublicEntry(i); },
+              }, tx('advRemove')),
+            ),
+            h(RcInput, {
+              id: 'rc-adv-url-' + i, type: 'url', value: entry.url || '',
+              placeholder: tx('advPublicUrlPlaceholder'),
+              'aria-label': tx('advPublicUrlAria', { n: i + 1 }),
+              'aria-invalid': urlErr ? 'true' : undefined,
+              'aria-describedby': urlErr ? ('rc-adv-url-' + i + '-err') : undefined,
+              autoComplete: 'off', spellCheck: false, disabled: disabled, invalid: !!urlErr,
+              onChange: function (e) { setPublicEntry(i, 'url', e && e.target ? e.target.value : ''); },
+            }),
+            h('label', { className: 'rc-adv-sublabel', htmlFor: 'rc-adv-label-' + i }, tx('advPublicLabelLabel')),
+            h(RcInput, {
+              id: 'rc-adv-label-' + i, type: 'text', value: entry.label || '',
+              placeholder: tx('advPublicLabelPlaceholder'),
+              'aria-label': tx('advPublicLabelAria', { n: i + 1 }),
+              'aria-invalid': labelErr ? 'true' : undefined,
+              'aria-describedby': labelErr ? ('rc-adv-label-' + i + '-err') : undefined,
+              autoComplete: 'off', maxLength: 64, disabled: disabled, invalid: !!labelErr,
+              onChange: function (e) { setPublicEntry(i, 'label', e && e.target ? e.target.value : ''); },
+            }),
+            urlErr ? h('p', { id: 'rc-adv-url-' + i + '-err', className: 'rc-field-error', role: 'alert' }, tx(urlErr.key, urlErr.params)) : null,
+            labelErr ? h('p', { id: 'rc-adv-label-' + i + '-err', className: 'rc-field-error', role: 'alert' }, tx(labelErr.key, labelErr.params)) : null,
+          );
+        });
+        const groupErr = (!entries.length && (fieldErrors['url-0'] || fieldErrors['label-0']))
+          ? h('p', { className: 'rc-field-error', role: 'alert' }, tx((fieldErrors['url-0'] || fieldErrors['label-0']).key))
+          : null;
+        if (viewValue(view, 'publicBaseUrls') !== undefined || viewValue(view, 'publicLabels') !== undefined) {
+          children.push(h('section', { key: 'pub', className: 'rc-adv-group', 'aria-label': tx('advPublicGroup') },
+            h('div', { className: 'rc-adv-group-head' },
+              h('h4', { className: 'rc-adv-group-title' }, tx('advPublicGroup')),
+              h(RcButton, { variant: 'ghost', size: 'sm', className: 'rc-adv-add', disabled: disabled, onClick: addPublicEntry }, tx('advAdd')),
+            ),
+            h('div', { className: 'rc-adv-url-list' },
+              entries.length ? urlItems : h('p', { className: 'rc-hint' }, tx('advPublicEmpty')),
+            ),
+            groupErr,
+            h('p', { className: 'rc-adv-helper' }, tx('advPublicHelper')),
+          ));
+        }
+
+        function fieldBlock(key, labelKey, hintKey, inputId, valueKey, unitKey, extraNode) {
+          const err = fieldErrors[key];
+          const hintId = inputId + '-hint';
+          const errId = inputId + '-err';
+          const describedBy = hintId + (err ? ' ' + errId : '');
+          return h('div', { className: 'rc-adv-field-block', key: valueKey },
+            h('div', { className: 'rc-adv-field' },
+              h('div', { className: 'rc-adv-text' },
+                h('label', { className: 'rc-adv-field-label', htmlFor: inputId }, tx(labelKey)),
+                h('p', { id: hintId, className: 'rc-adv-field-hint' }, tx(hintKey)),
+              ),
+              h('div', { className: 'rc-adv-control' },
+                h(RcInput, {
+                  id: inputId, type: 'text', inputMode: 'numeric', autoComplete: 'off',
+                  className: 'rc-adv-num',
+                  value: editableDraft[valueKey] === undefined || editableDraft[valueKey] === null ? '' : String(editableDraft[valueKey]),
+                  'aria-invalid': err ? 'true' : undefined,
+                  'aria-describedby': describedBy,
+                  disabled: disabled, invalid: !!err,
+                  onChange: function (e) {
+                    const raw = e && e.target ? String(e.target.value) : '';
+                    setDraftField(valueKey, raw.replace(/\D+/g, '').slice(0, 5));
+                  },
+                }),
+                unitKey ? h('span', { className: 'rc-adv-unit' }, tx(unitKey)) : null,
+              ),
+            ),
+            extraNode || null,
+            err ? h('p', { id: errId, className: 'rc-field-error', role: 'alert' }, tx(err.key, err.params)) : null,
+          );
+        }
+        const portFallbackNode = model.portFallback
+          ? h('p', { className: 'rc-adv-fallback' }, tx('advPortFallback', { effective: model.effectivePort, requested: model.requestedPort }))
+          : null;
+        const ageRaw = String(editableDraft.deviceMaxAgeDays === undefined || editableDraft.deviceMaxAgeDays === null ? '' : editableDraft.deviceMaxAgeDays).trim();
+        const ageVal = /^\d+$/.test(ageRaw) ? Number(ageRaw) : null;
+        let ageWarn = null;
+        if (ageVal !== null && model.deviceMaxAgeApplied !== null && ageVal < model.deviceMaxAgeApplied && model.devices.length > 0) {
+          const approx = estimateExpiredDevices(model.devices, ageVal, Date.now());
+          ageWarn = h('div', { className: 'rc-warn-line' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
+            h('span', { className: 'rc-warn-text' }, tx('advDeviceMaxAgeWarn', { n: ageVal }) + (approx !== null && approx > 0 ? ' ' + tx('advDeviceMaxAgeApprox', { k: approx }) : '')),
+          );
+        }
+        const networkFields = [];
+        if (viewValue(view, 'port') !== undefined) {
+          networkFields.push(fieldBlock('port', 'advPort', 'advPortHint', 'rc-adv-port', 'port', null, portFallbackNode));
+        }
+        if (viewValue(view, 'pairTtlMinutes') !== undefined) {
+          networkFields.push(fieldBlock('pairTtlMinutes', 'advPairTtl', 'advPairTtlHint', 'rc-adv-ttl', 'pairTtlMinutes', 'advUnitMinutes', null));
+        }
+        if (viewValue(view, 'deviceMaxAgeDays') !== undefined) {
+          networkFields.push(fieldBlock('deviceMaxAgeDays', 'advDeviceMaxAge', 'advDeviceMaxAgeHint', 'rc-adv-age', 'deviceMaxAgeDays', 'advUnitDays', ageWarn));
+        }
+        if (networkFields.length) {
+          children.push(h('section', { key: 'net', className: 'rc-adv-group', 'aria-label': tx('advNetworkGroup') },
+            h('div', { className: 'rc-adv-group-head' }, h('h4', { className: 'rc-adv-group-title' }, tx('advNetworkGroup'))),
+            h('div', { className: 'rc-adv-fields' }, networkFields),
+          ));
+        }
+
+        const allowPub = !!viewValue(view, 'allowPublicAccessCode');
+        const hasAllowPub = viewValue(view, 'allowPublicAccessCode') !== undefined;
+        const bindRaw = viewValue(view, 'bind');
+        let bindValue = tx('advBindAuto');
+        if (model.lanAccess === 'loopback') bindValue = tx('advBindLoopback');
+        else if (model.lanAccess === 'custom') bindValue = tx('advBindCustom', { bind: Array.isArray(bindRaw) ? bindRaw.join(', ') : String(bindRaw || '—') });
+        let tunnelItems = Array.isArray(status.tunnels) ? status.tunnels.filter(function (t) {
+          return t && t.configured !== false && (t.configured === true || t.script || t.name);
+        }) : [];
+        if (!tunnelItems.length) {
+          const script = viewValue(view, 'tunnelScript') || '';
+          const extra = viewValue(view, 'tunnels');
+          if (script) tunnelItems = [{ script: script }];
+          else if (Array.isArray(extra) && extra.length) tunnelItems = extra;
+        }
+        let tunnelText = tx('advTunnelsNone');
+        if (tunnelItems.length) {
+          const first = tunnelItems[0] || {};
+          const script = first.script || viewValue(view, 'tunnelScript') || '';
+          let text = script ? tx('advTunnelsScript', { path: script }) : tx('advTunnelsConfigured', { n: tunnelItems.length });
+          if (tunnelItems.length > 1) text += ' · ' + tx('advTunnelsMore', { n: tunnelItems.length - 1 });
+          tunnelText = text;
+        }
+        const upSource = String(viewValue(view, 'upstreamSource') || '');
+        const upText = /config|file/i.test(upSource) ? tx('advUpstreamConfig') : tx('advUpstreamAuto');
+        const unknownCount = (view && view.preservedUnknownKeys ? view.preservedUnknownKeys.length : 0) || numOr(viewValue(view, 'unknownFieldCount'), 0);
+        const logLevel = viewValue(view, 'logLevel');
+        const roRows = [];
+        if (hasAllowPub) {
+          roRows.push(h('div', { className: 'rc-ro-row', key: 'pub' },
+            h('dt', null, tx('advAllowPublic')),
+            h('dd', { className: allowPub ? 'rc-warn-text' : undefined }, allowPub ? tx('advAllowPublicOn') : tx('advAllowPublicOff')),
+          ));
+        }
+        if (viewValue(view, 'lanAccess') !== undefined || bindRaw !== undefined) {
+          roRows.push(h('div', { className: 'rc-ro-row', key: 'bind' },
+            h('dt', null, tx('advBind')), h('dd', null, bindValue),
+          ));
+        }
+        const hasTunnels = Array.isArray(status.tunnels) || viewValue(view, 'tunnelScript') !== undefined || Array.isArray(viewValue(view, 'tunnels'));
+        if (hasTunnels) {
+          roRows.push(h('div', { className: 'rc-ro-row', key: 'tunnels' },
+            h('dt', null, tx('advTunnels')), h('dd', null, tunnelText),
+          ));
+        }
+        if (viewValue(view, 'upstream') !== undefined || viewValue(view, 'upstreamSource') !== undefined) {
+          roRows.push(h('div', { className: 'rc-ro-row', key: 'upstream' },
+            h('dt', null, tx('advUpstream')), h('dd', null, upText),
+          ));
+        }
+        if (status.enabled === false || viewValue(view, 'enabled') === false) {
+          roRows.push(h('div', { className: 'rc-ro-row', key: 'enabled' },
+            h('dt', null, tx('advEnabledLabel')), h('dd', null, tx('advEnabledValue')),
+          ));
+        }
+        children.push(h('section', { key: 'sec', className: 'rc-adv-group', 'aria-label': tx('advSecurityGroup') },
+          h('div', { className: 'rc-adv-group-head' }, h('h4', { className: 'rc-adv-group-title' }, tx('advSecurityGroup'))),
+          h('dl', { className: 'rc-ro-list' }, roRows),
+          allowPub ? h('p', { className: 'rc-adv-warning rc-warn-text' }, tx('advAllowPublicWarn')) : null,
+          unknownCount > 0 ? h('p', { className: 'rc-ro-note' }, tx('advUnknown', { n: unknownCount })) : null,
+          (logLevel !== undefined && logLevel !== null && logLevel !== '') ? h('p', { className: 'rc-adv-footnote' }, tx('advLogLevel', { value: String(logLevel) })) : null,
+          h('p', { className: 'rc-adv-external' }, tx('advExternal')),
+        ));
+
+        if (dirty || conflictNow || advSaved) {
+          let statusText = tx('advDirty');
+          let statusClass = 'rc-save-status';
+          let descText = '';
+          let actions = [];
+          if (conflictNow) {
+            statusText = tx('advConflictTitle');
+            descText = tx('advConflictDesc');
+            statusClass += ' is-error';
+            actions = [h(RcButton, {
+              key: 'reload', id: 'rc-adv-discard', variant: 'primary',
+              disabled: busy !== '', onClick: onReloadConflict,
+            }, tx('advConflictReload'))];
+          } else if (dirty) {
+            if (busyAdv) { statusText = busyLabel; statusClass += ' is-error'; }
+            else if (model.readOnly) { statusText = tx('advReadOnlyReason'); statusClass += ' is-error'; }
+            else if (model.invalid) { statusText = tx('configInvalid'); statusClass += ' is-error'; }
+            else if (model.blocked) { statusText = tx('pendingBlocked'); }
+            else { statusText = tx('advDirty'); }
+            actions = [
+              h(RcButton, { key: 'discard', variant: 'ghost', disabled: busy !== '', onClick: onDiscardDraft }, tx('advDiscard')),
+              h(RcButton, {
+                key: 'save', variant: 'primary',
+                disabled: busy !== '' || model.blocked || !model.canWrite,
+                'aria-busy': busyAdv ? 'true' : undefined,
+                title: model.blocked ? tx('pendingBlocked') : undefined,
+                onClick: onSaveAdvanced,
+              }, busyAdv ? busyLabel : tx('advSave')),
+            ];
+          } else if (advSaved) {
+            statusText = tx('advSaved');
+            actions = [];
+          }
+          children.push(h('div', { key: 'save', className: 'rc-save-row', 'aria-busy': busyAdv ? 'true' : undefined },
+            h('div', { className: statusClass, role: (busyAdv || conflictNow) ? 'status' : undefined },
+              h('div', { className: 'rc-save-text' },
+                h('span', null, statusText),
+                descText ? h('span', { className: 'rc-save-desc' }, descText) : null,
+              ),
+            ),
+            actions.length ? h('div', { className: 'rc-save-actions' }, actions) : null,
+          ));
+        }
+        return h('section', {
+          className: 'rc-card rc-adv-card', id: 'rc-advanced-panel',
+          'aria-label': tx('advTitle'), ref: advancedCardRef,
+        }, children);
+      }
+
+      function renderAdvanced() {
+        if (!model.editable) return null;
+        const view = config;
+        const editableDraft = draft || draftFromConfig(view);
+        const dirty = draftIsDirty(editableDraft, view);
+        const publicCount = publicBaseUrlsOf(view).length;
+        const summary = conflict
+          ? tx('advConflictSummary')
+          : (dirty
+            ? tx('advDirty')
+            : (model.portFallback
+              ? tx('advSummaryFallback', { port: model.effectivePort, requested: model.requestedPort, count: publicCount })
+              : tx('advSummary', { port: model.effectivePort, count: publicCount })));
+        return h('div', { className: 'rc-adv', id: 'rc-advanced' },
+          h('button', {
+            type: 'button', className: 'rc-adv-toggle',
+            'aria-expanded': advancedOpen ? 'true' : 'false',
+            'aria-controls': 'rc-advanced-panel',
+            onClick: function () { setAdvancedOpen(function (v) { return !v; }); },
+          },
+            h('span', { className: 'rc-adv-toggle-title' }, tx('advTitle')),
+            h('span', { className: 'rc-adv-summary' + (dirty || conflict ? ' is-dirty' : '') }, summary),
+            (!dirty && !conflict && model.advPending) ? pendingTagNode() : null,
+            h('span', { className: 'rc-adv-chevron', 'aria-hidden': 'true' }),
+          ),
+          advancedOpen ? renderAdvancedCard() : null,
+        );
+      }
+
+      function renderRemoveDialog() {
+        if (!pendingRemove) return null;
+        const revokingNow = busy === 'revoke';
+        const name = pendingRemove.name || tx('deviceFallback');
+        return h(RcModal, {
+          open: true,
+          onClose: closeRemoveModal,
+          title: tx('removeTitle'),
+          closeLabel: tx('close'),
+          footer: [
+            h(RcButton, {
+              key: 'cancel', variant: 'outline', 'data-modal-autofocus': '',
+              disabled: revokingNow,
+              onClick: function () { if (!revokingNow) setPendingRemove(null); },
+            }, tx('cancel')),
+            h(RcButton, {
+              key: 'remove', variant: 'primary', className: 'rc-confirm-danger',
+              disabled: revokingNow,
+              onClick: function () { onRevoke(pendingRemove); },
+            }, revokingNow ? tx('removingDevice') : tx('remove')),
+          ],
+        },
+          h('p', { className: 'rc-confirm-text' }, tx('removeDesc')),
+          h('div', { className: 'rc-confirm-device' },
+            h('div', { className: 'rc-device-name' }, name),
+            h('div', { className: 'rc-device-meta' }, [
+              tx('lastUsed', { time: formatWhen(pendingRemove.lastSeenAt, lang) }) || '',
+              tx('pairedOn', { date: formatDate(pendingRemove.createdAt, lang) }) || '',
+            ].filter(Boolean).join(' · ')),
+          ),
+        );
+      }
+
+      function renderCodeDialog() {
+        if (!codeModal) return null;
+        const codeBusy = busy === 'code';
+        const err = codeModal.error;
+        return h(RcModal, {
+          open: true,
+          onClose: closeCodeModal,
+          title: tx('changeTitle'),
+          closeLabel: tx('close'),
+          footer: [
+            h(RcButton, { key: 'cancel', variant: 'outline', disabled: codeBusy, onClick: closeCodeModal }, tx('cancel')),
+            h(RcButton, {
+              key: 'save', variant: 'primary', disabled: codeBusy,
+              'aria-busy': codeBusy ? 'true' : undefined,
+              onClick: submitCodeChange,
+            }, codeBusy ? tx('savingCode') : tx('saveAndChange')),
+          ],
+        },
+          h('p', { className: 'rc-modal-desc' }, tx('changeDesc')),
+          h('div', { className: 'rc-field' },
+            h('label', { className: 'rc-field-label', htmlFor: 'rc-code-input' }, tx('newCodeLabel')),
+            h('div', { className: 'rc-code-input-row' },
+              h(RcInput, {
+                id: 'rc-code-input', inputRef: codeInputRef, className: 'rc-code-input',
+                type: 'text', inputMode: 'numeric', autoComplete: 'off', spellCheck: false,
+                maxLength: 6, placeholder: tx('newCodePlaceholder'), value: codeModal.code || '',
+                'aria-label': tx('newCodeLabel'),
+                'aria-invalid': err ? 'true' : undefined,
+                'aria-describedby': err ? 'rc-code-error' : 'rc-code-hint',
+                'data-modal-autofocus': '', disabled: codeBusy, invalid: !!err,
+                onChange: function (e) {
+                  const raw = e && e.target ? String(e.target.value) : '';
+                  const nextCode = raw.replace(/\D+/g, '').slice(0, 6);
+                  setCodeModal(function (prev) { return prev ? { code: nextCode, error: '', seq: prev.seq } : prev; });
+                },
+                onKeyDown: function (e) {
+                  if (e && e.key === 'Enter') {
+                    if (e.preventDefault) e.preventDefault();
+                    if (!codeBusy) submitCodeChange();
+                  }
+                },
+              }),
+              h(RcButton, { variant: 'ghost', size: 'sm', onClick: regenerateCodeCandidate, disabled: codeBusy }, tx('regenerate')),
+            ),
+            h('p', { id: 'rc-code-hint', className: 'rc-field-hint' }, tx('changeHint')),
+            err ? h('p', { id: 'rc-code-error', className: 'rc-field-error', role: 'alert' }, err) : null,
+          ),
+        );
+      }
+
+      function renderConfirmDialog() {
+        if (!confirm) return null;
+        const items = confirmFieldItems(
+          (confirm.fields || []).concat(confirm.pending || []),
+          status, config, confirm.changes, appliedSnapRef.current
+        );
+        const applying = busy === 'apply' || busy === 'advanced' || busy === 'lan' || busy === 'access' || busy === 'recover' || busy === 'code';
+        const pendingNote = confirm.kind !== 'apply' && (confirm.pending || []).length > 0;
+        return h(RcModal, {
+          open: true,
+          onClose: closeConfirm,
+          title: tx('confirmTitle'),
+          closeLabel: tx('close'),
+          footer: [
+            h(RcButton, {
+              key: 'cancel', variant: 'outline', 'data-modal-autofocus': '',
+              disabled: busy !== '', onClick: closeConfirm,
+            }, tx('confirmCancel')),
+            h(RcButton, {
+              key: 'ok', variant: 'primary', disabled: busy !== '',
+              'aria-busy': applying ? 'true' : undefined,
+              onClick: onConfirmContinue,
+            }, applying
+              ? (busy === 'code' ? tx('savingCode') : (slowBusy ? tx('pendingRecovering') : tx('pendingApplying')))
+              : tx('confirmContinue')),
+          ],
+        },
+          items.length ? h('ul', { className: 'rc-confirm-list' }, items.map(function (it, i) {
+            return h('li', { key: it.field + '-' + i }, tx(it.key, it.params));
+          })) : null,
+          pendingNote ? h('p', { className: 'rc-confirm-note' }, tx('confirmNote')) : null,
+          confirm.note ? h('p', { className: 'rc-confirm-note is-error', role: 'alert' }, confirm.note) : null,
+        );
+      }
+
+      function renderDiagDialog() {
+        if (!diag || !diag.open) return null;
+        const body = [];
+        body.push(h('p', { key: 'hint', className: 'rc-modal-desc' }, tx('diagHint')));
+        if (diag.loading) {
+          body.push(h('div', { key: 'loading', className: 'rc-diag-loading' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'ongoing' })),
+            h('span', null, tx('diagBusy')),
+          ));
+        } else if (diag.error) {
+          body.push(h('p', { key: 'err', className: 'rc-field-error', role: 'alert' }, tx('diagFailed', { error: diag.error })));
+        } else if (!diag.items || !diag.items.length) {
+          body.push(h('p', { key: 'empty', className: 'rc-hint' }, tx('diagEmpty')));
+        } else {
+          const counts = { fail: 0, warn: 0, ok: 0 };
+          diag.items.forEach(function (it) {
+            if (it && it.status === 'fail') counts.fail += 1;
+            else if (it && it.status === 'warn') counts.warn += 1;
+            else counts.ok += 1;
+          });
+          const sumKey = counts.fail ? 'diagFail' : (counts.warn ? 'diagWarn' : 'diagOk');
+          const sumCount = counts.fail || counts.warn;
+          const sumState = counts.fail ? 'error' : (counts.warn ? 'warning' : 'done');
+          const dictTable = (DICT[lang] && DICT[lang].diagItems) || DICT.en.diagItems;
+          body.push(h('div', { key: 'sum', className: 'rc-diag-summary', role: 'status' },
+            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: sumState })),
+            h('span', null, tx(sumKey, { count: sumCount })),
+            (counts.ok > 0 && (counts.fail || counts.warn))
+              ? h('span', { className: 'rc-diag-summary-rest' }, tx('diagRest', { count: counts.ok }))
+              : null,
+          ));
+          body.push(h('ul', { key: 'list', className: 'rc-diag' }, diag.items.map(function (item, i) {
+            const code = item && item.code;
+            let def = code ? dictTable[code] : null;
+            if (!def && code && DICT.en.diagItems[code]) def = DICT.en.diagItems[code];
+            const params = Object.assign({}, (item && item.params) || {});
+            if (code === 'pairing.ok' && params.code === undefined && params.accessCode !== undefined) {
+              params.code = tx(params.accessCode ? 'diagAccessOn' : 'diagAccessOff');
+            }
+            const title = def ? fillTemplate(def.title, params) : ((item && (item.id || item.code)) || tx('diagUnknownTitle'));
+            const detail = def ? fillTemplate(def.detail, params) : tx('diagUnknownDetail');
+            const hint = def && def.hint ? def.hint : '';
+            const st = item && item.status === 'ok' ? 'done'
+              : item && item.status === 'warn' ? 'warning'
+                : item && item.status === 'fail' ? 'error' : 'idle';
+            const stateLabel = item && item.status === 'ok' ? tx('diagStateOk')
+              : item && item.status === 'warn' ? tx('diagStateWarn')
+                : item && item.status === 'fail' ? tx('diagStateFail') : tx('diagStateUnknown');
+            return h('li', { className: 'rc-diag-item', key: (item && (item.id || item.code)) || ('diag-' + i) },
+              h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: st })),
+              h('div', { className: 'rc-diag-body' },
+                h('div', { className: 'rc-diag-title' },
+                  h('div', { className: 'rc-diag-main' },
+                    h('div', { className: 'rc-diag-name' }, title),
+                    detail ? h('div', { className: 'rc-diag-detail' }, detail) : null,
+                    hint ? h('div', { className: 'rc-diag-hint' }, hint) : null,
+                  ),
+                  h('span', { className: 'rc-diag-state' }, stateLabel),
+                ),
+              ),
+            );
+          })));
+        }
+        return h(RcModal, {
+          open: true,
+          onClose: closeDiag,
+          title: tx('diagTitle'),
+          closeLabel: tx('close'),
+          className: 'rc-diag-modal',
+          footer: [
+            h(RcButton, { key: 'close', variant: 'outline', onClick: closeDiag }, tx('close')),
+            h(RcButton, {
+              key: 'again', variant: 'primary', onClick: runDoctor,
+              disabled: diag.loading, 'aria-busy': diag.loading ? 'true' : undefined,
+            }, diag.loading ? tx('diagBusy') : tx('diagRerun')),
+          ],
+        }, body);
+      }
 
       return h(React.Fragment, null,
         h('div', { className: 'rc', 'data-dsh-remote-control-panel': '1' },
           title,
-          feedback ? h('p', { className: 'rc-hint is-error', role: 'alert' }, feedback) : null,
-          scanCard,
-          accessCard,
-          devicesCard,
-          awakeCard,
-          filesCard,
+          model.legacy ? h('p', { className: 'rc-hint rc-legacy-note' }, tx('unsupportedConfig')) : null,
+          renderNoticeNodes(),
+          renderPendingBar(),
+          note ? h('p', { className: 'rc-hint is-error', role: 'alert' }, note) : null,
+          renderScanCard(),
+          renderLanAccessCard(),
+          renderDevicesCard(),
+          renderPowerCard(),
+          renderFilesCard(),
+          renderAdvanced(),
           h('p', { className: 'rc-foot' }, tx('localOnly')),
         ),
-        removeDialog,
+        renderRemoveDialog(),
+        (codeModal && !(confirm && confirm.kind === 'code')) ? renderCodeDialog() : null,
+        renderConfirmDialog(),
+        renderDiagDialog(),
+        toast ? h(RcToast, { key: toast.id, text: toast.text, onDone: function () { setToast(null); } }) : null,
       );
     }
 
