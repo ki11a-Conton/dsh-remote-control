@@ -10,13 +10,19 @@
  *      webserver/entry-url event on newer ones. It is exposed to the core via
  *      a short-lived loopback HTTP callback protected by a secret.
  *   2. host routes registered on the DSH loopback web server: /status, /admin,
- *      /refresh, /revoke, /keep-awake. Status responses get QR SVGs added here
- *      (qrcode).
+ *      /refresh, /revoke, /keep-awake, /doctor, /__remote_ui__/dirs and the
+ *      authenticated config routes (/config, /config/apply, /access-code).
+ *      Status responses get QR SVGs added here (qrcode).
+ *   3. core process controller: start/stop/restart the core serially with
+ *      generation guards, and roll back opaque config bytes if a restart with
+ *      newly written settings fails.
  *
  * Version tolerance: the plugin deliberately declares no engines.dsh range,
  * requires only the webServer service and looks up every other service
- * lazily. Host routes ask for anonymous admission; old DSH ignores the extra
- * field, new DSH otherwise defaults routes to authenticated-only.
+ * lazily. Legacy host routes ask for anonymous admission; old DSH ignores the
+ * extra field, new DSH otherwise defaults routes to authenticated-only. Config
+ * routes declare auth 'required' and repeat origin/Host/CSRF checks in the
+ * handler so older DSH builds without route admission still stay protected.
  *
  * Lifecycle: the core is a child of the DSH process. On plugin dispose it is
  * killed together with its process tree (tunnel supervisor + ssh); the core
@@ -30,7 +36,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { adminPageHtml } from './lib/pages.js';
 import { DirError, listDirectories } from './lib/dirs.js';
@@ -51,7 +57,53 @@ export const VERSION = '3.6.2';
 const NS = '/__remote_control__';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAX_BODY_BYTES = 16 * 1024;
+const CONFIG_MAX_BODY_BYTES = 32 * 1024;
 const QR_OPTIONS = { type: 'svg', margin: 1, width: 224, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } };
+const CORE_READY_TIMEOUT_MS = 15000;
+const RESTART_WAIT_TIMEOUT_MS = 10000;
+const TIMEOUT = Symbol('timeout');
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function sha256Revision(bytes) {
+  return 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+}
+
+function parseJsonObject(text) {
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function isPlainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Local time, matching the core's backup naming convention.
+function formatStamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function waitWithTimeout(promise, ms) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (value) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(TIMEOUT), ms);
+    if (typeof timer.unref === 'function') timer.unref();
+    Promise.resolve(promise).then(finish, () => finish(false));
+  });
+}
 
 function resolveDshHome() {
   const fromEnv = String(process.env.DSH_HOME ?? '').trim();
@@ -63,6 +115,7 @@ function sendJson(res, status, value, extraHeaders = {}) {
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
     'content-length': Buffer.byteLength(body),
     ...extraHeaders,
   });
@@ -300,17 +353,51 @@ export function apply(ctx, rawConfig) {
   const ticketSecret = randomBytes(32).toString('hex');
   const adminSecret = randomBytes(32).toString('hex');
 
+  let expectedProto = 'http:';
+  let expectedDshPort = 80;
+  try {
+    const parsedOrigin = new URL(origin);
+    expectedProto = parsedOrigin.protocol === 'https:' ? 'https:' : 'http:';
+    const defaultPort = expectedProto === 'https:' ? 443 : 80;
+    expectedDshPort = Number(webServer.port || parsedOrigin.port || defaultPort);
+  } catch { /* origin fallback above is already a well-formed origin */ }
+
   let core = null;
   let coreInfo = null;
   let coreError = '';
   let adminPort = 0;
   let disposed = false;
+  let coreFailed = false;
+  let generation = 0;
+  let ready = null;
+  let restarting = false;
+  let restartWait = null;
+  let configRecovering = false;
+  let recoveryWait = null;
+  let recoveryDone = null;
+  let lifecycleQueue = Promise.resolve();
+  let cancelPendingStart = null;
+  let lastFailureReason = '';
   let ticketUrl = '';
   let eventTicketUrl = '';
   let disposeEntryUrl = null;
   let qrLib = null;
   const qrCache = new Map();
   const hostDisposers = [];
+  let ticketReadyResolve = null;
+
+  // Config API state. Node only holds opaque bytes here for rollback; it never
+  // parses, merges or constructs configuration JSON.
+  let configFilePath = '';
+  let configDisplayPath = '';
+  let lastAppliedBytes = null;
+  let lastAppliedRevision = '';
+  let observedActiveRevision = '';
+  let cacheEstablished = false;
+  let configOpActive = false;
+  let refreshChain = Promise.resolve();
+  let writeLockHeld = false;
+  const writeLockWaiters = [];
 
   // DSH 0.3+ publishes authenticated entry URLs through this event; older
   // builds never emit it and keep using connection.authenticatedUrl below.
@@ -436,23 +523,105 @@ export function apply(ctx, rawConfig) {
     return status;
   }
 
-  function startCore() {
-    const corePath = resolveCorePath();
-    if (!corePath) {
-      coreError = 'Rust 内核二进制不存在：请先在插件目录运行 scripts/build.ps1';
-      return Promise.resolve(false);
+  // ---------------------------------------------------------------------------
+  // Core process controller
+  // ---------------------------------------------------------------------------
+
+  function coreFailure(code, message, extra) {
+    const err = new Error(message);
+    err.code = code;
+    if (extra) Object.assign(err, extra);
+    return err;
+  }
+
+  function coreUnavailableError() {
+    return coreFailure('core-unavailable', coreError || 'Rust core is not available');
+  }
+
+  function coreRestartingError(retryAfterMs = 1000) {
+    return coreFailure('core-restarting', '远程服务正在重启以应用配置', { retryAfterMs });
+  }
+
+  // A JS file in DSH_REMOTE_CORE is an integration-test mock core; run it with
+  // the current Node executable. Shipped cores are native binaries.
+  function coreSpawnSpec(corePath) {
+    return /\.(?:c|m)?js$/i.test(corePath)
+      ? { command: process.execPath, args: [corePath] }
+      : { command: corePath, args: [] };
+  }
+
+  function waitForChildExit(child, ms) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (value) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(false), ms);
+      if (typeof timer.unref === 'function') timer.unref();
+      child.once('exit', () => finish(true));
+    });
+  }
+
+  function killChildTree(child, graceMs = 5000) {
+    if (!child || !child.pid) return Promise.resolve();
+    const pid = child.pid;
+    if (process.platform === 'win32') {
+      return new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, graceMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        let killer;
+        try {
+          killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        } catch {
+          try { child.kill('SIGKILL'); } catch { /* ignore */ }
+          waitForChildExit(child, 500).then(finish);
+          return;
+        }
+        killer.once('error', () => { try { child.kill('SIGKILL'); } catch { /* ignore */ } });
+        killer.once('close', () => { waitForChildExit(child, 300).then(finish); });
+      });
     }
-    if (!ticketUrl) {
-      coreError = 'ticket callback URL 尚未就绪';
-      return Promise.resolve(false);
-    }
+    // Unix: signal the process group first, then the process itself.
+    try { process.kill(-pid, 'SIGTERM'); } catch { /* ignore */ }
+    try { process.kill(pid, 'SIGTERM'); } catch { /* ignore */ }
+    return waitForChildExit(child, Math.min(2000, graceMs)).then((exited) => {
+      if (exited) return;
+      try { process.kill(-pid, 'SIGKILL'); } catch { /* ignore */ }
+      try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+      return waitForChildExit(child, Math.max(0, graceMs - 2000));
+    });
+  }
+
+  function spawnCoreChild(corePath, gen) {
     return new Promise((resolve) => {
       let settled = false;
+      let readySeen = false;
+      let timer = null;
       let child;
+      let outBuf = '';
+      const settle = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        cancelPendingStart = null;
+        resolve(ok);
+      };
       try {
-        child = spawn(corePath, [], {
+        const spec = coreSpawnSpec(corePath);
+        child = spawn(spec.command, spec.args, {
           windowsHide: true,
-          // Unix: own process group so dispose can signal the whole tree.
+          // Unix: own process group so stopCore can signal the whole tree.
           detached: process.platform !== 'win32',
           stdio: ['ignore', 'pipe', 'pipe'],
           env: {
@@ -470,12 +639,22 @@ export function apply(ctx, rawConfig) {
         });
       } catch (err) {
         coreError = `Rust 内核启动失败：${err?.message ?? err}`;
-        return resolve(false);
+        lastFailureReason = 'spawn';
+        coreFailed = true;
+        settle(false);
+        return;
       }
       core = child;
-      let outBuf = '';
+      cancelPendingStart = () => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        cancelPendingStart = null;
+        resolve(false);
+      };
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk) => {
+        if (gen !== generation) return;
         outBuf += chunk;
         let index;
         while ((index = outBuf.indexOf('\n')) >= 0) {
@@ -486,11 +665,21 @@ export function apply(ctx, rawConfig) {
             try {
               const info = JSON.parse(line);
               if (info && info.ready) {
-                adminPort = Number(info.adminPort) || 0;
-                coreInfo = info;
-                settled = true;
-                if (adminPort > 0) resolve(true);
-                else { coreError = 'Rust 内核没有报告管理端口'; resolve(false); }
+                const port = Number(info.adminPort) || 0;
+                if (port > 0) {
+                  adminPort = port;
+                  coreInfo = info;
+                  coreError = '';
+                  lastFailureReason = '';
+                  readySeen = true;
+                  coreFailed = false;
+                  settle(true);
+                } else {
+                  coreError = 'Rust 内核没有报告管理端口';
+                  lastFailureReason = 'exit';
+                  coreFailed = true;
+                  settle(false);
+                }
                 return;
               }
             } catch { /* not the ready line */ }
@@ -500,70 +689,194 @@ export function apply(ctx, rawConfig) {
       });
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', (chunk) => {
+        if (gen !== generation) return;
         for (const line of String(chunk).split(/\r?\n/)) {
           if (line.trim()) logger.debug?.(`rust-core: ${line.trim()}`);
         }
       });
       child.on('error', (err) => {
+        if (gen !== generation) return;
         coreError = `Rust 内核启动失败：${err?.message ?? err}`;
-        if (!settled) { settled = true; resolve(false); }
+        lastFailureReason = 'spawn';
+        coreFailed = true;
+        if (!settled) settle(false);
+        else if (core === child) { core = null; adminPort = 0; }
       });
       child.on('exit', (code, signal) => {
-        adminPort = 0;
-        if (!settled) {
-          settled = true;
-          coreError = `Rust 内核提前退出 (code=${code}, signal=${signal})`;
-          resolve(false);
-        } else if (!disposed) {
+        if (gen !== generation) return;
+        if (core === child) { core = null; adminPort = 0; coreInfo = null; }
+        qrCache.clear();
+        if (!readySeen) {
+          if (!settled) {
+            coreError = `Rust 内核提前退出 (code=${code}, signal=${signal})`;
+            lastFailureReason = 'exit';
+            coreFailed = true;
+            settle(false);
+          }
+          return;
+        }
+        if (!disposed) {
           coreError = `Rust 内核已退出 (code=${code}, signal=${signal})`;
+          lastFailureReason = 'exit';
+          coreFailed = true;
           logger.warn(coreError);
         }
       });
-      setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          coreError = 'Rust 内核启动超时';
-          resolve(false);
-        }
-      }, 15000);
+      timer = setTimeout(() => {
+        if (settled || gen !== generation) return;
+        settled = true;
+        cancelPendingStart = null;
+        coreError = 'Rust 内核启动超时';
+        lastFailureReason = 'timeout';
+        coreFailed = true;
+        // Kill the timed-out child before resolving so a rollback start never
+        // races an orphaned process for the configured port.
+        killChildTree(child).then(() => resolve(false));
+      }, CORE_READY_TIMEOUT_MS);
+      if (typeof timer.unref === 'function') timer.unref();
     });
   }
 
-  const boot = new Promise((resolve) => {
+  function doStartCore() {
+    if (disposed) return Promise.resolve(false);
+    const gen = ++generation;
+    coreError = '';
+    coreInfo = null;
+    adminPort = 0;
+    lastFailureReason = '';
+    coreFailed = false;
+    qrCache.clear();
+    const started = (async () => {
+      if (!ticketUrl) await ticketReady;
+      if (disposed || gen !== generation) return false;
+      if (!ticketUrl) {
+        coreFailed = true;
+        if (!coreError) coreError = 'ticket callback URL 尚未就绪';
+        return false;
+      }
+      const corePath = resolveCorePath();
+      if (!corePath) {
+        coreError = 'Rust 内核二进制不存在：请先在插件目录运行 scripts/build.ps1';
+        lastFailureReason = 'spawn';
+        coreFailed = true;
+        return false;
+      }
+      const ok = await spawnCoreChild(corePath, gen);
+      if (!ok || disposed || gen !== generation) return false;
+      // The core emits ready after its startup transactions, so the bytes on
+      // disk now match activeRevision and can be cached for rollback.
+      qrCache.clear();
+      await refreshLastApplied();
+      if (disposed || gen !== generation) return false;
+      if (adminPort <= 0) {
+        coreFailed = true;
+        return false;
+      }
+      return true;
+    })();
+    // waitForCore must not pass before the rollback cache has been refreshed.
+    ready = started;
+    return started;
+  }
+
+  async function doStopCore() {
+    generation++;
+    const child = core;
+    core = null;
+    adminPort = 0;
+    coreInfo = null;
+    ready = null;
+    qrCache.clear();
+    lastFailureReason = '';
+    coreFailed = false;
+    if (cancelPendingStart) {
+      const cancel = cancelPendingStart;
+      cancelPendingStart = null;
+      try { cancel(); } catch { /* ignore */ }
+    }
+    if (!child) return;
+    await killChildTree(child);
+  }
+
+  function enqueueLifecycle(task) {
+    const p = lifecycleQueue.then(task, task);
+    lifecycleQueue = p.then(() => undefined, () => undefined);
+    return p;
+  }
+
+  function startCore() {
+    return enqueueLifecycle(() => doStartCore());
+  }
+
+  function stopCore() {
+    return enqueueLifecycle(() => doStopCore());
+  }
+
+  function restartCore() {
+    return enqueueLifecycle(async () => {
+      if (disposed) return false;
+      restarting = true;
+      let release = null;
+      restartWait = new Promise((resolve) => { release = resolve; });
+      let ok = false;
+      try {
+        await doStopCore();
+        if (!disposed) ok = await doStartCore();
+      } finally {
+        restarting = false;
+        restartWait = null;
+        release(!!ok && adminPort > 0);
+      }
+      return !!ok && adminPort > 0;
+    });
+  }
+
+  const ticketReady = new Promise((resolve) => {
+    ticketReadyResolve = resolve;
     ticketServer.once('error', (err) => {
       coreError = `ticket callback 启动失败：${err?.message ?? err}`;
       resolve(false);
     });
-    ticketServer.listen(0, '127.0.0.1', async () => {
+    ticketServer.listen(0, '127.0.0.1', () => {
       const address = ticketServer.address();
       ticketUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/ticket`;
-      try { resolve(await startCore()); } catch (err) { coreError = String(err?.message ?? err); resolve(false); }
+      resolve(true);
     });
   });
+  void startCore();
 
   function coreRequest(method, requestPath, bodyText) {
     return new Promise((resolve, reject) => {
-      if (!adminPort) {
-        reject(new Error(coreError || 'Rust core is not running'));
+      const port = adminPort;
+      if (!port) {
+        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
         return;
       }
       const payload = bodyText ?? '';
-      const req = http.request({
-        host: '127.0.0.1',
-        port: adminPort,
-        method,
-        path: requestPath,
-        headers: {
-          'x-dsh-core-secret': adminSecret,
-          ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
-        },
-      }, (res) => {
-        const chunks = [];
-        res.on('data', (c) => chunks.push(c));
-        res.on('end', () => resolve({ status: res.statusCode || 502, body: Buffer.concat(chunks).toString('utf8') }));
+      let req;
+      try {
+        req = http.request({
+          host: '127.0.0.1',
+          port,
+          method,
+          path: requestPath,
+          headers: {
+            'x-dsh-core-secret': adminSecret,
+            ...(payload ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) } : {}),
+          },
+        }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode || 502, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+      } catch {
+        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
+        return;
+      }
+      req.setTimeout(10000, () => req.destroy(coreFailure('core-unavailable', 'core admin timeout')));
+      req.on('error', () => {
+        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
       });
-      req.setTimeout(10000, () => req.destroy(new Error('core admin timeout')));
-      req.on('error', reject);
       if (payload) req.write(payload);
       req.end();
     });
@@ -571,13 +884,34 @@ export function apply(ctx, rawConfig) {
 
   async function coreJson(method, requestPath, bodyText) {
     const res = await coreRequest(method, requestPath, bodyText);
-    if (res.status < 200 || res.status >= 300) throw new Error(`core ${method} ${requestPath} -> ${res.status}`);
+    if (res.status < 200 || res.status >= 300) {
+      throw coreFailure('core-unavailable', `core ${method} ${requestPath} -> ${res.status}`);
+    }
     return JSON.parse(res.body);
   }
 
-  async function waitForCore() {
-    const ok = await boot;
-    if (!ok || !adminPort) throw new Error(coreError || 'Rust core is not available');
+  async function waitForCore(waitMs = RESTART_WAIT_TIMEOUT_MS) {
+    for (;;) {
+      if (disposed) throw coreUnavailableError();
+      if (restarting || configRecovering) {
+        const wait = restarting ? restartWait : recoveryWait;
+        if (wait) {
+          const outcome = await waitWithTimeout(wait, waitMs);
+          if (outcome === TIMEOUT) throw coreRestartingError();
+        } else {
+          await delay(20);
+        }
+        continue;
+      }
+      const pending = ready;
+      if (!pending) throw coreUnavailableError();
+      let ok = false;
+      try { ok = await pending; } catch { ok = false; }
+      if (disposed) throw coreUnavailableError();
+      if (restarting || configRecovering) continue;
+      if (!ok || !adminPort) throw coreUnavailableError();
+      return;
+    }
   }
 
   function guard(fn) {
@@ -585,6 +919,14 @@ export function apply(ctx, rawConfig) {
       try {
         await fn(req, res);
       } catch (err) {
+        if (err?.code === 'core-restarting') {
+          if (!res.headersSent) {
+            sendJson(res, 503, { error: 'core-restarting', message: '远程服务正在重启以应用配置', retryAfterMs: err.retryAfterMs || 1000 }, { 'retry-after': '1' });
+          } else {
+            try { res.destroy(); } catch { /* ignore */ }
+          }
+          return;
+        }
         logger.warn(`admin route failed: ${err?.stack ?? err}`);
         if (!res.headersSent) sendJson(res, 503, { error: 'rust-core-unavailable', message: String(err?.message ?? err) });
         else { try { res.destroy(); } catch { /* ignore */ } }
@@ -606,6 +948,789 @@ export function apply(ctx, rawConfig) {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // Config API gate, opaque-byte cache and rollback
+  // ---------------------------------------------------------------------------
+
+  function httpError(status, code, message) {
+    const err = new Error(message || code);
+    err.status = status;
+    err.code = code;
+    return err;
+  }
+
+  function sendStructuredError(res, status, code, message, extra = {}, headers = {}) {
+    const error = { code, message: message || code };
+    for (const [key, value] of Object.entries(extra)) {
+      if (value !== undefined) error[key] = value;
+    }
+    sendJson(res, status, { ok: false, error }, headers);
+  }
+
+  function loopbackPeer(req) {
+    const addr = String(req.socket?.remoteAddress || '');
+    if (!addr) return true;
+    return addr === '::1' || /^127\./.test(addr) || /^::ffff:127\./.test(addr);
+  }
+
+  function checkHostHeader(req) {
+    const raw = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+    if (!raw) return null;
+    let parsed;
+    try { parsed = new URL(expectedProto + '//' + raw); } catch { return null; }
+    if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+    const hostname = parsed.hostname.toLowerCase();
+    const isLoopback = hostname === 'localhost'
+      || hostname === '[::1]'
+      || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname);
+    if (!isLoopback) return null;
+    const defaultPort = expectedProto === 'https:' ? 443 : 80;
+    const port = Number(parsed.port || defaultPort);
+    if (!Number.isInteger(port) || port !== expectedDshPort) return null;
+    return { authority: parsed.host.toLowerCase(), protocol: expectedProto };
+  }
+
+  function sameOriginHeader(originHeader, hostInfo) {
+    if (typeof originHeader !== 'string' || !originHeader) return false;
+    let parsed;
+    try { parsed = new URL(originHeader); } catch { return false; }
+    if (parsed.protocol !== hostInfo.protocol) return false;
+    if (parsed.host.toLowerCase() !== hostInfo.authority) return false;
+    return originHeader.toLowerCase() === (parsed.protocol + '//' + hostInfo.authority);
+  }
+
+  function runConfigGate(req, res, mode, allowHeader) {
+    const expectedMethod = mode === 'read' ? 'GET' : 'POST';
+    if (req.method !== expectedMethod) {
+      sendStructuredError(res, 405, 'method-not-allowed', '方法不允许', {}, { allow: allowHeader });
+      return false;
+    }
+    if (req.headers['x-dsh-remote-control'] !== '1') {
+      sendStructuredError(res, 403, 'missing-csrf-header', '缺少必需请求头');
+      return false;
+    }
+    if (!loopbackPeer(req)) {
+      sendStructuredError(res, 403, 'forbidden-host', '仅允许从本机 DSH 页面修改配置');
+      return false;
+    }
+    const hostInfo = checkHostHeader(req);
+    if (!hostInfo) {
+      sendStructuredError(res, 403, 'forbidden-host', '仅允许从本机 DSH 页面修改配置');
+      return false;
+    }
+    const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+    if (site && site !== 'same-origin') {
+      sendStructuredError(res, 403, 'forbidden-origin', '跨站请求被拒绝');
+      return false;
+    }
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined) {
+      if (!sameOriginHeader(String(originHeader), hostInfo)) {
+        sendStructuredError(res, 403, 'forbidden-origin', '跨站请求被拒绝');
+        return false;
+      }
+    } else if (mode === 'write' && site !== 'same-origin') {
+      // Same-origin browser POSTs carry Origin; non-browser same-origin tools
+      // must at least declare Sec-Fetch-Site: same-origin.
+      sendStructuredError(res, 403, 'forbidden-origin', '跨站请求被拒绝');
+      return false;
+    }
+    if (mode === 'write') {
+      const contentType = String(req.headers['content-type'] || '').trim();
+      if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+        sendStructuredError(res, 415, 'unsupported-media-type', '需要 application/json');
+        return false;
+      }
+    }
+    return true;
+  }
+
+  async function readJsonBody(req, limit) {
+    const declared = Number(req.headers['content-length'] || 0);
+    if (Number.isFinite(declared) && declared > limit) {
+      try { req.resume(); } catch { /* ignore */ }
+      throw httpError(413, 'payload-too-large', '请求体超过 32 KiB');
+    }
+    let buffer;
+    try {
+      buffer = await readBody(req, limit);
+    } catch (err) {
+      if (err?.code === 'body-too-large') throw httpError(413, 'payload-too-large', '请求体超过 32 KiB');
+      throw httpError(400, 'bad-json', '请求体读取失败');
+    }
+    if (!buffer.length) throw httpError(400, 'bad-json', '请求体不是合法 JSON');
+    try {
+      return JSON.parse(buffer.toString('utf8'));
+    } catch {
+      throw httpError(400, 'bad-json', '请求体不是合法 JSON');
+    }
+  }
+
+  const CONFIG_ROUTE_SPECS = {
+    save: { adminPath: '/config', keys: ['baseRevision', 'changes', 'confirm'] },
+    apply: { adminPath: '/config/apply', keys: ['baseRevision', 'confirm'] },
+    accessCode: { adminPath: '/access-code', keys: ['baseRevision', 'action', 'value', 'confirm'] },
+  };
+  const SHA_REVISION_RE = /^sha256:[0-9a-f]{64}$/;
+  const REVISION_RE = /^(?:sha256:[0-9a-f]{64}|missing)$/;
+
+  function validateConfigPayload(kind, body) {
+    if (!isPlainObject(body)) return 'bad-request';
+    const spec = CONFIG_ROUTE_SPECS[kind];
+    for (const key of Object.keys(body)) {
+      if (!spec.keys.includes(key)) return 'bad-request';
+    }
+    if (typeof body.baseRevision !== 'string' || !REVISION_RE.test(body.baseRevision)) return 'bad-request';
+    if (kind === 'save') {
+      if (!isPlainObject(body.changes) || Object.keys(body.changes).length === 0) return 'bad-request';
+    }
+    if (body.confirm !== undefined) {
+      if (!Array.isArray(body.confirm) || body.confirm.some((item) => typeof item !== 'string')) return 'bad-request';
+    }
+    if (kind === 'accessCode') {
+      if (body.action === 'regenerate') {
+        if (body.value !== undefined) return 'bad-request';
+      } else if (body.action === 'set') {
+        if (typeof body.value !== 'string') return 'bad-request';
+      } else {
+        return 'bad-request';
+      }
+    }
+    return '';
+  }
+
+  function kernelErrorCodeForStatus(status) {
+    switch (status) {
+      case 400: return 'bad-request';
+      case 409: return 'config-conflict';
+      case 413: return 'payload-too-large';
+      case 415: return 'unsupported-media-type';
+      case 422: return 'config-invalid';
+      case 429: return 'core-restarting';
+      case 500: return 'write-failed';
+      case 501: return 'unsupported-config-api';
+      case 503: return 'core-unavailable';
+      default: return status >= 500 ? 'write-failed' : 'bad-request';
+    }
+  }
+
+  function sendKernelError(res, r) {
+    if (r.status === 404 || r.status === 405) {
+      sendStructuredError(res, 501, 'unsupported-config-api', '当前内核版本不支持配置接口');
+      return;
+    }
+    const parsed = parseJsonObject(r.body);
+    if (parsed) {
+      if (isPlainObject(parsed.error)) {
+        const payload = parsed.ok === false ? parsed : { ok: false, error: parsed.error };
+        if (parsed.config !== undefined && payload.config === undefined) payload.config = parsed.config;
+        sendJson(res, r.status, payload);
+        return;
+      }
+      if (typeof parsed.error === 'string') {
+        const payload = {
+          ok: false,
+          error: { code: parsed.error, message: typeof parsed.message === 'string' ? parsed.message : parsed.error },
+        };
+        if (parsed.detail !== undefined) payload.error.details = parsed.detail;
+        if (parsed.config !== undefined) payload.config = parsed.config;
+        sendJson(res, r.status, payload);
+        return;
+      }
+    }
+    sendStructuredError(res, r.status, kernelErrorCodeForStatus(r.status), '内核请求失败');
+  }
+
+  function guardStructured(fn) {
+    return async (req, res) => {
+      try {
+        await fn(req, res);
+      } catch (err) {
+        if (res.headersSent) {
+          try { res.destroy(); } catch { /* ignore */ }
+          return;
+        }
+        if (err?.code === 'core-restarting') {
+          sendStructuredError(res, 503, 'core-restarting', '远程服务正在重启以应用配置', { details: { retryAfterMs: err.retryAfterMs || 1000 } }, { 'retry-after': '1' });
+          return;
+        }
+        if (err?.code === 'core-unavailable') {
+          sendStructuredError(res, 503, 'core-unavailable', 'Rust 内核未运行');
+          return;
+        }
+        if (err?.status && err?.code) {
+          sendStructuredError(res, err.status, err.code, err.message || err.code);
+          return;
+        }
+        logger.warn(`config route failed: ${err?.message ?? err}`);
+        sendStructuredError(res, 503, 'core-unavailable', 'Rust 内核未运行');
+      }
+    };
+  }
+
+  function acquireWriteLock(timeoutMs) {
+    if (!writeLockHeld) {
+      writeLockHeld = true;
+      return Promise.resolve(true);
+    }
+    return new Promise((resolve) => {
+      const waiter = { resolve, timer: null };
+      if (timeoutMs > 0) {
+        waiter.timer = setTimeout(() => {
+          const index = writeLockWaiters.indexOf(waiter);
+          if (index >= 0) {
+            writeLockWaiters.splice(index, 1);
+            resolve(false);
+          }
+        }, timeoutMs);
+        if (typeof waiter.timer.unref === 'function') waiter.timer.unref();
+      }
+      writeLockWaiters.push(waiter);
+    });
+  }
+
+  function releaseWriteLock() {
+    const next = writeLockWaiters.shift();
+    if (next) {
+      if (next.timer) clearTimeout(next.timer);
+      next.resolve(true);
+    } else {
+      writeLockHeld = false;
+    }
+  }
+
+  async function withWriteLock(fn, timeoutMs = 0) {
+    const acquired = await acquireWriteLock(timeoutMs);
+    if (!acquired) throw coreRestartingError();
+    try {
+      return await fn();
+    } finally {
+      releaseWriteLock();
+    }
+  }
+
+  function adoptConfigView(view) {
+    if (!isPlainObject(view)) return;
+    const ioPath = typeof view.writePath === 'string' && view.writePath
+      ? view.writePath
+      : (typeof view.configPath === 'string' && view.configPath ? view.configPath : '');
+    if (ioPath) configFilePath = ioPath;
+    if (typeof view.configPath === 'string' && view.configPath) configDisplayPath = view.configPath;
+    else if (ioPath) configDisplayPath = ioPath;
+    if (typeof view.activeRevision === 'string' && SHA_REVISION_RE.test(view.activeRevision)) {
+      observedActiveRevision = view.activeRevision;
+    } else if (Object.hasOwn(view, 'activeRevision')) {
+      observedActiveRevision = '';
+    }
+  }
+
+  async function requestConfigView() {
+    const r = await coreRequest('GET', '/config');
+    const view = r.status >= 200 && r.status < 300 ? parseJsonObject(r.body) : null;
+    if (view) adoptConfigView(view);
+    return { status: r.status, view };
+  }
+
+  function invalidateAppliedCache() {
+    lastAppliedBytes = null;
+    lastAppliedRevision = '';
+  }
+
+  async function doRefreshLastApplied(opts = {}) {
+    if (disposed || !adminPort) return { view: null, cached: false };
+    let res;
+    try {
+      res = await requestConfigView();
+    } catch {
+      invalidateAppliedCache();
+      return { view: null, cached: false };
+    }
+    if (res.status === 404 || res.status === 405) {
+      invalidateAppliedCache();
+      return { view: null, cached: false, unsupported: true };
+    }
+    if (res.status < 200 || res.status >= 300 || !res.view) {
+      invalidateAppliedCache();
+      return { view: null, cached: false };
+    }
+    const view = res.view;
+    const activeRevision = typeof view.activeRevision === 'string' ? view.activeRevision : '';
+    if (!configFilePath || !SHA_REVISION_RE.test(activeRevision)) {
+      invalidateAppliedCache();
+      return { view, cached: false };
+    }
+    // Only verified in-sync bytes are a safe rollback target. In-sync claims
+    // are checked against disk bytes; pending views invalidate the cache unless
+    // the caller is the expected pre-restart read (allowPending), where the
+    // cached bytes still describe the running snapshot.
+    const inSync = view.state === 'in-sync' && view.revision === activeRevision;
+    if (!inSync) {
+      if (!opts.allowPending) invalidateAppliedCache();
+      return { view, cached: false };
+    }
+    try {
+      const bytes = await fs.promises.readFile(configFilePath);
+      if (sha256Revision(bytes) !== activeRevision) {
+        if (!opts.quietMismatch) logger.warn('config cache refresh skipped: bytes do not match activeRevision');
+        invalidateAppliedCache();
+        return { view, cached: false };
+      }
+      lastAppliedBytes = bytes;
+      lastAppliedRevision = activeRevision;
+      cacheEstablished = true;
+      return { view, cached: true };
+    } catch (err) {
+      if (err?.code !== 'ENOENT') logger.warn(`config cache refresh failed: ${err?.code || 'read-error'}`);
+      invalidateAppliedCache();
+      return { view, cached: false };
+    }
+  }
+
+  function refreshLastApplied(opts) {
+    const run = () => doRefreshLastApplied(opts);
+    const p = refreshChain.then(run, run);
+    refreshChain = p.then(() => undefined, () => undefined);
+    return p;
+  }
+
+  async function fetchConfigViewQuiet() {
+    try { return (await requestConfigView()).view; } catch { return null; }
+  }
+
+  async function refreshAndGetView(opts) {
+    const refreshed = await refreshLastApplied(opts);
+    return refreshed.view || await fetchConfigViewQuiet();
+  }
+
+  async function readDiskState() {
+    if (!configFilePath) return null;
+    try {
+      const bytes = await fs.promises.readFile(configFilePath);
+      return { exists: true, revision: sha256Revision(bytes) };
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { exists: false, revision: 'missing' };
+      logger.warn(`config precheck read failed: ${err?.code || 'read-error'}`);
+      return null;
+    }
+  }
+
+  async function buildConflictPayload(disk) {
+    const view = await fetchConfigViewQuiet();
+    const revision = (view && typeof view.revision === 'string' ? view.revision : '') || (disk ? disk.revision : '');
+    const state = (view && typeof view.state === 'string' ? view.state : '') || (disk && !disk.exists ? 'missing' : 'external-change');
+    const pendingFields = view && Array.isArray(view.pendingFields) ? view.pendingFields : [];
+    const payload = {
+      ok: false,
+      error: {
+        code: 'config-conflict',
+        message: '配置文件已在外部修改，请重新载入后再保存',
+        details: { revision, state, pendingFields },
+      },
+    };
+    if (view) payload.config = view;
+    return payload;
+  }
+
+  // On Unix the cache temp/rejected files are 0600; on Windows they inherit
+  // the user profile directory ACL and we never rewrite the DACL.
+  async function writePrivateFile(target, bytes) {
+    let handle = null;
+    try {
+      handle = await fs.promises.open(target, 'wx', 0o600);
+      await handle.writeFile(bytes);
+      await handle.sync();
+      if (process.platform !== 'win32') {
+        try { await handle.chmod(0o600); } catch { /* best effort */ }
+      }
+      await handle.close();
+      handle = null;
+    } finally {
+      if (handle) { try { await handle.close(); } catch { /* ignore */ } }
+    }
+  }
+
+  async function saveRejectedCopy(configPath) {
+    if (!configPath) return undefined;
+    try {
+      const bytes = await fs.promises.readFile(configPath);
+      const dir = path.dirname(configPath);
+      const stamp = formatStamp();
+      for (let n = 1; n <= 20; n++) {
+        const name = n === 1
+          ? `remote-control-config.rejected-${stamp}.json`
+          : `remote-control-config.rejected-${stamp}-${n}.json`;
+        const target = path.join(dir, name);
+        try {
+          await writePrivateFile(target, bytes);
+          return target;
+        } catch (err) {
+          if (err?.code === 'EEXIST') continue;
+          throw err;
+        }
+      }
+      throw new Error('rejected-copy-collision');
+    } catch (err) {
+      logger.warn(`saving rejected config copy failed: ${err?.code || 'write-error'}`);
+      return undefined;
+    }
+  }
+
+  async function atomicRestoreBytes(target, bytes) {
+    const dir = path.dirname(target);
+    const tmp = path.join(dir, `.${path.basename(target)}.restore-${process.pid}-${randomBytes(4).toString('hex')}.tmp`);
+    try {
+      await writePrivateFile(tmp, bytes);
+      let lastErr = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        try {
+          await fs.promises.rename(tmp, target);
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (attempt < 3) await delay(50 * (attempt + 1));
+        }
+      }
+      if (lastErr) throw lastErr;
+      if (process.platform !== 'win32') {
+        try {
+          const dirHandle = await fs.promises.open(dir, 'r');
+          try { await dirHandle.sync(); } finally { await dirHandle.close(); }
+        } catch { /* best effort */ }
+      }
+    } finally {
+      try { await fs.promises.unlink(tmp); } catch { /* already renamed or absent */ }
+    }
+  }
+
+  function maybeRefreshFromStatus(status) {
+    const state = isPlainObject(status?.configState) ? status.configState : null;
+    if (state && state.state === 'in-sync' && typeof state.revision === 'string' && state.revision !== lastAppliedRevision) {
+      void refreshLastApplied({ quietMismatch: true }).catch(() => {});
+    }
+  }
+
+  async function withRecoveryTracking(fn) {
+    configRecovering = true;
+    recoveryWait = new Promise((resolve) => { recoveryDone = resolve; });
+    try {
+      return await fn();
+    } finally {
+      configRecovering = false;
+      const done = recoveryDone;
+      recoveryDone = null;
+      recoveryWait = null;
+      if (done) done(true);
+    }
+  }
+
+  function disposedOutcome() {
+    return { type: 'error', status: 503, code: 'core-unavailable', message: 'Rust 内核未运行' };
+  }
+
+  async function attemptApplyRecovery() {
+    // POST /config/apply is the only route that doubles as a recovery entry:
+    // when the core is down (rolledBack=false), the UI's retry button calls it
+    // to start a fresh generation from the current disk config.
+    if (disposed) return disposedOutcome();
+    const configPath = configDisplayPath || configFilePath;
+    const ok = await restartCore();
+    if (disposed) return disposedOutcome();
+    if (!ok) {
+      return { type: 'recovery-failed', status: 502, reason: lastFailureReason || 'exit', configPath };
+    }
+    const view = await fetchConfigViewQuiet();
+    if (!view) return { type: 'recovery-failed', status: 502, reason: 'unreachable', configPath };
+    if (view.state === 'invalid') {
+      return { type: 'recovery-failed', status: 422, reason: 'invalid', configPath: view.configPath || configPath, view };
+    }
+    return { type: 'recovered', view };
+  }
+
+  async function executeConfigOperation(kind, body) {
+    if (kind === 'apply') {
+      if (coreFailed) return attemptApplyRecovery();
+      try {
+        await waitForCore();
+      } catch (err) {
+        if (err?.code === 'core-unavailable') return attemptApplyRecovery();
+        throw err;
+      }
+    } else {
+      await waitForCore();
+    }
+    if (!configFilePath) {
+      let probe = null;
+      try { probe = await coreRequest('GET', '/config'); } catch { probe = null; }
+      if (probe && (probe.status === 404 || probe.status === 405)) {
+        return { type: 'error', status: 501, code: 'unsupported-config-api', message: '当前内核版本不支持配置接口' };
+      }
+      if (!probe || probe.status < 200 || probe.status >= 300) {
+        return { type: 'error', status: 503, code: 'core-unavailable', message: 'Rust 内核未运行' };
+      }
+      const view = parseJsonObject(probe.body);
+      if (!view) return { type: 'error', status: 502, code: 'core-unavailable', message: '内核响应无效' };
+      adoptConfigView(view);
+    }
+    const disk = await readDiskState();
+    if (disk && body.baseRevision !== disk.revision) {
+      return { type: 'conflict', payload: await buildConflictPayload(disk) };
+    }
+    let r;
+    try {
+      r = await coreRequest('POST', CONFIG_ROUTE_SPECS[kind].adminPath, JSON.stringify(body));
+    } catch (err) {
+      if (err?.code === 'core-restarting') {
+        return { type: 'error', status: 503, code: 'core-restarting', message: err.message, retryAfterMs: err.retryAfterMs || 1000 };
+      }
+      return { type: 'error', status: 503, code: 'core-unavailable', message: 'Rust 内核未运行' };
+    }
+    if (r.status === 404 || r.status === 405) {
+      return { type: 'error', status: 501, code: 'unsupported-config-api', message: '当前内核版本不支持配置接口' };
+    }
+    if (r.status < 200 || r.status >= 300) return { type: 'kernel', res: r };
+    const payload = parseJsonObject(r.body);
+    if (!payload) return { type: 'error', status: 502, code: 'core-unavailable', message: '内核响应无效' };
+    adoptConfigView(payload.view || payload.config);
+    if (typeof payload.configPath === 'string' && payload.configPath) {
+      configFilePath = payload.configPath;
+      configDisplayPath = payload.configPath;
+    }
+    const changed = payload.changed === true;
+    const restartRequired = payload.restartRequired === true;
+    const restartFields = Array.isArray(payload.restartFields) ? payload.restartFields : [];
+    const liveApplied = Array.isArray(payload.liveApplied) ? payload.liveApplied : [];
+    const accessCode = isPlainObject(payload.accessCode) ? payload.accessCode : undefined;
+    if (!restartRequired) {
+      const refreshed = await refreshLastApplied();
+      const view = refreshed.view
+        || (isPlainObject(payload.view) ? payload.view : null)
+        || (isPlainObject(payload.config) ? payload.config : null)
+        || await fetchConfigViewQuiet();
+      return { type: 'success', changed, restartRequired: false, restarted: false, restartFields, liveApplied, accessCode, view };
+    }
+    // Capture the revision of the running snapshot before restarting. It is
+    // the only cache revision that may be restored if the new core fails.
+    const preRestart = await refreshLastApplied({ quietMismatch: true, allowPending: true });
+    const expectedAppliedRevision = [
+      preRestart.view?.activeRevision,
+      payload.view?.activeRevision,
+      payload.config?.activeRevision,
+    ].find((rev) => typeof rev === 'string' && SHA_REVISION_RE.test(rev)) || '';
+    return withRecoveryTracking(async () => {
+      const restarted = await restartCore();
+      if (disposed) return disposedOutcome();
+      if (restarted) {
+        const view = await refreshAndGetView();
+        return { type: 'success', changed, restartRequired: true, restarted: true, restartFields, liveApplied, accessCode, view };
+      }
+      const reason = lastFailureReason || 'exit';
+      const configPath = configDisplayPath || configFilePath;
+      if ((!lastAppliedBytes && !cacheEstablished) || !configFilePath) {
+        // No trusted cache at all: retry once, then report honestly.
+        let retryOk = false;
+        try { retryOk = await startCore(); } catch { retryOk = false; }
+        if (disposed) return disposedOutcome();
+        if (retryOk) {
+          const view = await refreshAndGetView();
+          return { type: 'success', changed, restartRequired: true, restarted: true, restartFields, liveApplied, accessCode, view };
+        }
+        const rejectedPath = await saveRejectedCopy(configFilePath);
+        return {
+          type: 'failure',
+          failure: { code: 'restart-failed', rolledBack: false, reason, rejectedPath, configPath, view: await fetchConfigViewQuiet() },
+        };
+      }
+      // M2: only restore cached bytes when their revision matches the last
+      // observed activeRevision and the cache is intact. A stale/unverified
+      // cache must never overwrite disk (it could drop a newer keepAwake or
+      // access code, or revive pre-change bytes).
+      const cacheVerified = !!lastAppliedBytes
+        && !!expectedAppliedRevision
+        && lastAppliedRevision === expectedAppliedRevision
+        && sha256Revision(lastAppliedBytes) === lastAppliedRevision;
+      const rejectedPath = await saveRejectedCopy(configFilePath);
+      if (!cacheVerified) {
+        return {
+          type: 'failure',
+          failure: { code: 'restart-failed', rolledBack: false, reason: 'cache-unverified', rejectedPath, configPath, view: await fetchConfigViewQuiet() },
+        };
+      }
+      let restored = false;
+      try {
+        await atomicRestoreBytes(configFilePath, lastAppliedBytes);
+        restored = true;
+      } catch (err) {
+        logger.warn(`config rollback write failed: ${err?.code || 'write-error'}`);
+      }
+      if (!restored) {
+        return {
+          type: 'failure',
+          failure: { code: 'rollback-failed', rolledBack: false, reason, rejectedPath, configPath, view: null },
+        };
+      }
+      const rollbackRestarted = await restartCore();
+      if (disposed) return disposedOutcome();
+      if (rollbackRestarted) {
+        const view = await refreshAndGetView();
+        return {
+          type: 'failure',
+          failure: { code: 'restart-failed', rolledBack: true, reason, rejectedPath, configPath, view },
+        };
+      }
+      return {
+        type: 'failure',
+        failure: {
+          code: 'rollback-failed',
+          rolledBack: false,
+          reason,
+          rollbackReason: lastFailureReason || 'exit',
+          rejectedPath,
+          configPath,
+          view: await fetchConfigViewQuiet(),
+        },
+      };
+    });
+  }
+
+  function sendConfigSuccess(res, kind, outcome) {
+    const payload = {
+      ok: true,
+      changed: outcome.changed === true,
+      restartRequired: outcome.restartRequired === true,
+      restarted: outcome.restarted === true,
+      restartFields: outcome.restartFields || [],
+      liveApplied: outcome.liveApplied || [],
+    };
+    let accessCode = outcome.accessCode;
+    if (kind === 'accessCode' && accessCode === undefined && isPlainObject(outcome.view?.accessCode)) {
+      accessCode = outcome.view.accessCode;
+    }
+    if (accessCode !== undefined) payload.accessCode = accessCode;
+    if (outcome.view !== undefined) payload.config = outcome.view;
+    sendJson(res, 200, payload);
+  }
+
+  function sendConfigFailure(res, failure) {
+    const details = { rolledBack: failure.rolledBack === true, reason: failure.reason || 'exit' };
+    if (failure.rejectedPath) details.rejectedPath = failure.rejectedPath;
+    if (failure.configPath) details.configPath = failure.configPath;
+    if (failure.rollbackReason) details.rollbackReason = failure.rollbackReason;
+    const code = failure.code === 'rollback-failed' ? 'rollback-failed' : 'restart-failed';
+    const message = details.rolledBack
+      ? '新配置未能应用，已恢复原配置并继续运行'
+      : '新配置未能应用且自动恢复未完成';
+    const payload = { ok: false, error: { code, message, details } };
+    if (failure.view) payload.config = failure.view;
+    sendJson(res, code === 'restart-failed' ? 502 : 500, payload);
+  }
+
+  function sendRecoveryFailure(res, outcome) {
+    const details = { rolledBack: false, reason: outcome.reason || 'exit' };
+    if (outcome.configPath) details.configPath = outcome.configPath;
+    const payload = {
+      ok: false,
+      error: {
+        code: 'recovery-failed',
+        message: outcome.reason === 'invalid' ? '配置文件仍然无效，无法恢复远程服务' : '恢复远程服务失败',
+        details,
+      },
+    };
+    if (outcome.view) payload.config = outcome.view;
+    sendJson(res, outcome.status || 502, payload);
+  }
+
+  async function handleConfigGet(req, res) {
+    if (!runConfigGate(req, res, 'read', 'GET')) return;
+    await waitForCore();
+    const r = await coreRequest('GET', '/config');
+    if (r.status === 404 || r.status === 405) {
+      sendStructuredError(res, 501, 'unsupported-config-api', '当前内核版本不支持配置接口');
+      return;
+    }
+    if (r.status < 200 || r.status >= 300) {
+      sendKernelError(res, r);
+      return;
+    }
+    const view = parseJsonObject(r.body);
+    if (!view) {
+      sendStructuredError(res, 502, 'core-unavailable', '内核响应无效');
+      return;
+    }
+    adoptConfigView(view);
+    if (view.state === 'in-sync' && typeof view.activeRevision === 'string' && SHA_REVISION_RE.test(view.activeRevision) && view.activeRevision !== lastAppliedRevision) {
+      void refreshLastApplied({ quietMismatch: true }).catch(() => {});
+    }
+    sendJson(res, 200, view);
+  }
+
+  function handleConfigWrite(kind, allowHeader) {
+    return guardStructured(async (req, res) => {
+      if (!runConfigGate(req, res, 'write', allowHeader)) return;
+      if (disposed) {
+        sendStructuredError(res, 503, 'core-unavailable', 'Rust 内核未运行');
+        return;
+      }
+      if (restarting || configOpActive) {
+        sendStructuredError(res, 503, 'core-restarting', '远程服务正在重启以应用配置', { details: { retryAfterMs: 1000 } }, { 'retry-after': '1' });
+        return;
+      }
+      configOpActive = true;
+      try {
+        const body = await readJsonBody(req, CONFIG_MAX_BODY_BYTES);
+        const invalid = validateConfigPayload(kind, body);
+        if (invalid) {
+          sendStructuredError(res, 400, invalid, invalid === 'bad-json' ? '请求体不是合法 JSON' : '请求结构不合法');
+          return;
+        }
+        if (restarting) {
+          sendStructuredError(res, 503, 'core-restarting', '远程服务正在重启以应用配置', { details: { retryAfterMs: 1000 } }, { 'retry-after': '1' });
+          return;
+        }
+        const outcome = await withWriteLock(() => executeConfigOperation(kind, body), RESTART_WAIT_TIMEOUT_MS);
+        if (outcome.type === 'error') {
+          if (outcome.code === 'core-restarting') {
+            sendStructuredError(res, 503, outcome.code, outcome.message, { details: { retryAfterMs: outcome.retryAfterMs || 1000 } }, { 'retry-after': '1' });
+          } else {
+            sendStructuredError(res, outcome.status, outcome.code, outcome.message);
+          }
+          return;
+        }
+        if (outcome.type === 'kernel') {
+          sendKernelError(res, outcome.res);
+          return;
+        }
+        if (outcome.type === 'conflict') {
+          sendJson(res, 409, outcome.payload);
+          return;
+        }
+        if (outcome.type === 'failure') {
+          sendConfigFailure(res, outcome.failure);
+          return;
+        }
+        if (outcome.type === 'recovery-failed') {
+          sendRecoveryFailure(res, outcome);
+          return;
+        }
+        if (outcome.type === 'recovered') {
+          sendJson(res, 200, {
+            ok: true,
+            changed: false,
+            restartRequired: false,
+            restarted: true,
+            restartFields: [],
+            liveApplied: [],
+            config: outcome.view,
+          });
+          return;
+        }
+        sendConfigSuccess(res, kind, outcome);
+      } finally {
+        configOpActive = false;
+      }
+    });
+  }
+
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/status`,
@@ -620,7 +1745,9 @@ export function apply(ctx, rawConfig) {
         return;
       }
       await waitForCore();
-      sendJson(res, 200, await withQr(await coreJson('GET', '/status')));
+      const status = await coreJson('GET', '/status');
+      maybeRefreshFromStatus(status);
+      sendJson(res, 200, await withQr(status));
     }),
   }));
   hostDisposers.push(webServer.register({
@@ -643,9 +1770,11 @@ export function apply(ctx, rawConfig) {
     path: `${NS}/refresh`,
     auth: 'anonymous',
     handler: requirePost(async (req, res) => {
-      await waitForCore();
-      const status = await coreJson('POST', '/refresh', '{}');
-      sendJson(res, 200, await withQr(status));
+      await withWriteLock(async () => {
+        await waitForCore();
+        const status = await coreJson('POST', '/refresh', '{}');
+        sendJson(res, 200, await withQr(status));
+      }, RESTART_WAIT_TIMEOUT_MS);
     }),
   }));
   hostDisposers.push(webServer.register({
@@ -658,9 +1787,11 @@ export function apply(ctx, rawConfig) {
       catch { sendJson(res, 400, { error: 'bad-json' }); return; }
       const id = typeof body?.id === 'string' ? body.id : '';
       if (!id) { sendJson(res, 400, { error: 'missing-id' }); return; }
-      await waitForCore();
-      const status = await coreJson('POST', '/revoke', JSON.stringify({ id }));
-      sendJson(res, 200, await withQr(status));
+      await withWriteLock(async () => {
+        await waitForCore();
+        const status = await coreJson('POST', '/revoke', JSON.stringify({ id }));
+        sendJson(res, 200, await withQr(status));
+      }, RESTART_WAIT_TIMEOUT_MS);
     }),
   }));
 
@@ -676,12 +1807,21 @@ export function apply(ctx, rawConfig) {
       try { body = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8') || '{}'); }
       catch { sendJson(res, 400, { error: 'bad-json' }); return; }
       if (typeof body?.enabled !== 'boolean') { sendJson(res, 400, { error: 'missing-enabled' }); return; }
-      await waitForCore();
-      const r = await coreRequest('POST', '/keep-awake', JSON.stringify({ enabled: body.enabled }));
-      let payload;
-      try { payload = JSON.parse(r.body); } catch { sendJson(res, 502, { error: 'bad-core-response' }); return; }
-      if (r.status >= 200 && r.status < 300) sendJson(res, r.status, await withQr(payload));
-      else sendJson(res, r.status, payload);
+      await withWriteLock(async () => {
+        await waitForCore();
+        const r = await coreRequest('POST', '/keep-awake', JSON.stringify({ enabled: body.enabled }));
+        let payload;
+        try { payload = JSON.parse(r.body); } catch { sendJson(res, 502, { error: 'bad-core-response' }); return; }
+        if (r.status >= 200 && r.status < 300) {
+          // Persisting keepAwake advances activeRevision; refresh so a later
+          // failed restart rollback keeps the new value. refreshLastApplied
+          // only caches verified in-sync bytes, never pending external edits.
+          await refreshLastApplied();
+          sendJson(res, r.status, await withQr(payload));
+        } else {
+          sendJson(res, r.status, payload);
+        }
+      }, RESTART_WAIT_TIMEOUT_MS);
     }),
   }));
 
@@ -696,8 +1836,41 @@ export function apply(ctx, rawConfig) {
         return;
       }
       await waitForCore();
-      sendJson(res, 200, await runDoctor(await coreJson('GET', '/status')));
+      const status = await coreJson('GET', '/status');
+      maybeRefreshFromStatus(status);
+      sendJson(res, 200, await runDoctor(status));
     }),
+  }));
+
+  // Config routes live only under /__remote_control__/ (never /__remote_ui__/)
+  // and are never reachable through the core's remote listener. DSH 0.4
+  // requires an authenticated owner session; the handler gate below repeats
+  // method/origin/Host/CSRF checks for older DSH builds.
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/config`,
+    auth: 'required',
+    handler: (req, res) => {
+      if (req.method === 'GET') {
+        guardStructured(handleConfigGet)(req, res);
+      } else if (req.method === 'POST') {
+        handleConfigWrite('save', 'POST')(req, res);
+      } else {
+        sendStructuredError(res, 405, 'method-not-allowed', '方法不允许', {}, { allow: 'GET, POST' });
+      }
+    },
+  }));
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/config/apply`,
+    auth: 'required',
+    handler: handleConfigWrite('apply', 'POST'),
+  }));
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/access-code`,
+    auth: 'required',
+    handler: handleConfigWrite('accessCode', 'POST'),
   }));
 
   hostDisposers.push(webServer.register({
@@ -724,14 +1897,45 @@ export function apply(ctx, rawConfig) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    generation++;
+    restarting = false;
+    configRecovering = false;
+    try { ticketReadyResolve?.(false); } catch { /* ignore */ }
     for (const disposeRoute of hostDisposers) {
       try { disposeRoute(); } catch { /* ignore */ }
     }
     try { disposeEntryUrl?.(); } catch { /* ignore */ }
     try { ticketServer.close(); } catch { /* ignore */ }
-    if (core && core.pid) {
+    // Let in-flight handlers finish: queued lock waiters and a pending spawn
+    // observe cancellation instead of hanging until their timeouts.
+    while (writeLockWaiters.length) {
+      const waiter = writeLockWaiters.shift();
+      if (waiter.timer) clearTimeout(waiter.timer);
+      waiter.resolve(false);
+    }
+    writeLockHeld = false;
+    if (cancelPendingStart) {
+      const cancel = cancelPendingStart;
+      cancelPendingStart = null;
+      try { cancel(); } catch { /* ignore */ }
+    }
+    if (recoveryDone) {
+      const done = recoveryDone;
+      recoveryDone = null;
+      recoveryWait = null;
+      try { done(false); } catch { /* ignore */ }
+    }
+    lastAppliedBytes = null;
+    lastAppliedRevision = '';
+    observedActiveRevision = '';
+    cacheEstablished = false;
+    configFilePath = '';
+    configDisplayPath = '';
+    coreFailed = false;
+    const child = core;
+    if (child && child.pid) {
       try {
-        const pid = core.pid;
+        const pid = child.pid;
         if (process.platform === 'win32') {
           const result = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
           if (result.error || result.status !== 0) {
@@ -760,6 +1964,9 @@ export function apply(ctx, rawConfig) {
     }
     core = null;
     adminPort = 0;
+    coreInfo = null;
+    ready = null;
+    qrCache.clear();
   }
 
   try {
