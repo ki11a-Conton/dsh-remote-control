@@ -168,10 +168,21 @@ async function runStyle(style, t) {
   let dispose = null;
   try {
     dispose = apply(ctx, {});
-    // Every host route opts out of DSH 0.3's default authenticated-only policy;
-    // legacy DSH simply ignores the extra field.
-    assert.equal(routes.length, 7);
-    for (const route of routes) assert.equal(route.auth, 'anonymous', `${route.path} should be anonymous`);
+    // Legacy routes opt out of DSH 0.3's default authenticated-only policy
+    // (legacy DSH ignores the extra field); config routes require an
+    // authenticated DSH session and keep their own handler-level gate.
+    assert.equal(routes.length, 10);
+    const configPaths = ['/__remote_control__/config', '/__remote_control__/config/apply', '/__remote_control__/access-code'];
+    for (const route of routes) {
+      if (configPaths.includes(route.path)) {
+        assert.equal(route.auth, 'required', `${route.path} should require authentication`);
+      } else {
+        assert.equal(route.auth, 'anonymous', `${route.path} should be anonymous`);
+      }
+    }
+    for (const routePath of configPaths) {
+      assert.ok(routes.some((route) => route.path === routePath), `${routePath} route is registered`);
+    }
     assert.ok(routes.some((route) => route.path === '/__remote_control__/doctor'), 'diagnostics route is registered');
 
     let statusRes;
