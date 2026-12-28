@@ -29,7 +29,7 @@ const tag = version.startsWith('v') ? version : `v${version}`;
 
 // The DSH build this release was verified against. Keep it in one place: the
 // release body states it so users can tell whether an update is for them.
-const DSH_TESTED = 'DSH Desktop 44.11.5（DSH 0.4 插件接口）';
+const DSH_TESTED = 'DSH Desktop 0.4.0-rc.1（DSH 0.4 插件接口）';
 
 // fileURLToPath, not `.pathname`: the checkout path may contain spaces or
 // non-ASCII characters, and `pathname` is still percent-encoded.
