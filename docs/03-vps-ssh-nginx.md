@@ -301,4 +301,4 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 7. 让用户刷新面板二维码，用另一台设备的浏览器蜂窝数据扫码；首次在该域名配对时确认设备数增加；只撤销测试设备。
 8. 汇报域名、扫码方式、隧道状态与日志证据、备份路径、如何关闭/回退；失败就给出卡住的分段（DNS/nginx/证书/SSH/插件/DSH）和实际错误日志；不要在公开回复输出访问码、token、私钥或敏感配置值。
 
-**回退/卸载**：完全退出 DSH → 从配置移除 `publicBaseUrls` 中该域名、`publicLabels` 及本次新增的 `tunnelScript`/`tunnelPwsh`（或仅删对应 `tunnels` 项），有备份则恢复 → 重启 DSH；VPS 上只移除**本次创建的**站点软链并 `nginx -t && systemctl reload nginx`，保留其它站点；`certbot delete --cert-name <域名>`、关闭安全组 80/443、删除 DNS 记录仅在确认**没有其它服务/站点/证书共用**时执行；不要动 DSH 的设备/状态数据，除非用户明确要求。
+**回退/卸载**：先备份配置 → 从配置移除 `publicBaseUrls` 中该域名、`publicLabels` 及本次新增的 `tunnelScript`/`tunnelPwsh`（或仅删对应 `tunnels` 项），有备份则恢复 → 在面板点「应用更改」（或重启 DSH）；VPS 上只移除**本次创建的**站点软链并 `nginx -t && systemctl reload nginx`，保留其它站点；`certbot delete --cert-name <域名>`、关闭安全组 80/443、删除 DNS 记录仅在确认**没有其它服务/站点/证书共用**时执行；不要动 DSH 的设备/状态数据，除非用户明确要求。

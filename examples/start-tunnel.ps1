@@ -13,9 +13,10 @@
 
   The plugin starts this script as a child process with
       -ParentPid <Rust core pid>
-  and kills the whole process tree when the plugin/DSH shuts down. This script
-  also watches ParentPid itself, follows changes of the remote-control port in
-  remote-control-config.json, and reconnects SSH after failures.
+  and kills the whole process tree when the plugin/DSH shuts down. When started
+  by the plugin it reads DSH_REMOTE_EFFECTIVE_PORT and DSH_REMOTE_CONFIG_PATH
+  first (falling back to polling remote-control-config.json), and reconnects
+  SSH after failures.
 
   Before using it:
     1. Set up key-based SSH for $SshTarget (for example an alias in
@@ -27,7 +28,8 @@
          "publicBaseUrls": ["https://remote.example.com"]
        Older config files that use "hkTunnelScript" / "hkTunnelPwsh" keep
        working; those names are compatibility aliases for the fields above.
-    4. Restart DSH Desktop and check tunnel status in the remote control panel.
+    4. In the remote control panel click "Apply changes" after editing the
+       config (or restart DSH Desktop), then check tunnel status.
 #>
 param(
     [int]$ParentPid = 0
