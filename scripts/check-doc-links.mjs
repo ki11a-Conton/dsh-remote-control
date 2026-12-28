@@ -4,7 +4,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const files = ['README.md', 'CONTRIBUTING.md', 'docs/README.md', 'docs/01-lan-wifi.md', 'docs/02-tailscale-funnel.md', 'docs/03-vps-ssh-nginx.md', 'docs/04-cloudflare-tunnel.md'];
+const files = ['README.md', 'CONTRIBUTING.md', 'docs/README.md', 'docs/01-lan-wifi.md', 'docs/02-tailscale-funnel.md', 'docs/03-vps-ssh-nginx.md', 'docs/04-cloudflare-tunnel.md',
+  'docs/UPGRADING.md'];
 const slug = (h) => h.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
 const headings = {};
 for (const f of files) {

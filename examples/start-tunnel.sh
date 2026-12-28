@@ -49,8 +49,14 @@ parent_alive() {
 }
 
 get_port() {
+  # The core injects the bound port; it stays authoritative when a configured
+  # port falls back to another one. Older cores do not set it.
+  if [ -n "${DSH_REMOTE_EFFECTIVE_PORT:-}" ] && [ "$DSH_REMOTE_EFFECTIVE_PORT" -gt 0 ] 2>/dev/null; then
+    printf '%s\n' "$DSH_REMOTE_EFFECTIVE_PORT"
+    return
+  fi
   local dsh_home="${DSH_HOME:-$HOME/.dsh}"
-  local cfg="$dsh_home/remote-control-config.json"
+  local cfg="${DSH_REMOTE_CONFIG_PATH:-$dsh_home/remote-control-config.json}"
   if [ -f "$cfg" ] && command -v node >/dev/null 2>&1; then
     node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=j.config||j;const p=Number(c.port);if(p>0)console.log(p);}catch{}' "$cfg" 2>/dev/null
   fi
