@@ -35,6 +35,7 @@
 - **登录失效自动续期**：DSH 重启或升级后旧的网页登录 Cookie 会失效，远程设备再次打开入口时内核自动用新票据换一次登录并跳回应用，不需要重新扫码或重新配对。
 - **保持电脑唤醒（仅 Windows，默认关闭）**：打开面板中的「保持电脑唤醒」开关后，远程控制运行期间电脑不会因闲置睡眠，屏幕照常熄灭；关闭或退出后恢复。只保证接电源且未主动合盖或睡眠；电池供电时仍可能休眠。
 - **远程设备体验**：另一台设备的浏览器使用的就是 DSH 网页端；「添加工作区」用插件自带的目录浏览器，PDF 放大按浏览器真实画布上限渲染。
+- **运行诊断**：设置面板「运行诊断」打开「连通性」弹窗，逐项检查 DSH 网页服务、局域网入口、配对状态、公网入口与保持唤醒并给出下一步建议；仅本机可用，已配对远程设备不可访问。
 
 ## 工作原理
 
@@ -59,7 +60,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
   · 用 qrcode 给状态里的入口地址补二维码 SVG
 ```
 
-**配对流程**：另一台设备未配对访问 → 配对页（局域网可输入访问码；公网只接受一次性 token）→ 配对成功 → 颁发设备 Cookie（`dsh_rc_device`）→ 进入 DSH 网页端。首次进入时内核用启动票据换取 DSH 自己的网页 Cookie，另一台设备不会看到 DSH 票据。
+**配对流程**：另一台设备未配对访问 → 配对页（局域网可输入访问码；公网默认只接受一次性 token）→ 配对成功 → 颁发设备 Cookie（`dsh_rc_device`）→ 进入 DSH 网页端。首次进入时内核用启动票据换取 DSH 自己的网页 Cookie，另一台设备不会看到 DSH 票据。
 
 ## 环境要求
 
@@ -72,8 +73,8 @@ Node 薄包装 relay.js（DSH 宿主插件）
 ## 配置说明
 
 配置文件位置：默认是用户主目录下的 `.dsh\remote-control-config.json`（Windows：`%USERPROFILE%\.dsh\remote-control-config.json`；Linux：`~/.dsh/remote-control-config.json`）；若设置了环境变量 `DSH_HOME`，两个平台都以 `$DSH_HOME/remote-control-config.json` 为准。首次启动自动生成；字段都在顶层 `config` 对象里。
-面板「高级与部署」与手改编辑同一份文件：`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels` 及 `keepAwake` 保存即时生效（不重启、不断连）；`lanAccess`（对应 `bind`）、`port`、`enabled` 及手改应用的 `upstream`/隧道参数保存后按需重启内核（约 1 秒，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配，失败自动恢复上次成功配置）。
-手改文件后在面板点「应用更改」：BOM 可直接读取，整份无效时不覆盖文件、进入仅本机安全模式并给出行列/路径与「重新读取」。详见[总览 · 修改配置的标准流程](docs/README.md#41-修改配置的标准流程) 与 [docs/UPGRADING.md](docs/UPGRADING.md)。
+面板「高级与部署」与手改编辑同一份文件：`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels` 及 `keepAwake` 保存即时生效（不重启、不断连）；面板可保存的 restart 字段 `lanAccess`（对应 `bind`）、`port` 保存后按需重启内核（约 1 秒，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配，失败自动恢复上次成功配置）；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发内核重启。
+手改文件后在面板点「应用更改」：BOM 可直接读取；整份无效时不覆盖文件、进入仅本机安全模式并给出行列/路径与只读副本，修正后先点「重新读取」，若处于安全模式再点「应用修复并重启远程服务」（仅重新读取不会重启恢复）。详见[总览 · 修改配置的标准流程](docs/README.md#41-修改配置的标准流程) 与 [docs/UPGRADING.md](docs/UPGRADING.md)。
 字段默认值与逐字段生效例外见下表；备份、恢复、回退与 Agent 升级清单见 [docs/UPGRADING.md](docs/UPGRADING.md)。
 
 | 字段 | 默认值 | 说明 |
@@ -86,7 +87,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `allowPublicAccessCode` | `false` | 是否允许公网入口使用访问码。默认关闭，公网只接受一次性 token；开启后公网也可用访问码（风险较高，不建议）；面板/API 只读，需手改后应用 |
 | `pairTtlMinutes` | `30` | 二维码/一次性配对 token 有效期（分钟）；修改保存即时生效 |
 | `deviceMaxAgeDays` | `30` | 设备 Cookie 最长有效期（天）；期间持续使用会滑动续期。调小会缩短后续 Cookie 有效期，超龄设备只在下一次内核启动时清理（若本次保存同时触发内核重启则立即清理），需重新配对；修改保存即时生效 |
-| `logLevel` | `"info"` | 日志级别：`silent` / `error` / `warn` / `info` / `debug` |
+| `logLevel` | `"info"` | 日志级别：`silent` / `error` / `warn` / `info` / `debug`（当前预留，暂未生效） |
 | `upstream` | `""` | 上游 DSH 网页地址，一般留空由插件自动探测；目前只支持本机 `http://` 上游。留空时用 `DSH_REMOTE_UPSTREAM` 的 fallback 作为运行时有效值，不写回文件；手改后点「应用更改」（触发内核重启） |
 | `publicBaseUrl` | `""` | 单个公网入口 origin（旧字段，兼容用）；填了会与 `publicBaseUrls` 合并 |
 | `publicBaseUrls` | `[]` | 公网入口 origin 列表（按顺序显示在面板/二维码里），例如 `["https://remote.example.com", "https://pc.tailxxxx.ts.net"]`。每项归一化为 origin（`http://` 或 `https://`；公网强烈建议 HTTPS）；修改保存即时生效 |
@@ -123,8 +124,8 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码；需要请求头 `x-dsh-remote-control: 1` |
 | `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要请求头 `x-dsh-remote-control: 1` |
 | `/__remote_control__/keep-awake` | POST | 切换「保持电脑唤醒」，body 为 `{"enabled":true\|false}`；需要请求头 `x-dsh-remote-control: 1`，返回完整状态。平台不支持时返回 501 |
-| `/__remote_control__/config`、`/config/apply`、`/access-code` | GET/POST | 个人配置读写：`GET /config` 返回 ConfigView（无副作用）；`POST /config` 保存 live/restart 字段；`POST /config/apply` 应用外部手改；`POST /access-code` 生成/自定义访问码。需要已登录 DSH 会话与 `x-dsh-remote-control: 1`；仅本机可用 |
-| `/__remote_control__/doctor` | GET | 本机诊断接口：逐项返回 `{id,code,status,params}`；v3.6.2 设置面板不显示诊断卡片，另一台设备的浏览器（已配对）不可访问 |
+| `/__remote_control__/config`、`/config/apply`、`/access-code` | GET/POST | 个人配置读写：`GET /config` 返回 ConfigView（无副作用）；`POST /config` 保存可编辑字段（`lanAccess` 即 LAN/`bind`、`port`、`accessCodeEnabled`、有效期、公网入口与标签等，不含只读字段）；`POST /config/apply` 应用外部手改（含只读字段 `enabled`/`upstream`/`tunnel*` 等）；访问码走 `POST /access-code`。需要已登录 DSH 会话与 `x-dsh-remote-control: 1`，未登录或校验失败返回 401/403；仅本机可用 |
+| `/__remote_control__/doctor` | GET | 设置面板「运行诊断」打开「连通性」弹窗并调用本接口，逐项返回 `{id,code,status,params}`（`ok` / `warn` / `fail`）；仅本机可用，已配对远程设备不可访问 |
 
 这些路由只注册在 DSH 自己的本机网页服务上，**不会**经反代暴露给另一台设备（反代对 `/__remote_control__/` 只开放 `/pair`，其余返回 404）。`status` 的 `tunnel` 是主隧道监督状态（`configured` / `managed` / `active` / `pid` / `parentPid` / `lastError` 等），`tunnels` 按同样格式列出所有通道（含 `name`）。`keepAwake` 报告开关状态：`supported`（平台是否支持）、`enabled`（已保存的开关）、`active`（内核已成功申请且尚未释放电源请求；系统可能因电池或用户主动睡眠提前撤销，不代表当前一定生效）、`error`、`acLine`（`ac` / `dc` / `unknown`）。
 

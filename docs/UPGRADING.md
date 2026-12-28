@@ -7,7 +7,7 @@
 - v3.6.2 及更早版本的 `remote-control-config.json` 可直接使用，无需手动迁移。
 - 旧字段、`hkTunnelScript` / `hkTunnelPwsh` 别名与未知字段继续可读；首次保存保留未知键与旧别名。
 - v1 不新增持久化结构或迁移元字段，`version` 恒为 1。
-- 配置整份无效时不覆盖原文件，进入仅本机安全模式（不监听远程、不写盘、不生成访问码）并给出行列/路径与只读副本，修复后重新读取。
+- 配置整份无效时不覆盖原文件，进入仅本机安全模式（不监听远程、不写盘、不生成访问码）并给出行列/路径与只读副本；修正文件后先点「重新读取」，若处于安全模式再点主按钮「应用修复并重启远程服务」（仅重新读取不会重启恢复）。
 - 带 UTF-8 BOM 的配置可直接读取；显式保存写无 BOM 并备份。
 - 旧内核或旧 relay 下设置面板隐藏编辑控件并提示更新，不崩溃；旧功能照常。
 
@@ -21,8 +21,8 @@
 
 ## 本版行为变化
 
-- 以前改配置后要重启 DSH；现在面板保存：live 字段（`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`、`keepAwake`）即时生效，不重启、不断连。
-- restart 字段（`lanAccess` 对应 `bind`、`port`、`enabled` 及手改应用的 `upstream`/隧道参数）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配；失败自动恢复上次成功配置，恢复未完成时提示「远程服务当前不可用」并提供重试应用/重启远程服务/运行诊断及 `configPath`/`rejectedPath`。
+- 以前改配置后要重启 DSH；现在面板保存：live 字段（`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`、`keepAwake`）即时生效，不重启、不断连。
+- 面板可保存的 restart 字段（`lanAccess` 对应 `bind`、`port`）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发重启；失败自动恢复上次成功配置，恢复未完成时提示「远程服务当前不可用」，按面板提示点「重试恢复」或「运行诊断」并显示 `configPath`/`rejectedPath`。
 - 访问码：默认仅局域网/本机入口可用，`allowPublicAccessCode=true` 时公网入口也可用（风险较高、不建议）；关闭或更换后已配对设备不受影响；无可用局域网入口且未允许公网用码时访问码暂时没有可用入口。
 - 调小 `deviceMaxAgeDays` 后超龄设备只在下一次内核启动时清理（本次保存若触发内核重启则立即移除），需要重新配对；应用前会先确认并显示提醒。
 - 端口回退不改写 `config.port`；实际监听端口看面板/状态 `effectivePort`（`requestedPort`/`portFallback`）；外部防火墙、隧道与 `config.yml` 的 `service` 需指向实际端口。
@@ -37,8 +37,8 @@
 
 ## 故障路由
 
-- 配置无法解析/带 BOM/只读/手改未生效：见 [§4.1](README.md#41-修改配置的标准流程) 与 [FAQ](README.md#6-常见问题快速版)。
-- 应用失败且自动恢复未完成：按面板提示重试应用/重启远程服务/运行诊断，并复制 `configPath`/`rejectedPath`；不要手动覆盖配置文件。
+- 配置无法解析（带 BOM 可直接读取）/只读/手改未生效：见 [§4.1](README.md#41-修改配置的标准流程) 与 [FAQ](README.md#6-常见问题快速版)。
+- 应用失败且自动恢复未完成：按面板提示点「重试恢复」或「运行诊断」，并复制 `configPath`/`rejectedPath`；不要手动覆盖配置文件。
 - 端口/防火墙/隧道问题：核对面板实际监听端口与各入口手册（[01](01-lan-wifi.md) / [02](02-tailscale-funnel.md) / [03](03-vps-ssh-nginx.md) / [04](04-cloudflare-tunnel.md)）。
 
 ## 给未来 Agent 的升级清单

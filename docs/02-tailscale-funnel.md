@@ -229,12 +229,12 @@ Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<h
 前置：读完[总览 · 给 AI Agent 的部署规范](README.md#5-给-ai-agent-的部署规范)。
 
 1. 确认用户已安装并登录 Tailscale（**登录必须用户本人完成**，不要索要账号/密码）。改动前先运行 `tailscale funnel status` 和 `tailscale serve status`，检查是否已有其它 Serve/Funnel 服务；如有，先和用户确认是复用端口还是用其它允许的 `--https=<端口>`（URL 和 `publicBaseUrls` 需带端口），不要覆盖/清除其它服务。
-2. 运行 `tailscale status` 确认在线；用 `tailscale funnel --bg 18765` 开启（Windows 用管理员终端，Linux 加 `sudo`）并读取输出中的 Funnel URL；必要时用 `tailscale funnel status` 取准确主机名和端口。
+2. 运行 `tailscale status` 确认在线；用 `tailscale funnel --bg <实际端口>` 开启（默认 18765；端口回退时以面板 `effectivePort` 为准；Windows 用管理员终端，Linux 加 `sudo`）并读取输出中的 Funnel URL；必要时用 `tailscale funnel status` 取准确主机名和端口。
    - 若命令要求启用 Funnel / HTTPS，把链接或步骤交给用户确认，等用户处理后重试。首次启用会打开网页批准流程，并自动配置证书和策略。
    - 若提示 `Funnel is not enabled on your tailnet` 或当前 tailnet/账号不支持 Funnel，记录原文并建议换 Cloudflare/自建或找管理员；不要反复硬试。
    - 关闭本次入口时用原 flags + `off`，不要未经确认执行 `tailscale funnel reset`（会清空全部 Funnel 配置）。
-3. 先备份 `remote-control-config.json`（并且**先完全退出 DSH**），把该 HTTPS origin 合并进 `publicBaseUrls`（保留已有项），校验 JSON，保存。
-4. 重启 DSH；等待几秒；检查状态接口：`running:true`、`addresses` 中有 Funnel URL；面板出现对应入口。`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常），不要据此判失败。
+3. 可先在面板「高级与部署」追加 `publicBaseUrls`（保存即时生效）；若手改则备份 `remote-control-config.json`，把该 HTTPS origin 合并进 `publicBaseUrls`（保留已有项），校验 JSON，在面板点「应用更改」。
+4. 应用/等待几秒后检查状态接口：`running:true`、`addresses` 中有 Funnel URL；面板出现对应入口。`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常），不要据此判失败。
 5. 电脑侧验证：`tailscale funnel status` 显示 Funnel on 且指向 `127.0.0.1:<实际端口>`；`curl -I https://<host>[:端口]/` 能返回配对页（通常 200）；若 502，先查 `tailscale funnel status` 与 `http://127.0.0.1:<插件端口>/`。
 6. 让用户关闭另一台设备的 Wi-Fi（用蜂窝），在面板刷新后用其系统相机扫「Tailscale Funnel」入口二维码；提醒用户直接打开根网址看到“还没有获得访问权限”是正常的。
 7. 验证 `status.devices` 增加（首次在该主机名配对时；如果用户之前已经在该主机名配对过，可能不增加，以另一台设备的浏览器能打开为准）、另一台设备的浏览器能打开会话并刷新后仍登录；只撤销你自己的测试设备。
