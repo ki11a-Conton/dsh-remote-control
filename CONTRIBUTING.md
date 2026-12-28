@@ -52,6 +52,7 @@ node scripts/check-doc-links.mjs   # 文档相对链接、锚点与围栏配对�
 - `test/wrapper.compat.test.mjs`：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 无 `connection`、仅 `webserver/entry-url` 的宿主；断言路由声明 `auth: 'anonymous'`、两条票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。
 - `test/browser-compat.test.mjs`：在 Node VM 中删除旧内核缺失的标准 API、模拟 `URL.hostname` 为空，验证 polyfill 补齐、原生实现不被覆盖、重复加载幂等。
 - `test/dirs.test.mjs`：远程目录浏览的路径解析、排序/隐藏项、符号链接、错误码、截断与驱动器根。
+- `test/picker-theme.test.mjs`：远程目录选择器的主题契约与行为——DSH 语义令牌与深浅回退、无内联颜色、目录浏览与选择/取消/Escape、加载或失败时禁止提交旧路径、焦点陷阱与归还、单实例与样式只注入一次。
 
 ## 目录结构
 
