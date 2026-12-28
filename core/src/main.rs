@@ -1,4 +1,6 @@
 mod config;
+mod config_api;
+mod config_store;
 mod pages;
 mod power;
 mod proxy;
@@ -13,7 +15,8 @@ mod tunnel;
 mod auth;
 
 use bytes::Bytes;
-use config::{iso_now, now_ms, parse_iso_ms, random_digits6, read_keep_awake_override, write_atomic, Config, State};
+use config::{iso_now, now_ms, parse_iso_ms, write_atomic, Config, State};
+use config_store::RuntimeConfig;
 use http::Request;
 use http_body_util::combinators::BoxBody;
 use hyper::body::Incoming;
@@ -24,7 +27,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tokio::net::TcpListener;
 use tunnel::TunnelManager;
@@ -75,40 +79,63 @@ pub(crate) struct FailEntry {
 /// Shared runtime state for the core. The modules under `core/src/` each own
 /// one concern and reach into this through `&Arc<App>`:
 /// `request` (classification + forwarding), `auth` (pairing, tickets, admin),
-/// `proxy` (HTTP + WebSocket), `state` (persistence, address discovery).
+/// `proxy` (HTTP + WebSocket), `state` (persistence, address discovery),
+/// `config_store` / `config_api` (single-writer config transactions + views).
 pub(crate) struct App {
     pub(crate) data_dir: PathBuf,
     pub(crate) config_path: PathBuf,
+    pub(crate) override_path: PathBuf,
     pub(crate) state_path: PathBuf,
-    pub(crate) config: Config,
+    /// Live snapshot: config + derived public entries + active bytes, swapped
+    /// together under `config_lock` so requests never see a torn mix.
+    pub(crate) runtime: RwLock<RuntimeConfig>,
     pub(crate) power: power::PowerManager,
     pub(crate) upstream: Upstream,
+    /// "config" | "env" | "default" (env fallback is never persisted).
+    pub(crate) upstream_source: String,
     pub(crate) state: Mutex<State>,
     pub(crate) failures: Mutex<HashMap<String, FailEntry>>,
     pub(crate) ticket_url: String,
     pub(crate) ticket_secret: String,
     pub(crate) ticket_cache: Mutex<Option<String>>,
     pub(crate) admin_secret: String,
-    pub(crate) public_entries: Vec<PublicEntry>,
     pub(crate) advertised: Vec<AddrEntry>,
     pub(crate) bound_port: u16,
     pub(crate) running: bool,
     pub(crate) errors: Vec<String>,
     pub(crate) warnings: Vec<String>,
+    /// Structured startup issues (currently listen-failed) merged into /status.
+    pub(crate) startup_issues: Vec<Value>,
     pub(crate) tunnels: Vec<TunnelManager>,
+    /// Serializes every config write, keep-awake write and state rotation.
+    /// Lock order: `power.inner -> config_lock -> runtime(RwLock)`.
+    pub(crate) config_lock: Mutex<()>,
+    /// Cached create-delete write probe; refreshed on the next write failure.
+    pub(crate) writable: AtomicBool,
+    /// Whole-document invalid at startup: admin-only safe mode (no remote
+    /// listener, no tunnels, no access code, no keep-awake request).
+    pub(crate) invalid_mode: bool,
+    /// Read-only home keeps `remote-control-keep-awake.json` effective.
+    pub(crate) keep_awake_override_active: AtomicBool,
+}
+
+impl App {
+    pub(crate) fn runtime_snapshot(&self) -> RuntimeConfig {
+        config_store::runtime_snapshot(self)
+    }
+
+    /// `/keep-awake` handler: acquire/release the OS request, then persist
+    /// through the ConfigStore transaction. Lock order: power.inner ->
+    /// config_lock -> runtime.
+    pub(crate) fn set_keep_awake(&self, want: bool) -> Result<(), power::PowerError> {
+        self.power
+            .set_keep_awake_with(want, |value| config_api::persist_keep_awake(self, value))
+    }
 }
 
 // ---------------------------------------------------------------------------
 // config / state persistence
 // ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
 
 
 
@@ -129,14 +156,9 @@ pub(crate) struct App {
 
 
 
-
-
-
 // ---------------------------------------------------------------------------
 // ticket callback
 // ---------------------------------------------------------------------------
-
-
 
 
 
@@ -145,10 +167,10 @@ pub(crate) struct App {
 // ---------------------------------------------------------------------------
 
 
-
 // ---------------------------------------------------------------------------
 // pair pages / pairing flow
 // ---------------------------------------------------------------------------
+
 
 
 
@@ -218,8 +240,10 @@ async fn serve_listener(listener: TcpListener, app: Arc<App>, admin: bool) {
 
 fn write_status_file(app: &App) {
     let s = status_value(app);
-    let token = app.state.lock().unwrap().pair_token.clone();
-    let public_lines: Vec<String> = app
+    let snap = app.runtime_snapshot();
+    let token_len = app.state.lock().unwrap().pair_token.len();
+    let device_count = app.state.lock().unwrap().devices.len();
+    let public_lines: Vec<String> = snap
         .public_entries
         .iter()
         .map(|e| format!("  [外网] {}/", e.base))
@@ -227,7 +251,14 @@ fn write_status_file(app: &App) {
     let lan_lines: Vec<String> = app
         .advertised
         .iter()
-        .map(|e| format!("  [{}] http://{}:{}/", if e.kind == "tailscale" { "Tailscale" } else { "局域网" }, e.address, app.bound_port))
+        .map(|e| {
+            format!(
+                "  [{}] http://{}:{}/",
+                if e.kind == "tailscale" { "Tailscale" } else { "局域网" },
+                e.address,
+                app.bound_port
+            )
+        })
         .collect();
     let mut lines = vec![
         "# dsh-remote-control 状态（本文件含访问入口地址，别外传）".to_string(),
@@ -243,7 +274,10 @@ fn write_status_file(app: &App) {
     if lines.last().map(|l| l == "访问入口:").unwrap_or(false) {
         lines.push("  (没有可用的访问地址; 检查 remote-control-config.json 的 bind/publicBaseUrl)".to_string());
     }
-    lines.push(format!("已配对设备: {}", s.get("devices").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)));
+    lines.push(format!(
+        "已配对设备: {}",
+        s.get("devices").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0)
+    ));
     lines.push(format!("配置文件: {}", app.config_path.display()));
     lines.push(format!("状态文件: {}", app.state_path.display()));
     lines.push(String::new());
@@ -256,9 +290,7 @@ fn write_status_file(app: &App) {
     }
     lines.push(format!(
         "[info] rust-core pairTokenLength={} devices={} port={}",
-        token.len(),
-        app.state.lock().unwrap().devices.len(),
-        app.bound_port
+        token_len, device_count, app.bound_port
     ));
     let path = app.data_dir.join("remote-control-url.txt");
     if let Err(err) = write_atomic(&path, &format!("{}\n", lines.join("\n"))) {
@@ -280,54 +312,47 @@ async fn main() {
             data_dir.display()
         );
     }
-    let mut config_path = home.join("remote-control-config.json");
-    let config_write_path = if data_dir == home {
-        config_path.clone()
+    let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
+
+    // Pick the config file in effect: an existing home config wins; when the
+    // home is read-only and has none, the writable data directory is used.
+    let home_config = home.join(config_store::CONFIG_FILE_NAME);
+    let data_config = data_dir.join(config_store::CONFIG_FILE_NAME);
+    let config_path = if home_config.exists() || data_dir == home {
+        home_config.clone()
     } else {
-        data_dir.join("remote-control-config.json")
+        data_config.clone()
     };
-    if !config_path.exists() && config_write_path.exists() {
-        config_path = config_write_path.clone();
+    let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
+    let writable_initial = config_store::probe_writable(&config_path);
+
+    // ---- config ---------------------------------------------------------
+    // Startup performs only first creation / empty-access-code generation /
+    // override adoption (when writable), never a port fallback write-back and
+    // never an overwrite of an invalid file.
+    let mut startup = config_store::load_startup_config(&config_path, &keep_awake_override_path, writable_initial);
+    if let Some(pe) = &startup.parse_error {
+        eprintln!("[core] config invalid (line {} column {}): {}", pe.line, pe.column, pe.message);
     }
+    if let Some(copy) = &startup.corrupt_copy {
+        eprintln!("[core] saved corrupt config copy: {}", copy.display());
+    }
+    let config_file_path = config_path.clone();
+    let mut warnings: Vec<String> = std::mem::take(&mut startup.warnings);
+    let invalid_mode = startup.invalid_mode;
+    let mut startup_issues: Vec<Value> = Vec::new();
+    let config: Config = startup.config;
+    let active_raw_bytes = std::mem::take(&mut startup.active_raw_bytes);
+    let active_revision = std::mem::take(&mut startup.active_revision);
+    let keep_awake_override_active = startup.keep_awake_override_active;
+
+    // ---- state ----------------------------------------------------------
     let primary_state_path = home.join("remote-control-state.json");
     let state_path = if data_dir == home {
         primary_state_path.clone()
     } else {
         data_dir.join("remote-control-state.json")
     };
-    let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
-
-    // ---- config ---------------------------------------------------------
-    let mut config_root: Value = std::fs::read_to_string(&config_path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .unwrap_or_else(|| json!({}));
-    let mut config_existed = config_path.exists();
-    let config_value = if config_root.is_object() && config_root.get("config").is_some() {
-        config_root.get("config").cloned().unwrap_or_else(|| json!({}))
-    } else {
-        config_root.clone()
-    };
-    let mut config: Config = serde_json::from_value(config_value).unwrap_or_default();
-    config = config.normalize(&fallback_upstream);
-    // Sandboxed DSH launches may give the core read-only access to the home
-    // config file; in that case the panel toggle is stored in the writable
-    // data directory and applied over the config here.
-    let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
-    if let Some(enabled) = read_keep_awake_override(&keep_awake_override_path) {
-        config.keep_awake = enabled;
-    }
-    if !config_root.is_object() || config_root.get("config").is_none() {
-        config_root = json!({});
-        config_existed = false;
-    }
-    let mut config_dirty = !config_existed;
-    if config.access_code_enabled && config.access_code.is_empty() {
-        config.access_code = random_digits6();
-        config_dirty = true;
-    }
-
-    // ---- state ----------------------------------------------------------
     let primary_state = load_state_at(&primary_state_path);
     let mut state: State = if data_dir == home {
         primary_state.unwrap_or_default()
@@ -339,75 +364,90 @@ async fn main() {
             (None, None) => State::default(),
         }
     };
-    let mut state_dirty = data_dir != home;
+    let mut state_dirty = data_dir != home && !invalid_mode;
     state.version = 1;
-    state.devices.retain(|d| !d.id.is_empty() && !d.token_hash.is_empty() && !d.created_at.is_empty());
-    if state.devices.iter().any(|d| d.last_seen_at.is_empty()) {
-        for d in state.devices.iter_mut() {
-            if d.last_seen_at.is_empty() {
-                d.last_seen_at = d.created_at.clone();
+    if invalid_mode {
+        // Safe mode: admin-only, no config-derived state cleanup or token write.
+        state_dirty = false;
+    } else {
+        state.devices.retain(|d| !d.id.is_empty() && !d.token_hash.is_empty() && !d.created_at.is_empty());
+        if state.devices.iter().any(|d| d.last_seen_at.is_empty()) {
+            for d in state.devices.iter_mut() {
+                if d.last_seen_at.is_empty() {
+                    d.last_seen_at = d.created_at.clone();
+                }
             }
+            state_dirty = true;
         }
-        state_dirty = true;
-    }
-    let max_age_ms = (config.device_max_age_days as i64) * 24 * 60 * 60 * 1000;
-    let now = now_ms();
-    let before = state.devices.len();
-    state.devices.retain(|d| {
-        parse_iso_ms(&d.last_seen_at).or_else(|| parse_iso_ms(&d.created_at)).map(|t| now - t <= max_age_ms).unwrap_or(false)
-    });
-    if state.devices.len() != before {
-        state_dirty = true;
-    }
-    if state.pair_token.is_empty() || state.pair_expires_at <= now {
-        rotate_pair_token(&config, &mut state);
-        state_dirty = true;
+        // Server-side device cleanup still happens only at kernel startup.
+        let max_age_ms = (config.device_max_age_days as i64) * 24 * 60 * 60 * 1000;
+        let now = now_ms();
+        let before = state.devices.len();
+        state.devices.retain(|d| {
+            parse_iso_ms(&d.last_seen_at)
+                .or_else(|| parse_iso_ms(&d.created_at))
+                .map(|t| now - t <= max_age_ms)
+                .unwrap_or(false)
+        });
+        if state.devices.len() != before {
+            state_dirty = true;
+        }
+        if state.pair_token.is_empty() || state.pair_expires_at <= now {
+            rotate_pair_token(&config, &mut state);
+            state_dirty = true;
+        }
     }
 
     // ---- upstream -------------------------------------------------------
-    let upstream_raw = if config.upstream.is_empty() { fallback_upstream.clone() } else { config.upstream.clone() };
+    // config.upstream is the persisted explicit value; DSH_REMOTE_UPSTREAM is
+    // only an in-memory fallback and is never written back to the file.
+    let (upstream_raw, upstream_source) = config.effective_upstream(&fallback_upstream);
     let upstream = match parse_upstream(&upstream_raw) {
         Ok(u) => u,
         Err(err) => {
-            eprintln!("[core] {err} (DSH_REMOTE_UPSTREAM={upstream_raw:?})");
-            std::process::exit(2);
+            if invalid_mode {
+                // Admin-only safe mode must always come up even without a
+                // usable upstream (no remote listener exists to proxy).
+                warnings.push("upstream-unavailable".to_string());
+                Upstream {
+                    origin: String::new(),
+                    host: String::new(),
+                    hostname: String::new(),
+                    port: 0,
+                    authority: String::new(),
+                }
+            } else {
+                eprintln!(
+                    "[core] {err} (DSH_REMOTE_UPSTREAM set={})",
+                    !fallback_upstream.trim().is_empty()
+                );
+                std::process::exit(2);
+            }
         }
     };
 
-    let public_entries = build_public_entries(&config);
-    let state_mutex = Mutex::new(state);
-    let errors: Vec<String> = Vec::new();
-
-    // We need an App to save configs; build a provisional tunnel-independent
-    // piece first, then fill binding state. Simpler: create the tunnel and App
-    // after binding, but save config with a temporary helper if needed.
-    // Bind remote listeners first using only config and upstream.
-    let (listen_ips, mut advertised, mut warnings) = resolve_address_plan(&config);
+    let mut advertised: Vec<AddrEntry> = Vec::new();
     let ticket_url = std::env::var("DSH_REMOTE_TICKET_URL").unwrap_or_default();
     let ticket_secret = std::env::var("DSH_REMOTE_TICKET_SECRET").unwrap_or_default();
     let admin_secret = std::env::var("DSH_REMOTE_ADMIN_SECRET").unwrap_or_default();
-    let parent_pid: u32 = std::env::var("DSH_REMOTE_PARENT_PID").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let mut tunnel_managers: Vec<TunnelManager> = Vec::new();
-    let primary_script = config.tunnel_script.clone();
-    if !primary_script.trim().is_empty() {
-        tunnel_managers.push(TunnelManager::new("primary", primary_script, config.tunnel_pwsh.clone()));
-    }
-    for entry in &config.tunnels {
-        tunnel_managers.push(TunnelManager::new(entry.name.clone(), entry.script.clone(), entry.pwsh.clone()));
-    }
+    let parent_pid: u32 = std::env::var("DSH_REMOTE_PARENT_PID")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
 
+    // ---- remote listeners (startup only; no port write-back) ------------
     let mut remote_listeners: Vec<TcpListener> = Vec::new();
     let mut bound_port: u16 = 0;
     let mut running = false;
-    let mut errors = errors;
-
-    if !config.enabled {
-        // No remote listener, no tunnel; admin surface remains available.
-    } else {
-        let mut wanted = if config.port == 0 {
+    let mut errors: Vec<String> = Vec::new();
+    if config.enabled && !invalid_mode {
+        let (listen_ips, mut plan_advertised, plan_warnings) = resolve_address_plan(&config);
+        warnings.extend(plan_warnings);
+        let requested = config.port;
+        let mut wanted = if requested == 0 {
             free_port().await.unwrap_or(config::DEFAULT_PORT)
         } else {
-            config.port
+            requested
         };
         let mut bound = false;
         for attempt in 0..4 {
@@ -437,16 +477,22 @@ async fn main() {
                 if attempt < 3 {
                     if let Some(next) = free_port().await {
                         wanted = next;
-                        config.port = next;
-                        config_dirty = true;
                         continue;
                     }
                 }
-                errors.push(format!("监听失败：{}", last_err.map(|e| e.to_string()).unwrap_or_else(|| "address in use".to_string())));
+                errors.push(format!(
+                    "监听失败：{}",
+                    last_err.map(|e| e.to_string()).unwrap_or_else(|| "address in use".to_string())
+                ));
                 break;
             }
             if listeners.is_empty() {
-                errors.push(format!("监听失败：{}", last_err.map(|e| e.to_string()).unwrap_or_else(|| "no address could be bound".to_string())));
+                errors.push(format!(
+                    "监听失败：{}",
+                    last_err
+                        .map(|e| e.to_string())
+                        .unwrap_or_else(|| "no address could be bound".to_string())
+                ));
                 break;
             }
             remote_listeners = listeners;
@@ -454,54 +500,74 @@ async fn main() {
             // Only advertise addresses that actually bound (wildcard binds all).
             let wildcard = listen_ips.iter().any(|ip| ip.is_unspecified());
             if !wildcard {
-                advertised.retain(|a| a.address.parse::<std::net::IpAddr>().ok().map(|ip| bound_ips.contains(&ip)).unwrap_or(false));
+                plan_advertised.retain(|a| {
+                    a.address
+                        .parse::<std::net::IpAddr>()
+                        .ok()
+                        .map(|ip| bound_ips.contains(&ip))
+                        .unwrap_or(false)
+                });
             }
-            if config.port != bound_port {
-                config.port = bound_port;
-                config_dirty = true;
-            }
+            advertised = plan_advertised;
             running = true;
             bound = true;
             break;
         }
-        if !bound && bound_port == 0 {
+        if !bound {
             advertised.clear();
+            startup_issues.push(json!({"code": "listen-failed", "level": "error", "params": {}}));
         }
     }
 
-    if config_dirty {
-        let mut root = config_root.clone();
-        if !root.is_object() {
-            root = json!({});
-        }
-        if let Some(obj) = root.as_object_mut() {
-            obj.insert("version".to_string(), json!(1));
-            obj.insert("updatedAt".to_string(), json!(iso_now()));
-            obj.insert("config".to_string(), serde_json::to_value(&config).unwrap_or(json!({})));
-        }
-        let text = format!("{}\n", serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string()));
-        if let Err(err) = write_atomic(&config_write_path, &text) {
-            eprintln!("[core] write config failed: {err}");
-        }
-    }
     if state_dirty {
-        let value = serde_json::to_value(&*state_mutex.lock().unwrap()).unwrap_or_else(|_| json!({}));
-        let text = format!("{}\n", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()));
+        let value = serde_json::to_value(&state).unwrap_or_else(|_| json!({}));
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
+        );
         if let Err(err) = write_atomic(&state_path, &text) {
             eprintln!("[core] write state failed: {err}");
         }
     }
 
-    // Resolve the config file actually in effect: when the DSH home is
-    // read-only and had no config, startup just wrote it to the data dir.
-    if !config_path.exists() && config_write_path.exists() {
-        config_path = config_write_path.clone();
+    // ---- tunnels (env carries the effective port and config path) -------
+    let mut tunnel_managers: Vec<TunnelManager> = Vec::new();
+    if !config.tunnel_script.trim().is_empty() {
+        tunnel_managers.push(TunnelManager::new(
+            "primary",
+            config.tunnel_script.clone(),
+            config.tunnel_pwsh.clone(),
+            bound_port,
+            config_file_path.clone(),
+        ));
     }
-    let power = power::PowerManager::new(config_path.clone(), keep_awake_override_path.clone(), config.clone());
+    for entry in &config.tunnels {
+        tunnel_managers.push(TunnelManager::new(
+            entry.name.clone(),
+            entry.script.clone(),
+            entry.pwsh.clone(),
+            bound_port,
+            config_file_path.clone(),
+        ));
+    }
 
-    // Apply the persisted keep-awake intent once the listeners and the
-    // config are final. Never writes the config and never blocks startup.
-    if config.enabled && running && config.keep_awake {
+    let public_entries = build_public_entries(&config);
+    let runtime = RuntimeConfig {
+        config: config.clone(),
+        public_entries,
+        active_revision,
+        active_raw_bytes: Arc::new(active_raw_bytes),
+    };
+    let power = power::PowerManager::new(
+        config_file_path.clone(),
+        keep_awake_override_path.clone(),
+        config.clone(),
+    );
+
+    // Apply the persisted keep-awake intent once the listeners and config are
+    // final. Never writes the config and never blocks startup; skipped in the
+    // invalid safe mode.
+    if config.enabled && running && config.keep_awake && !invalid_mode {
         power.acquire_startup();
         let err = power.snapshot().error;
         if !err.is_empty() {
@@ -522,30 +588,35 @@ async fn main() {
     let app = Arc::new(App {
         data_dir,
         config_path,
+        override_path: keep_awake_override_path,
         state_path,
-        config,
+        runtime: RwLock::new(runtime),
         power,
         upstream,
-        state: state_mutex,
+        upstream_source: upstream_source.to_string(),
+        state: Mutex::new(state),
         failures: Mutex::new(HashMap::new()),
         ticket_url,
         ticket_secret,
         ticket_cache: Mutex::new(None),
         admin_secret,
-        public_entries,
         advertised,
         bound_port,
         running,
         errors,
         warnings,
+        startup_issues,
         tunnels: tunnel_managers.clone(),
+        config_lock: Mutex::new(()),
+        writable: AtomicBool::new(writable_initial),
+        invalid_mode,
+        keep_awake_override_active: AtomicBool::new(keep_awake_override_active),
     });
 
-    if app.config.enabled && running {
+    if app.running {
         for tunnel in &tunnel_managers {
             tunnel.start();
         }
-        tunnel::watch_parent(parent_pid, tunnel_managers.clone());
         #[cfg(unix)]
         {
             // DSH / the Node wrapper stop the core with SIGTERM on Unix.
@@ -573,6 +644,9 @@ async fn main() {
             });
         }
     }
+    // Watch the parent even when no remote listener/tunnel is running: an
+    // admin-only safe-mode or disabled core must not outlive DSH as an orphan.
+    tunnel::watch_parent(parent_pid, tunnel_managers.clone());
 
     // stdin EOF is a convenient shutdown signal for the Node wrapper, but the
     // wrapper also kills our process tree. A parent watcher is the crash net.
@@ -587,17 +661,24 @@ async fn main() {
         });
     }
 
-    write_status_file(&app);
-    // Ready line: Node wrapper reads this from stdout to learn the internal
-    // admin port. Do not print anything else to stdout.
+    if !app.invalid_mode {
+        write_status_file(&app);
+    }
+    // Ready line: emitted only after every startup transaction finished and
+    // activeRevision is final. Node wrapper reads this from stdout. Do not
+    // print anything else to stdout.
+    let snap = app.runtime_snapshot();
     println!(
         "{}",
         json!({
             "ready": true,
             "adminPort": admin_port,
             "proxyPort": app.bound_port,
+            "requestedPort": snap.config.port,
+            "effectivePort": app.bound_port,
             "running": app.running,
             "upstream": app.upstream.origin,
+            "upstreamSource": app.upstream_source,
             "tunnelManaged": app.tunnels.iter().any(|t| t.status().get("managed").and_then(|v| v.as_bool()).unwrap_or(false)),
         })
     );
@@ -608,4 +689,88 @@ async fn main() {
     loop {
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+    use crate::config::random_b64url;
+    use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-remote-core-{}-{}-{}",
+            tag,
+            std::process::id(),
+            random_b64url(4)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Build an App backed by a temp directory and a fake power backend.
+    /// `config` is the running snapshot; the disk file holds `raw` when given,
+    /// otherwise the canonical first document of `config` (so state is
+    /// in-sync out of the box).
+    pub(crate) fn test_app(home: &Path, config: Config, raw: Option<&[u8]>) -> Arc<App> {
+        let config_path = home.join(crate::config_store::CONFIG_FILE_NAME);
+        let disk_bytes = match raw {
+            Some(bytes) => {
+                std::fs::write(&config_path, bytes).unwrap();
+                bytes.to_vec()
+            }
+            None => {
+                let bytes = crate::config_store::first_document_bytes(&config);
+                std::fs::write(&config_path, &bytes).unwrap();
+                bytes
+            }
+        };
+        let active_bytes = match raw {
+            Some(bytes) => bytes.to_vec(),
+            None => disk_bytes.clone(),
+        };
+        let revision = crate::config_store::revision_of(&active_bytes);
+        let override_path = home.join(config::KEEP_AWAKE_OVERRIDE_FILE);
+        let power = power::PowerManager::for_app_test(config_path.clone(), override_path.clone(), config.clone());
+        let runtime = RuntimeConfig {
+            config: config.clone(),
+            public_entries: build_public_entries(&config),
+            active_revision: revision,
+            active_raw_bytes: Arc::new(active_bytes),
+        };
+        Arc::new(App {
+            data_dir: home.to_path_buf(),
+            config_path,
+            override_path,
+            state_path: home.join("remote-control-state.json"),
+            runtime: RwLock::new(runtime),
+            power,
+            upstream: parse_upstream("http://127.0.0.1:5433").unwrap(),
+            upstream_source: "env".to_string(),
+            state: Mutex::new(State {
+                version: 1,
+                pair_token: "test-pair-token".to_string(),
+                pair_expires_at: now_ms() + 600_000,
+                devices: Vec::new(),
+            }),
+            failures: Mutex::new(HashMap::new()),
+            ticket_url: String::new(),
+            ticket_secret: String::new(),
+            ticket_cache: Mutex::new(None),
+            admin_secret: "test-admin-secret".to_string(),
+            advertised: Vec::new(),
+            bound_port: config.port,
+            running: true,
+            errors: Vec::new(),
+            warnings: Vec::new(),
+            startup_issues: Vec::new(),
+            tunnels: Vec::new(),
+            config_lock: Mutex::new(()),
+            writable: AtomicBool::new(true),
+            invalid_mode: false,
+            keep_awake_override_active: AtomicBool::new(false),
+        })
+    }
+
 }

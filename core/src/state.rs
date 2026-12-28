@@ -90,6 +90,11 @@ pub(crate) fn merge_states(mut a: State, b: State) -> State {
 }
 
 pub(crate) fn save_state_file(app: &App, state: &State) {
+    // Admin-only safe mode must not write state (including /refresh and
+    // /revoke); the in-memory state still updates for the current process.
+    if app.invalid_mode {
+        return;
+    }
     let value = serde_json::to_value(state).unwrap_or_else(|_| json!({}));
     let text = format!("{}\n", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()));
     if let Err(err) = write_atomic(&app.state_path, &text) {

@@ -294,6 +294,9 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(status.running, true);
     assert.equal(status.upstream, upstream.url);
     assert.equal(status.devices.length, 0);
+    assert.equal(status.requestedPort, 0);
+    assert.equal(status.effectivePort, proxyPort);
+    assert.equal(status.portFallback, false);
     assert.equal(status.addresses.length, 1);
     assert.equal(status.addresses[0].label, '外网入口 · Cloudflare Tunnel');
     assert.ok(Array.isArray(status.tunnels), 'status.tunnels should be an array');
@@ -526,7 +529,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(state.version, 1);
     assert.equal(state.devices.length, 1);
     const savedConfig = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
-    assert.equal(savedConfig.config.port, proxyPort, 'port 0 should be replaced with the bound port in config');
+    assert.equal(savedConfig.config.port, 0, 'port 0 stays auto; the bound port is runtime state (effectivePort)');
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('CORE STDERR:\n' + stderr);
     killCoreTree(child);
