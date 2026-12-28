@@ -155,6 +155,7 @@ const btn = (tree, label) => all(tree, (n) => n.type === 'button' && text(n).tri
 const switchByLabel = (tree, label) => all(tree, (n) => n.props.role === 'switch' && n.props['aria-label'] === label)[0] || null;
 const cardTitles = (tree) => byClass(tree, 'rc-card-title').map((n) => text(n));
 const card = (tree, label) => all(tree, (n) => n.type === 'section' && n.props['aria-label'] === label)[0];
+const rowOf = (tree, label) => byClass(tree, 'rc-row').find((r) => text(byClass(r, 'rc-row-label')[0]) === label);
 function treeStrings(tree, out = []) {
   if (typeof tree === 'string') out.push(tree);
   else if (Array.isArray(tree)) tree.forEach((v) => treeStrings(v, out));
@@ -421,14 +422,14 @@ test('panel: LAN-off empty state has two CTAs, keeps access switch operable, hid
   const txt = text(tree), scan = card(tree, '连接入口');
   assert.equal(byClass(scan, 'rc-entry-slot').length, 0); assert.equal(byClass(scan, 'rc-qr').length, 0); assert.equal(txt.includes('用另一台设备扫码或打开链接'), false);
   const empty = byClass(scan, 'rc-empty')[0];
-  assert.ok(text(empty).includes('现在没有可用的连接入口。')); assert.ok(text(empty).includes('打开局域网访问后，同一 Wi-Fi 下的设备才能访问这台电脑；系统防火墙可能询问是否允许。'));
+  assert.ok(text(empty).includes('现在没有可用的连接入口。')); assert.ok(text(empty).includes('开启局域网访问后，同一 Wi-Fi 下的设备才能访问这台电脑；系统防火墙可能询问是否允许。'));
   const enable = btn(empty, '开启局域网访问'), diag = btn(empty, '运行诊断');
   assert.ok(enable && enable.props['data-variant'] === 'outline'); assert.ok(diag && diag.props['data-variant'] === 'ghost');
   assert.equal(all(tree, (n) => n.type === 'button' && text(n).trim() === '开启局域网访问').length, 1);
   const lanSw = switchByLabel(tree, '局域网访问'), accessSw = switchByLabel(tree, '访问码登录');
   assert.equal(lanSw.props['aria-checked'], 'false'); assert.equal(accessSw.props['aria-checked'], 'true');
   assert.equal(accessSw.props.disabled, false, 'access switch stays operable while LAN is off');
-  assert.equal(byClass(tree, 'rc-code').length + byAria(tree, '复制访问码').length + byAria(tree, '更换访问码').length, 0); assert.ok(txt.includes('访问码登录已开启。'));
+  assert.equal(byClass(tree, 'rc-code').length + byAria(tree, '复制访问码').length + byAria(tree, '更换访问码').length, 0); assert.equal(text(byClass(rowOf(tree, '访问码登录'), 'rc-row-desc')[0]), '当前没有可用入口。');
   assert.equal(txt.includes('同一 Wi-Fi 下的设备可输入此码登录'), false);
   const m2 = byClass(tree, 'rc-note-block')[0];
   assert.ok(m2 && text(m2).includes('访问码登录已开启，但当前没有可用入口。')); assert.ok(text(m2).includes('局域网访问已关闭；在卡片顶部开启「局域网访问」后即可使用。'));
@@ -445,6 +446,7 @@ test('panel: LAN-off empty state has two CTAs, keeps access switch operable, hid
   const tree2 = await createHarness({ status: status2, config: config2 }).mount();
   const lanAddr = byClass(tree2, 'rc-lan-address')[0];
   assert.ok(lanAddr && lanAddr.props.className.includes('is-missing')); assert.equal(text(lanAddr), '没有发现局域网地址；检查网络连接或运行诊断'); assert.equal(btn(tree2, '开启局域网访问'), null);
+  assert.ok(text(rowOf(tree2, '局域网访问')).includes('已开启，但当前没有发现局域网地址；上方连接入口暂无「局域网 · WLAN」，请检查网络连接或运行诊断。')); assert.equal(text(tree2).includes('上方连接入口包含「局域网 · WLAN」'), false);
   assert.equal(byClass(tree2, 'rc-code').length, 0); assert.equal(byClass(tree2, 'rc-note-block').length, 0);
   // Main-card 409 surfaces the localized configConflictRetry copy (zh + en).
   h.server.rev = 2; h.server.config.revision = 'rev-2'; h.server.status.configState.revision = 'rev-2';
@@ -465,7 +467,7 @@ test('panel: public access-code exception keeps code + warning with LAN off; kee
   const txt = text(tree);
   assert.equal(switchByLabel(tree, '局域网访问').props['aria-checked'], 'false'); assert.equal(switchByLabel(tree, '访问码登录').props.disabled, false);
   assert.equal(text(byClass(tree, 'rc-code')[0]), '123456'); assert.ok(byAria(tree, '复制访问码').length === 1 && byAria(tree, '更换访问码').length === 1);
-  assert.equal(byClass(tree, 'rc-note-block').length, 0); assert.ok(txt.includes('公网入口可用此码登录')); assert.ok(text(byClass(tree, 'rc-warn-line')[0]).includes('公网入口也可用此码登录（风险较高）；建议只把码给可信设备。'));
+  assert.equal(byClass(tree, 'rc-note-block').length, 0); assert.ok(text(rowOf(tree, '访问码登录')).includes('公网入口也可用此码登录。关闭后，新设备只能扫码配对；已配对设备不受影响。')); assert.ok(text(byClass(tree, 'rc-warn-line')[0]).includes('公网入口也可用此码登录（风险较高）；建议只把码给可信设备。'));
   assert.equal(byClass(tree, 'rc-empty').length, 0); assert.ok(cardTitles(tree).includes('电源') && switchByLabel(tree, '保持电脑唤醒'));
   const status2 = baseStatus();
   status2.keepAwake = { supported: false, enabled: false, active: false };
@@ -483,6 +485,7 @@ test('panel: running=false turns the scan card into a failed state and hides QR/
   assert.equal(byClass(scan, 'rc-meta').filter((n) => n.props.role === 'timer').length, 0); assert.ok(txt.includes('远程服务未运行时，访问码暂不可用。'));
   assert.equal(byClass(tree, 'rc-code').length + byAria(tree, '复制访问码').length + byAria(tree, '更换访问码').length, 0); assert.equal(byClass(tree, 'rc-note-block').length, 0);
   assert.ok(switchByLabel(tree, '局域网访问')); assert.equal(txt.includes('没有发现局域网地址'), false); assert.equal(txt.includes('当前局域网地址：'), false);
+  assert.ok(text(rowOf(tree, '局域网访问')).includes('远程服务未运行，局域网入口暂不可用；恢复后生效。')); assert.equal(txt.includes('上方连接入口包含「局域网 · WLAN」') || txt.includes('上方连接入口会多出「局域网 · WLAN」'), false);
 });
 // --- 3. Pending / applied truth and single-flight apply ----------------------
 test('panel: live pending keeps the applied code, never leaks the new code, and shares one busy apply flight', async () => {
@@ -492,13 +495,13 @@ test('panel: live pending keeps the applied code, never leaks the new code, and 
   markExternal(h.server, { configValues: { accessCode: '654321' }, pendingFields: ['accessCode'] });
   let tree = await h.focusWindow();
   const bar = byClass(tree, 'rc-pending')[0];
-  assert.ok(bar && text(bar).includes('配置文件有更新，尚未应用') && text(bar).includes('应用后立即生效，不会中断连接。')); assert.equal(text(tree).includes('重启远程控制内核') || text(tree).includes('短暂中断'), false);
+  assert.ok(bar && text(bar).includes('配置文件有更新，尚未应用') && text(bar).includes('应用后立即生效，不会中断连接。')); assert.equal(text(tree).includes('重启远程控制内核') || text(tree).includes('远程服务将重启') || text(tree).includes('短暂中断'), false);
   assert.equal(treeStrings(tree).includes('654321'), false, 'new pending code must not appear in text or attributes');
   assert.equal(text(bar).includes('123456') || text(bar).includes('654321'), false, 'pending bar is free of code values'); assert.equal(text(byClass(tree, 'rc-code')[0]), '123456');
   const note = byClass(tree, 'rc-note-line')[0];
-  assert.ok(note && text(note).includes('配置中有新的访问码，应用后生效；下方仍是当前有效码。')); assert.equal(text(note).includes('123456'), false);
+  assert.ok(note && text(note).includes('配置中有新的访问码，应用后生效；下方仍是当前访问码。')); assert.equal(text(note).includes('123456'), false);
   const pendingTags = byClass(tree, 'rc-pending-tag');
-  assert.ok(pendingTags.length >= 1 && pendingTags.some((n) => text(n) === '待应用' && n.props.title === '尚未生效，应用后生效'), 'pending tag class/text/title');
+  assert.ok(pendingTags.length >= 1 && pendingTags.some((n) => text(n) === '待应用' && n.props.title === '应用更改后生效'), 'pending tag class/text/title');
   assert.ok(byClass(tree, 'rc-inline-apply').length >= 1 && byAria(tree, '应用配置更改').length >= 1); assert.ok(h.requests.some((r) => r.path === '/config' && r.method === 'GET'));
   // Copy still takes the applied code, not the pending one.
   await h.click(byAria(tree, '复制访问码')[0]);
@@ -528,14 +531,14 @@ test('panel: restart pending uses restart copy, blocks other writers, and apply 
   markExternal(h.server, { configValues: { lanAccess: 'loopback', port: 18800 }, status: { lanAccess: 'auto' }, pendingFields: ['bind', 'port'], restartFields: ['bind', 'port'] });
   let tree = await h.focusWindow();
   let txt = text(tree);
-  assert.ok(text(byClass(tree, 'rc-pending')[0]).includes('应用后需要重启远程控制内核，远程连接会短暂中断，已配对设备无需重配。')); assert.equal(txt.includes('应用后立即生效，不会中断连接'), false);
+  assert.ok(text(byClass(tree, 'rc-pending')[0]).includes('应用后需要重启远程服务，远程连接会短暂中断，已配对设备无需重配。')); assert.equal(txt.includes('应用后立即生效，不会中断连接'), false);
   assert.ok(txt.includes('配置已改为关闭，尚未应用；当前局域网入口仍可用。'));
   const lanSw = switchByLabel(tree, '局域网访问');
   assert.equal(lanSw.props['aria-checked'], 'false'); assert.equal(lanSw.props.disabled, true); assert.equal(switchByLabel(tree, '访问码登录').props.disabled, true);
   assert.equal(byAria(tree, '更换访问码')[0].props.disabled, true); assert.ok(txt.includes('请先应用待处理更改。')); assert.equal(text(byClass(tree, 'rc-code')[0]), '123456');
   tree = await h.click(btn(tree, '应用更改'));
   txt = text(tree);
-  assert.ok(txt.includes('确认应用更改')); assert.ok(txt.includes('局域网访问：将关闭；局域网入口消失，已配对局域网设备会断开。')); assert.ok(txt.includes('监听端口 18765 → 18800：远程控制内核将重启，远程连接短暂中断，已配对设备无需重配。'));
+  assert.ok(txt.includes('确认应用更改')); assert.ok(txt.includes('局域网访问：将关闭；局域网入口消失，已配对局域网设备会断开。')); assert.ok(txt.includes('监听端口 18765 → 18800：远程服务将重启，远程连接短暂中断，已配对设备无需重配。'));
   assert.deepEqual(h.requests.filter((r) => r.path === '/config/apply').pop().body, { baseRevision: 'rev-2' });
   tree = await h.click(btn(tree, '取消'));
   assert.equal(text(tree).includes('确认应用更改'), false); assert.equal(h.server.config.values.port, 18800); assert.equal(h.server.status.configState.pendingFields.length, 2);
@@ -546,6 +549,15 @@ test('panel: restart pending uses restart copy, blocks other writers, and apply 
   txt = text(tree);
   assert.equal(txt.includes('配置文件有更新，尚未应用'), false); assert.equal(txt.includes('当前局域网地址：'), false); assert.equal(switchByLabel(tree, '局域网访问').props['aria-checked'], 'false');
   assert.equal(switchByLabel(tree, '局域网访问').props.disabled, false); assert.ok(txt.includes('访问码登录已开启，但当前没有可用入口。'));
+  assert.ok(text(byClass(tree, 'rc-note-block')[0]).includes('局域网访问已关闭；在卡片顶部开启「局域网访问」后即可使用。'));
+  const s2 = baseStatus(); s2.addresses = []; Object.assign(s2, { accessCodeUsable: false, accessCodePublic: false, lanAccess: 'loopback' });
+  const c2 = baseConfig(); c2.values.lanAccess = 'auto'; c2.values.publicBaseUrls = []; c2.values.publicLabels = {}; c2.readOnly.bind = ['auto'];
+  Object.assign(c2, { revision: 'rev-2', state: 'external-change', pendingFields: ['bind'], restartFields: ['bind'] });
+  Object.assign(s2.configState, { revision: 'rev-2', state: 'external-change', pendingFields: ['bind'], restartFields: ['bind'] });
+  const t2 = await createHarness({ status: s2, config: c2 }).mount();
+  const m2 = byClass(t2, 'rc-note-block')[0];
+  assert.ok(m2 && text(m2).includes('访问码登录已开启，但当前没有可用入口。') && text(m2).includes('局域网访问有更新尚未应用；先应用待处理更改后即可使用。'));
+  assert.equal(text(m2).includes('在卡片顶部开启「局域网访问」'), false);
 });
 // --- 3b. Recovery rollback-failure and missing-state rebuild -----------------
 test('panel recovery: rolledBack=false hides pending/apply/inline, retry failure appends reason, retry success clears', async () => {
@@ -574,7 +586,7 @@ test('panel recovery: rolledBack=false hides pending/apply/inline, retry failure
   assert.equal(applies.length, 2, 'retry recovery posts to /config/apply'); assert.equal(applies[1].method, 'POST'); assert.equal(applies[1].body.baseRevision, 'rev-2');
   txt = text(tree);
   assert.ok(txt.includes('应用失败且自动恢复未完成：启动超时') && txt.includes('remote-control-config.rejected-1.json'), 'original details kept');
-  assert.ok(all(tree, (n) => n.props.role === 'alert' && text(n) === '恢复失败：新内核提前退出').length === 1); assert.equal(btn(tree, '应用更改'), null);
+  assert.ok(all(tree, (n) => n.props.role === 'alert' && text(n) === '恢复失败：远程服务重启后提前退出').length === 1); assert.equal(btn(tree, '应用更改'), null);
   assert.equal(byClass(tree, 'rc-inline-apply').length, 0);
 
   mode = 'ok';
@@ -614,7 +626,7 @@ test('panel: change-code modal prefills/selects 6 digits, filters input, validat
   tree = await h.click(opener);
   h.fireTimers(10);
   const modal = byClass(tree, 'rc-modal-fallback')[0];
-  assert.ok(modal && text(modal).includes('更换访问码') && text(modal).includes('保存并更换')); assert.ok(text(modal).includes('保存后旧访问码立即失效；此项即时生效，不会中断连接。'));
+  assert.ok(modal && text(modal).includes('更换访问码') && text(modal).includes('保存并更换')); assert.ok(text(modal).includes('保存后旧访问码立即失效，不会中断连接。'));
   assert.equal(/1\s*秒|短暂中断/.test(text(modal)), false, 'no disconnect promise in change modal');
   let input = byId(tree, 'rc-code-input');
   assert.ok(/^\d{6}$/.test(input.props.value) && input.props.value !== '123456'); assert.equal(input.props.maxLength, 6);
@@ -714,7 +726,7 @@ test('panel: advanced save sends dirty changes, confirms impact fields, discards
   tree = await h.change(byId(tree, 'rc-adv-ttl'), '60');
   tree = await h.change(byId(tree, 'rc-adv-age'), '7');
   let txt = text(tree);
-  assert.ok(txt.includes('超过 7 天未使用的已配对设备将在下次内核启动时被移除，需要重新配对；本次保存若触发内核重启则立即移除。')); assert.ok(txt.includes('约 1 台已超期。')); assert.ok(btn(tree, '放弃更改') && btn(tree, '保存并应用'));
+  assert.ok(txt.includes('超过 7 天未使用的已配对设备将在下次远程服务启动时移除，需重新配对；若本次保存触发重启，则立即移除。其中约 1 台已超期。')); assert.equal(txt.includes('。 其中'), false); assert.ok(btn(tree, '放弃更改') && btn(tree, '保存并应用'));
   tree = await h.click(btn(tree, '保存并应用'));
   txt = text(tree);
   assert.ok(txt.includes('确认应用更改') && txt.includes('监听端口 18765 → 18800') && txt.includes('设备登录有效期 30 → 7 天'));
@@ -862,7 +874,7 @@ test('panel: diagnostics auto-runs /doctor, renders items, retries failure and a
   assert.ok(h.requests.some((r) => r.path === '/doctor' && r.method === 'GET'));
   let modal = byClass(tree, 'rc-modal-fallback')[0];
   let txt = text(modal);
-  assert.ok(txt.includes('连通性') && txt.includes('本机探测通过不代表另一台设备一定能连上')); assert.ok(txt.includes('DSH 网页服务') && txt.includes('可访问（需登录）· 12 ms'));
+  assert.ok(txt.includes('连通性') && txt.includes('本机检查通过不代表另一台设备能连上')); assert.ok(txt.includes('DSH 网页服务') && txt.includes('可访问（需登录） · 12 ms'));
   assert.ok(txt.includes('已配对 1 台设备 · 访问码已启用') && txt.includes('未识别的检查项')); assert.equal(byClass(modal, 'rc-diag-item').length, 3);
   tree = await h.click(btn(tree, '关闭'));
   assert.equal(byClass(tree, 'rc-modal-fallback').length, 0);
@@ -895,7 +907,7 @@ test('panel: legacy mode without config API/configState keeps a read-only panel 
   const h = createHarness({ status, config: null });
   const tree = await h.mount();
   const txt = text(tree);
-  assert.ok(txt.includes('远程服务内核版本较旧，暂时无法在面板修改配置；重启 DSH 或更新插件后可用。')); assert.equal(switchByLabel(tree, '局域网访问') || switchByLabel(tree, '访问码登录'), null);
+  assert.ok(txt.includes('远程服务版本较旧，暂时无法在面板修改配置；重启 DSH 或更新插件后可用。')); assert.equal(switchByLabel(tree, '局域网访问') || switchByLabel(tree, '访问码登录'), null);
   assert.equal(byClass(tree, 'rc-adv-toggle').length, 0); assert.equal(byClass(tree, 'rc-pending').length, 0); assert.ok(cardTitles(tree).includes('访问码'));
   assert.equal(text(byClass(tree, 'rc-code')[0]), '123456'); assert.ok(byAria(tree, '复制访问码').length === 1); assert.equal(byAria(tree, '更换访问码').length, 0);
   // Unsupported config API (404 here, 405/501 below) is cached across polls.
@@ -908,7 +920,7 @@ test('panel: legacy mode without config API/configState keeps a read-only panel 
     const hx = createHarness();
     hx.server.handler = (r) => (r.path === '/config' && r.method === 'GET' ? resp(code, { error: { code: 'not-found' } }) : undefined);
     const tx = await hx.mount();
-    assert.ok(text(tx).includes('远程服务内核版本较旧'));
+    assert.ok(text(tx).includes('远程服务版本较旧'));
     const count = () => hx.requests.filter((r) => r.path === '/config' && r.method === 'GET').length;
     assert.equal(count(), 1);
     await hx.focusWindow(); await hx.focusWindow();
@@ -933,4 +945,36 @@ test('panel: untrusted values stay text (no HTML injection); copy feedback and e
   h.clipboard.fail = true;
   next = await h.click(byAria(next, '复制访问码')[0]);
   assert.ok(all(next, (n) => n.props.role === 'alert' && text(n).includes('复制失败，请手动选择文本复制。')).length === 1);
+});
+test('panel copy en: remote service terminology, no device(s), English state copy and single-space age warning', async () => {
+  const h = createHarness({ status: withOldDevice(), lang: 'en-US' });
+  let tree = await h.mount();
+  let txt = text(tree);
+  assert.ok(txt.includes('LAN & access code'));
+  assert.equal(/remote control core/i.test(txt), false); assert.equal(/device\(s\)/i.test(txt), false);
+  tree = await h.click(byClass(tree, 'rc-adv-toggle')[0]);
+  tree = await h.change(byId(tree, 'rc-adv-age'), '7');
+  txt = text(tree);
+  assert.ok(txt.includes('Paired devices unused for more than 7 days will be removed at the next remote service start and must pair again; if this save triggers a restart, they are removed immediately. Already past due: about 1.'));
+  assert.equal(txt.includes('immediately.  Already'), false, 'single space before approx clause');
+  tree = await h.click(btn(tree, 'Run diagnosis'));
+  const diag = text(byClass(tree, 'rc-modal-fallback')[0]);
+  assert.ok(diag.includes("A local pass doesn't guarantee another device can connect") && diag.includes('Paired devices: 1 · Access code on'));
+  assert.equal(/remote control core/i.test(diag), false); assert.equal(/device\(s\)/i.test(diag), false);
+  tree = await h.click(btn(tree, 'Close'));
+  const he = createHarness({ lang: 'en-US' });
+  await he.mount();
+  markExternal(he.server, { configValues: { lanAccess: 'loopback', port: 18800 }, status: { lanAccess: 'auto' }, pendingFields: ['bind', 'port'], restartFields: ['bind', 'port'] });
+  let et = await he.focusWindow();
+  let etxt = text(et);
+  assert.ok(etxt.includes('Applying restarts the remote service; remote connections drop briefly; paired devices stay paired.'));
+  assert.ok(byClass(et, 'rc-pending-tag').some((n) => n.props.title === 'Takes effect after you apply changes'));
+  assert.equal(/remote control core/i.test(etxt), false);
+  et = await he.click(btn(et, 'Apply changes'));
+  etxt = text(byClass(et, 'rc-modal-fallback')[0]);
+  assert.ok(etxt.includes('Listen port 18765 → 18800: the remote service will restart; remote connections drop briefly; paired devices stay paired.'));
+  assert.equal(/remote control core/i.test(etxt), false);
+  const hu = createHarness({ config: null, lang: 'en-US' });
+  const ut = await hu.mount();
+  assert.ok(text(ut).includes('The remote service is out of date') && /remote control core/i.test(text(ut)) === false);
 });
