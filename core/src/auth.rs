@@ -6,7 +6,7 @@
 //! web UI, and the loopback-only admin surface. `handle_remote_request` is the single
 //! entry point every remote request goes through.
 
-use crate::config::{hash_secret, iso_from_ms, iso_now, now_ms, parse_iso_ms, random_b64url, safe_equal, Device};
+use crate::config::{hash_secret, iso_from_ms, iso_now, now_ms, parse_iso_ms, random_b64url, safe_equal, Config, Device};
 use crate::proxy::{proxy_http, proxy_ws};
 use crate::request::{
     append_token, client_ip, has_current_dsh_cookie, header_str, html_for_error, html_response,
@@ -99,8 +99,9 @@ pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
 }
 
 pub(crate) fn rotate_pair_token_and_save(app: &App) {
+    let snap = app.runtime_snapshot();
     let mut state = app.state.lock().unwrap();
-    rotate_pair_token(&app.config, &mut state);
+    rotate_pair_token(&snap.config, &mut state);
     save_state_file(app, &state);
 }
 
@@ -113,7 +114,7 @@ pub(crate) fn revoke_device(app: &App, id: &str) {
     }
 }
 
-pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap) -> Response<BoxBodyType> {
+pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> Response<BoxBodyType> {
     let ua = header_str(headers, "user-agent").chars().take(512).collect::<String>();
     let id = random_b64url(9);
     let secret = random_b64url(32);
@@ -129,10 +130,10 @@ pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap) -> Response<BoxBo
     {
         let mut state = app.state.lock().unwrap();
         state.devices.push(device);
-        rotate_pair_token(&app.config, &mut state);
+        rotate_pair_token(cfg, &mut state);
         save_state_file(app, &state);
     }
-    let seconds = app.config.device_max_age_days as u64 * 24 * 60 * 60;
+    let seconds = cfg.device_max_age_days as u64 * 24 * 60 * 60;
     let expires = (chrono::Utc::now() + chrono::Duration::seconds(seconds as i64))
         .format("%a, %d %b %Y %H:%M:%S GMT")
         .to_string();
@@ -285,66 +286,154 @@ pub(crate) async fn with_ticket(app: &Arc<App>, raw: &str, cookie: &str, force: 
     }
 }
 
+fn status_issues(
+    app: &App,
+    snap: &crate::config_store::RuntimeConfig,
+    host_running: bool,
+    addresses: &[Value],
+    config_state: &Value,
+) -> Vec<Value> {
+    let mut issues: Vec<Value> = Vec::new();
+    let disk_invalid = config_state.get("state").and_then(|v| v.as_str()) == Some("invalid");
+    if app.invalid_mode || disk_invalid {
+        issues.push(json!({"code": "config-invalid", "level": "error", "params": {}}));
+    }
+    issues.extend(app.startup_issues.iter().cloned());
+    if !app.invalid_mode && !snap.config.enabled {
+        issues.push(json!({"code": "disabled", "level": "error", "params": {}}));
+    }
+    if !app.invalid_mode && snap.config.access_code_enabled && snap.config.access_code.trim().is_empty() {
+        let reason = if app.writable.load(std::sync::atomic::Ordering::SeqCst) {
+            "no-code"
+        } else {
+            "read-only"
+        };
+        issues.push(json!({"code": "access-code-unavailable", "level": "warn", "params": {"reason": reason}}));
+    }
+    if host_running {
+        if addresses.is_empty() {
+            issues.push(json!({"code": "no-addresses", "level": "warn", "params": {}}));
+        }
+        for tunnel in &app.tunnels {
+            let status = tunnel.status();
+            let configured = status.get("configured").and_then(|v| v.as_bool()).unwrap_or(false);
+            let active = status.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+            if configured && !active {
+                let name = status.get("name").cloned().unwrap_or(Value::Null);
+                issues.push(json!({"code": "tunnel-stopped", "level": "warn", "params": {"name": name}}));
+            }
+        }
+        let tunnels_configured = app.tunnels.iter().any(|t| t.configured());
+        let has_public_origin =
+            !snap.config.public_base_urls.is_empty() || !snap.config.public_base_url.is_empty();
+        if tunnels_configured && !has_public_origin {
+            issues.push(json!({"code": "public-missing", "level": "warn", "params": {}}));
+        }
+    }
+    issues
+}
+
 pub(crate) fn status_value(app: &App) -> Value {
-    {
+    // Read the running snapshot and the disk summary under the config lock so
+    // /status never observes a half-applied write (new disk, old snapshot).
+    let (snap, config_state) = {
+        let _guard = app.config_lock.lock().unwrap();
+        let snap = app.runtime_snapshot();
+        let summary = crate::config_store::config_state_summary(app);
+        (snap, summary)
+    };
+    if !app.invalid_mode {
         let mut state = app.state.lock().unwrap();
         if state.pair_token.is_empty() || state.pair_expires_at <= now_ms() {
-            rotate_pair_token(&app.config, &mut state);
+            rotate_pair_token(&snap.config, &mut state);
             save_state_file(app, &state);
         }
     }
-    let state = app.state.lock().unwrap();
-    let token = state.pair_token.clone();
+    let (token, pair_expires_at, devices_json) = {
+        let state = app.state.lock().unwrap();
+        let mut devices: Vec<&Device> = state.devices.iter().collect();
+        devices.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let devices_json: Vec<Value> = devices
+            .iter()
+            .map(|d| {
+                json!({
+                    "id": d.id,
+                    "name": d.name,
+                    "createdAt": d.created_at,
+                    "lastSeenAt": d.last_seen_at,
+                })
+            })
+            .collect();
+        (state.pair_token.clone(), state.pair_expires_at, devices_json)
+    };
+    let host_running = app.running && snap.config.enabled && !app.invalid_mode;
     let mut addresses = Vec::new();
-    for entry in &app.public_entries {
-        let url = pair_url_for(app, &entry.base, &token);
-        addresses.push(json!({
-            "address": entry.host,
-            "kind": "public",
-            "label": entry.label,
-            "url": url,
-        }));
+    if host_running {
+        for entry in &snap.public_entries {
+            let url = pair_url_for(app, &entry.base, &token);
+            addresses.push(json!({
+                "address": entry.host,
+                "kind": "public",
+                "label": entry.label,
+                "url": url,
+            }));
+        }
+        for entry in &app.advertised {
+            addresses.push(json!({
+                "address": entry.address,
+                "kind": entry.kind,
+                "label": entry.label,
+                "url": lan_pair_url(app, &entry.address, &token),
+            }));
+        }
     }
-    for entry in &app.advertised {
-        addresses.push(json!({
-            "address": entry.address,
-            "kind": entry.kind,
-            "label": entry.label,
-            "url": lan_pair_url(app, &entry.address, &token),
-        }));
-    }
-    let mut devices: Vec<&Device> = state.devices.iter().collect();
-    devices.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-    let devices_json: Vec<Value> = devices
-        .iter()
-        .map(|d| json!({
-            "id": d.id,
-            "name": d.name,
-            "createdAt": d.created_at,
-            "lastSeenAt": d.last_seen_at,
-        }))
-        .collect();
+    let requested_port = snap.config.port;
+    let effective_port = if host_running { app.bound_port } else { 0 };
+    let port_fallback = host_running && requested_port != 0 && effective_port != requested_port;
+    let allow_public = snap.config.allow_public_access_code;
+    let access_code_usable = snap.config.access_code_enabled
+        && !snap.config.access_code.trim().is_empty()
+        && host_running
+        && addresses.iter().any(|a| {
+            let kind = a.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            kind != "public" || allow_public
+        });
+    let access_code_public = allow_public && !snap.public_entries.is_empty();
+    let issues = status_issues(app, &snap, host_running, &addresses, &config_state);
     let mut errors = app.errors.clone();
-    if !app.config.enabled {
+    if app.invalid_mode {
+        errors.insert(0, "配置文件无法解析，已进入仅本机安全模式".to_string());
+    } else if !snap.config.enabled {
         errors.insert(0, "插件在配置中已禁用（enabled=false）".to_string());
-    }
-    if app.config.enabled && addresses.is_empty() {
+    } else if host_running && addresses.is_empty() {
         errors.push("没有找到可访问的地址（请检查 bind / 网络接口）".to_string());
     }
-    let running = app.running && app.config.enabled;
+    // Take the power snapshot last, without holding state or config locks.
+    let keep_awake = crate::power::status_json(&app.power);
     json!({
-        "version": "3.6.2",
-        "running": running,
-        "enabled": app.config.enabled,
+        "version": env!("CARGO_PKG_VERSION"),
+        "running": host_running,
+        "enabled": snap.config.enabled,
         "upstream": app.upstream.origin,
-        "port": if app.bound_port != 0 { app.bound_port } else { app.config.port },
-        "pairExpiresAt": iso_from_ms(state.pair_expires_at),
-        "accessCodeEnabled": app.config.access_code_enabled,
-        "accessCode": if app.config.access_code_enabled { app.config.access_code.clone() } else { String::new() },
+        "upstreamSource": app.upstream_source,
+        "port": if host_running { effective_port } else { requested_port },
+        "requestedPort": requested_port,
+        "effectivePort": effective_port,
+        "portFallback": port_fallback,
+        "lanAccess": crate::config_store::lan_access(&snap.config),
+        "deviceMaxAgeDays": snap.config.device_max_age_days,
+        "pairExpiresAt": iso_from_ms(pair_expires_at),
+        "accessCodeEnabled": snap.config.access_code_enabled,
+        "accessCode": if snap.config.access_code_enabled { snap.config.access_code.clone() } else { String::new() },
+        "accessCodeUsable": access_code_usable,
+        "accessCodePublic": access_code_public,
+        "allowPublicAccessCode": allow_public,
         "addresses": addresses,
         "devices": devices_json,
         "warnings": app.warnings,
         "errors": errors,
+        "issues": issues,
+        "configState": config_state,
         "configPath": app.config_path.to_string_lossy(),
         "statePath": app.state_path.to_string_lossy(),
         "adminPath": format!("{NS}/admin"),
@@ -354,8 +443,27 @@ pub(crate) fn status_value(app: &App) -> Value {
             "parentPid": std::process::id(), "spawnCount": 0, "lastExit": null, "lastError": ""
         })),
         "tunnels": app.tunnels.iter().map(|t| t.status()).collect::<Vec<_>>(),
-        "keepAwake": crate::power::status_json(&app.power),
+        "keepAwake": keep_awake,
     })
+}
+
+async fn read_admin_body(req: Request<Incoming>, limit: usize) -> Result<Vec<u8>, Response<BoxBodyType>> {
+    let (_parts, body) = req.into_parts();
+    match Limited::new(body, limit).collect().await {
+        Ok(collected) => Ok(collected.to_bytes().to_vec()),
+        Err(_) => {
+            let (_, value) = crate::config_api::api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload-too-large",
+                "请求体过大",
+                None,
+                None,
+                None,
+                None,
+            );
+            Err(json_response(StatusCode::PAYLOAD_TOO_LARGE, &value))
+        }
+    }
 }
 
 pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBodyType> {
@@ -367,8 +475,35 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
     let path = req.uri().path().to_string();
     match (method, path.as_str()) {
         (Method::GET, "/status") => json_response(StatusCode::OK, &status_value(&app)),
+        (Method::GET, "/config") => {
+            let (status, value) = crate::config_api::get_config(&app);
+            json_response(status, &value)
+        }
+        (Method::POST, "/config") => match read_admin_body(req, crate::config_store::MAX_CONFIG_BODY).await {
+            Ok(bytes) => {
+                let (status, value) = crate::config_api::post_config(&app, &bytes);
+                json_response(status, &value)
+            }
+            Err(res) => res,
+        },
+        (Method::POST, "/config/apply") => match read_admin_body(req, crate::config_store::MAX_CONFIG_BODY).await {
+            Ok(bytes) => {
+                let (status, value) = crate::config_api::post_config_apply(&app, &bytes);
+                json_response(status, &value)
+            }
+            Err(res) => res,
+        },
+        (Method::POST, "/access-code") => match read_admin_body(req, crate::config_store::MAX_CONFIG_BODY).await {
+            Ok(bytes) => {
+                let (status, value) = crate::config_api::post_access_code(&app, &bytes);
+                json_response(status, &value)
+            }
+            Err(res) => res,
+        },
         (Method::POST, "/refresh") => {
+            let _guard = app.config_lock.lock().unwrap();
             rotate_pair_token_and_save(&app);
+            drop(_guard);
             json_response(StatusCode::OK, &status_value(&app))
         }
         (Method::POST, "/revoke") => {
@@ -382,7 +517,10 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
             if id.is_empty() {
                 return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-id"}));
             }
-            revoke_device(&app, id);
+            {
+                let _guard = app.config_lock.lock().unwrap();
+                revoke_device(&app, id);
+            }
             json_response(StatusCode::OK, &status_value(&app))
         }
         (Method::POST, "/keep-awake") => {
@@ -396,11 +534,12 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
                 Some(v) => v,
                 None => return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-enabled"})),
             };
-            match app.power.set_keep_awake(enabled) {
+            match app.set_keep_awake(enabled) {
                 Ok(()) => json_response(StatusCode::OK, &status_value(&app)),
                 Err(err) => {
                     let status = match err {
                         crate::power::PowerError::Unsupported => StatusCode::NOT_IMPLEMENTED,
+                        crate::power::PowerError::InvalidConfig => StatusCode::UNPROCESSABLE_ENTITY,
                         _ => StatusCode::INTERNAL_SERVER_ERROR,
                     };
                     let snap = app.power.snapshot();
@@ -416,12 +555,25 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
         (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/keep-awake") => {
             json_response(StatusCode::METHOD_NOT_ALLOWED, &json!({"error": "method-not-allowed"}))
         }
+        (_, "/config") | (_, "/config/apply") | (_, "/access-code") => {
+            let (status, value) = crate::config_api::api_error(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "method-not-allowed",
+                "Method Not Allowed",
+                None,
+                None,
+                None,
+                None,
+            );
+            json_response(status, &value)
+        }
         _ => json_response(StatusCode::NOT_FOUND, &json!({"error": "not-found"})),
     }
 }
 
 pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: Option<&str>, locked: bool, status: StatusCode) -> Response<BoxBodyType> {
-    let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, headers, peer);
+    let snap = app.runtime_snapshot();
+    let (access_code_enabled, public_only) = pair_page_options(&snap.public_entries, &snap.config, headers, peer);
     let lang = if header_str(headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en") {
         "en"
     } else {
@@ -460,6 +612,9 @@ pub(crate) fn parse_pair_body(content_type: &str, body: &[u8]) -> (String, Strin
 
 pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
+    // One snapshot for the whole pairing request: the public-entry gate and
+    // the access-code check must never mix two config versions.
+    let snap = app.runtime_snapshot();
     // Already-paired browsers clicking an old pair link go straight to the app.
     if authenticate(&app, req.headers()).is_some() {
         return redirect("/", &[]);
@@ -481,7 +636,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
                 false,
             );
         }
-        return complete_pairing(&app, req.headers());
+        return complete_pairing(&app, req.headers(), &snap.config);
     }
     if method != Method::POST {
         let mut res = text_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
@@ -514,10 +669,10 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
         }
         let ip = client_ip(&headers, peer);
         app.failures.lock().unwrap().remove(&ip);
-        return complete_pairing(&app, &headers);
+            return complete_pairing(&app, &headers, &snap.config);
     }
 
-    let (access_code_enabled, public_only) = pair_page_options(&app.public_entries, &app.config, &headers, peer);
+    let (access_code_enabled, public_only) = pair_page_options(&snap.public_entries, &snap.config, &headers, peer);
     let ip = client_ip(&headers, peer);
     if locked_until(&app, &ip).is_some() {
         return pair_page_response(
@@ -529,7 +684,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
             StatusCode::TOO_MANY_REQUESTS,
         );
     }
-    if !app.config.access_code_enabled {
+    if !snap.config.access_code_enabled {
         return html_response(
             StatusCode::FORBIDDEN,
             html_for_error(
@@ -551,7 +706,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
             false,
         );
     }
-    if code.is_empty() || !safe_equal(&code, &app.config.access_code) {
+    if code.is_empty() || !safe_equal(&code, &snap.config.access_code) {
         let entry = record_pin_failure(&app, &ip);
         let locked = entry.until_ms > now_ms();
         let message = if locked {
@@ -571,7 +726,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
         return html_response(StatusCode::UNAUTHORIZED, pair_page(&opts), true);
     }
     app.failures.lock().unwrap().remove(&ip);
-    complete_pairing(&app, &headers)
+    complete_pairing(&app, &headers, &snap.config)
 }
 
 /// Unauthenticated route handling (pairing pages / 401). Returns None when the
@@ -603,7 +758,7 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
                     false,
                 );
             }
-            return complete_pairing(&app, req.headers());
+            return complete_pairing(&app, req.headers(), &app.runtime_snapshot().config);
         }
         return pair_page_response(&app, req.headers(), peer, None, false, StatusCode::OK);
     }
@@ -641,4 +796,311 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
         return proxy_ws(req, app).await;
     }
     proxy_http(req, app).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{temp_dir, test_app};
+    use crate::AddrEntry;
+
+    fn cfg() -> Config {
+        let mut c = Config::default().normalize();
+        c.access_code = "123456".to_string();
+        c
+    }
+
+    #[test]
+    fn status_keeps_legacy_fields_and_adds_derived_ones() {
+        let dir = temp_dir("status-legacy");
+        let mut app = test_app(&dir, cfg(), None);
+        {
+            let m = Arc::get_mut(&mut app).unwrap();
+            m.advertised = vec![AddrEntry {
+                address: "192.168.1.10".into(),
+                kind: "lan".into(),
+                label: "局域网 · WLAN".into(),
+            }];
+        }
+        let status = status_value(&app);
+        // Legacy fields.
+        assert_eq!(status["running"], true);
+        assert_eq!(status["enabled"], true);
+        assert_eq!(status["upstream"], "http://127.0.0.1:5433");
+        assert_eq!(status["port"], 18765);
+        assert!(status["pairExpiresAt"].is_string());
+        assert_eq!(status["accessCodeEnabled"], true);
+        assert_eq!(status["accessCode"], "123456");
+        assert_eq!(status["addresses"].as_array().unwrap().len(), 1);
+        assert!(status["addresses"][0]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("http://192.168.1.10:18765/__remote_control__/pair#t="));
+        assert!(status["devices"].is_array());
+        assert!(status["warnings"].is_array());
+        assert!(status["errors"].is_array());
+        assert_eq!(
+            status["configPath"].as_str().unwrap(),
+            app.config_path.to_string_lossy()
+        );
+        assert_eq!(status["statePath"].as_str().unwrap(), app.state_path.to_string_lossy());
+        assert_eq!(status["adminPath"], "/__remote_control__/admin");
+        assert!(status["tunnel"].is_object());
+        assert!(status["tunnels"].is_array());
+        assert!(status["keepAwake"].is_object());
+        assert_eq!(status["keepAwake"]["supported"], true);
+        // New fields.
+        assert_eq!(status["upstreamSource"], "env");
+        assert_eq!(status["requestedPort"], 18765);
+        assert_eq!(status["effectivePort"], 18765);
+        assert_eq!(status["portFallback"], false);
+        assert_eq!(status["allowPublicAccessCode"], false);
+        assert_eq!(status["accessCodeUsable"], true);
+        assert_eq!(status["accessCodePublic"], false);
+        assert_eq!(status["issues"], json!([]));
+        assert_eq!(status["configState"]["state"], "in-sync");
+        assert_eq!(status["configState"]["pendingFields"], json!([]));
+        assert_eq!(status["configState"]["writable"], true);
+        assert_eq!(status["configState"]["parseError"], Value::Null);
+        let rev = status["configState"]["revision"].as_str().unwrap();
+        assert!(rev.starts_with("sha256:"));
+        assert!(status["configState"]["mtimeMs"].is_number());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn status_reports_port_fallback_and_empty_addresses_when_disabled() {
+        let dir = temp_dir("status-port");
+        let mut app = test_app(&dir, cfg(), None);
+        {
+            let m = Arc::get_mut(&mut app).unwrap();
+            m.bound_port = 18999;
+            m.advertised = vec![AddrEntry {
+                address: "192.168.1.10".into(),
+                kind: "lan".into(),
+                label: "局域网 · WLAN".into(),
+            }];
+        }
+        let status = status_value(&app);
+        assert_eq!(status["requestedPort"], 18765);
+        assert_eq!(status["effectivePort"], 18999);
+        assert_eq!(status["portFallback"], true);
+        assert_eq!(status["port"], 18999, "running status.port is the effective port");
+        assert!(status["addresses"][0]["url"].as_str().unwrap().contains(":18999/"));
+
+        // enabled=false: no addresses, no port-0 pseudo entries, disabled issue.
+        {
+            let mut rt = app.runtime.write().unwrap();
+            rt.config.enabled = false;
+            rt.public_entries = crate::request::build_public_entries(&rt.config);
+        }
+        let status = status_value(&app);
+        assert_eq!(status["running"], false);
+        assert_eq!(status["enabled"], false);
+        assert_eq!(status["addresses"], json!([]));
+        assert_eq!(status["port"], 18765, "not running → status.port is the requested port");
+        assert_eq!(status["effectivePort"], 0);
+        assert_eq!(status["portFallback"], false);
+        assert_eq!(status["accessCodeUsable"], false);
+        let issues = status["issues"].as_array().unwrap();
+        assert!(issues.iter().any(|i| i["code"] == "disabled"));
+        assert!(status["errors"][0].as_str().unwrap().contains("enabled=false"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn status_access_code_live_combinations() {
+        let dir = temp_dir("status-access");
+        let mut c = cfg();
+        c.public_base_urls = vec!["https://pub.example.test".into()];
+        let mut app = test_app(&dir, c, None);
+        // Public entry only, public access code not allowed → not usable.
+        let status = status_value(&app);
+        assert_eq!(status["addresses"].as_array().unwrap().len(), 1);
+        assert_eq!(status["addresses"][0]["kind"], "public");
+        assert_eq!(status["accessCodeUsable"], false);
+        assert_eq!(status["accessCodePublic"], false);
+        assert!(!status["errors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e.as_str().unwrap().contains("没有找到可访问的地址")));
+
+        // Allowing the code on public entries makes it usable and public.
+        {
+            let mut rt = app.runtime.write().unwrap();
+            rt.config.allow_public_access_code = true;
+        }
+        let status = status_value(&app);
+        assert_eq!(status["allowPublicAccessCode"], true);
+        assert_eq!(status["accessCodeUsable"], true);
+        assert_eq!(status["accessCodePublic"], true);
+
+        // Disabling code login wins over everything.
+        {
+            let mut rt = app.runtime.write().unwrap();
+            rt.config.access_code_enabled = false;
+        }
+        let status = status_value(&app);
+        assert_eq!(status["accessCode"], "");
+        assert_eq!(status["accessCodeUsable"], false);
+
+        // LAN entry + code enabled + public code off → usable, not public.
+        {
+            let mut rt = app.runtime.write().unwrap();
+            rt.config.access_code_enabled = true;
+            rt.config.allow_public_access_code = false;
+        }
+        Arc::get_mut(&mut app).unwrap().advertised = vec![AddrEntry {
+            address: "192.168.1.10".into(),
+            kind: "lan".into(),
+            label: "局域网".into(),
+        }];
+        let status = status_value(&app);
+        assert_eq!(status["addresses"].as_array().unwrap().len(), 2);
+        assert_eq!(status["accessCodeUsable"], true);
+        assert_eq!(status["accessCodePublic"], false);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn status_rotates_expired_token_when_healthy_but_safe_mode_writes_nothing() {
+        let dir = temp_dir("status-token");
+        let app = test_app(&dir, cfg(), None);
+        {
+            let mut st = app.state.lock().unwrap();
+            st.pair_token.clear();
+            st.pair_expires_at = 0;
+        }
+        let _ = status_value(&app);
+        assert!(!app.state.lock().unwrap().pair_token.is_empty(), "expired token rotates on /status");
+        assert!(app.state_path.exists());
+
+        // Safe mode (whole-document invalid at startup): no rotation, no writes.
+        let dir2 = temp_dir("status-token-safe");
+        let raw = b"{\n  \"config\": {\n    \"port\": 18765,\n  }\n}\n";
+        let mut safe = test_app(&dir2, Config::default().normalize(), Some(raw));
+        {
+            let m = Arc::get_mut(&mut safe).unwrap();
+            m.invalid_mode = true;
+            m.running = false;
+            m.bound_port = 0;
+            m.state.lock().unwrap().pair_token.clear();
+            m.state.lock().unwrap().pair_expires_at = 0;
+        }
+        let status = status_value(&safe);
+        assert_eq!(status["running"], false);
+        assert_eq!(status["addresses"], json!([]));
+        assert_eq!(status["effectivePort"], 0);
+        assert_eq!(status["portFallback"], false);
+        assert_eq!(status["accessCode"], "");
+        assert_eq!(status["accessCodeUsable"], false);
+        assert_eq!(status["configState"]["state"], "invalid");
+        assert!(status["configState"]["parseError"]["line"].as_u64().unwrap() >= 1);
+        assert!(status["issues"].as_array().unwrap().iter().any(|i| i["code"] == "config-invalid"));
+        assert!(status["errors"][0].as_str().unwrap().contains("安全模式"));
+        assert!(safe.state.lock().unwrap().pair_token.is_empty(), "safe mode must not rotate the pair token");
+        assert!(!safe.state_path.exists(), "safe mode must not write state");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir2).ok();
+    }
+
+    #[test]
+    fn status_issues_cover_listen_failure_and_tunnel_state() {
+        let dir = temp_dir("status-issues");
+        let mut app = test_app(&dir, cfg(), None);
+        {
+            let m = Arc::get_mut(&mut app).unwrap();
+            m.startup_issues = vec![json!({"code": "listen-failed", "level": "error", "params": {}})];
+        }
+        let status = status_value(&app);
+        assert!(status["issues"].as_array().unwrap().iter().any(|i| i["code"] == "listen-failed"));
+
+        // Configured tunnel that is not active → tunnel-stopped + public-missing.
+        let config_path = app.config_path.clone();
+        Arc::get_mut(&mut app).unwrap().tunnels = vec![crate::tunnel::TunnelManager::new(
+            "primary",
+            "C:\\definitely\\missing\\tunnel.ps1".to_string(),
+            String::new(),
+            18765,
+            config_path,
+        )];
+        let status = status_value(&app);
+        let issues = status["issues"].as_array().unwrap();
+        assert!(issues
+            .iter()
+            .any(|i| i["code"] == "tunnel-stopped" && i["params"]["name"] == "primary"));
+        assert!(issues.iter().any(|i| i["code"] == "public-missing"));
+        assert_eq!(status["tunnels"].as_array().unwrap().len(), 1);
+        assert_eq!(status["tunnels"][0]["configured"], true);
+        assert_eq!(status["tunnels"][0]["active"], false);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn runtime_invalid_config_reports_config_invalid_issue() {
+        let dir = temp_dir("status-runtime-invalid");
+        let app = test_app(&dir, cfg(), None);
+        std::fs::write(&app.config_path, "{\n  \"config\": {\n    \"port\": 18765,\n  }\n}\n").unwrap();
+        let status = status_value(&app);
+        assert_eq!(status["configState"]["state"], "invalid");
+        assert_eq!(status["configState"]["safeMode"], false);
+        assert!(status["configState"]["parseError"]["line"].as_u64().unwrap() >= 1);
+        let issues = status["issues"].as_array().unwrap();
+        assert!(issues.iter().any(|i| i["code"] == "config-invalid"), "{issues:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn readonly_empty_access_code_reports_unavailable_issue() {
+        let dir = temp_dir("status-ro-code");
+        let mut c = cfg();
+        c.access_code.clear();
+        let app = test_app(&dir, c, None);
+        app.writable.store(false, std::sync::atomic::Ordering::SeqCst);
+        let status = status_value(&app);
+        assert_eq!(status["accessCode"], "");
+        assert_eq!(status["accessCodeUsable"], false);
+        let issues = status["issues"].as_array().unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i["code"] == "access-code-unavailable" && i["params"]["reason"] == "read-only"),
+            "{issues:?}"
+        );
+        app.writable.store(true, std::sync::atomic::Ordering::SeqCst);
+        let status = status_value(&app);
+        let issues = status["issues"].as_array().unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i["code"] == "access-code-unavailable" && i["params"]["reason"] == "no-code"),
+            "{issues:?}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn safe_mode_refresh_and_revoke_do_not_write_state() {
+        let dir = temp_dir("status-safe-state");
+        let mut app = test_app(&dir, cfg(), None);
+        {
+            let m = Arc::get_mut(&mut app).unwrap();
+            m.invalid_mode = true;
+            m.running = false;
+            m.bound_port = 0;
+            m.state.lock().unwrap().pair_token.clear();
+            m.state.lock().unwrap().pair_expires_at = 0;
+        }
+        rotate_pair_token_and_save(&app);
+        assert!(
+            !app.state.lock().unwrap().pair_token.is_empty(),
+            "in-memory rotation still happens"
+        );
+        revoke_device(&app, "no-such-device");
+        let state = app.state.lock().unwrap().clone();
+        crate::state::save_state_file(&app, &state);
+        assert!(!app.state_path.exists(), "safe mode must not write the state file");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

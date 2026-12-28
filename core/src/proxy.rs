@@ -37,6 +37,9 @@ pub(crate) async fn connect_upstream(app: &Arc<App>) -> std::io::Result<TcpStrea
 
 pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
+    // One snapshot per request so the sliding cookie refresh always uses one
+    // applied `deviceMaxAgeDays` value.
+    let snap = app.runtime_snapshot();
     let (parts, body) = req.into_parts();
     let raw_path = parts
         .uri
@@ -197,7 +200,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
         out_headers.append(name.clone(), value.clone());
     }
     if navigation || parts.uri.path().starts_with("/api/") {
-        if let Some(cookie_header) = refresh_device_cookie(&headers, app.config.device_max_age_days) {
+        if let Some(cookie_header) = refresh_device_cookie(&headers, snap.config.device_max_age_days) {
             if let Ok(v) = HeaderValue::from_str(&cookie_header) {
                 out_headers.append(SET_COOKIE, v);
             }
@@ -412,4 +415,3 @@ pub(crate) async fn proxy_ws(mut req: Request<Incoming>, app: Arc<App>) -> Respo
     *res.headers_mut() = out_headers;
     res
 }
-

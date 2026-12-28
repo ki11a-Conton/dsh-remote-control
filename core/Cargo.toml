@@ -25,6 +25,7 @@ url = "2"
 # GNU import-lib generator (dlltool) cannot write under a Unicode workspace path.
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
     "Win32_System_Power",
     "Win32_System_SystemServices",

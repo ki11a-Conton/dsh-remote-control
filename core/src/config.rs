@@ -5,14 +5,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
 pub const DEFAULT_PORT: u16 = 18765;
 pub const DEFAULT_DEVICE_MAX_AGE_DAYS: u32 = 30;
 pub const PAIR_TTL_MINUTES: u32 = 30;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub enabled: bool,
@@ -43,7 +43,7 @@ pub struct Config {
     pub keep_awake: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TunnelConfig {
     pub name: String,
@@ -76,7 +76,7 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn normalize(mut self, fallback_upstream: &str) -> Self {
+    pub fn normalize(mut self) -> Self {
         if !(1..=10080).contains(&self.pair_ttl_minutes) {
             self.pair_ttl_minutes = PAIR_TTL_MINUTES;
         }
@@ -99,9 +99,8 @@ impl Config {
         self.bind = bind;
         self.access_code = self.access_code.trim().chars().take(64).collect();
         self.upstream = self.upstream.trim().to_string();
-        if self.upstream.is_empty() {
-            self.upstream = fallback_upstream.trim().to_string();
-        }
+        // `DSH_REMOTE_UPSTREAM` is an environment fact, never merged into the
+        // persisted value: `effective_upstream()` resolves it at runtime only.
         self.public_base_url = normalize_public_base_url(&self.public_base_url).unwrap_or_default();
         let mut urls: Vec<String> = Vec::new();
         for raw in &self.public_base_urls {
@@ -131,14 +130,7 @@ impl Config {
         self.tunnels = tunnels;
         let mut labels = std::collections::HashMap::new();
         for (key, value) in std::mem::take(&mut self.public_labels) {
-            let host = key
-                .trim()
-                .trim_start_matches("*.")
-                .trim_end_matches('.')
-                .to_lowercase()
-                .chars()
-                .take(253)
-                .collect::<String>();
+            let host = normalize_public_label_key(&key);
             let label: String = value.trim().chars().take(64).collect();
             if !host.is_empty() && !label.is_empty() {
                 labels.insert(host, label);
@@ -147,6 +139,31 @@ impl Config {
         self.public_labels = labels;
         self
     }
+
+    /// The upstream actually used for proxying and where it came from:
+    /// an explicit file value wins, then `DSH_REMOTE_UPSTREAM`, else default.
+    pub fn effective_upstream(&self, env_fallback: &str) -> (String, &'static str) {
+        let env = env_fallback.trim();
+        if !self.upstream.trim().is_empty() {
+            (self.upstream.trim().to_string(), "config")
+        } else if !env.is_empty() {
+            (env.to_string(), "env")
+        } else {
+            (String::new(), "default")
+        }
+    }
+}
+
+/// Canonical key for `publicLabels`: trimmed, leading `*.` and trailing dots
+/// stripped, lowercased and capped at 253 characters.
+pub fn normalize_public_label_key(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches("*.")
+        .trim_end_matches('.')
+        .to_lowercase()
+        .chars()
+        .take(253)
+        .collect()
 }
 
 /// Public origins are reduced to scheme://host[:port]; paths/query/fragment are ignored.
@@ -246,93 +263,125 @@ pub fn safe_equal(a: &str, b: &str) -> bool {
 }
 
 pub fn write_atomic(path: &Path, content: &str) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_file_name(format!(
-        ".{}.tmp-{}-{}",
-        path.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+    write_atomic_bytes(path, content.as_bytes())
+}
+
+/// Atomic replacement used by every persisted file (config, state, status,
+/// keep-awake override): temp file in the same directory, fsync, then replace.
+/// Unix uses rename + fsync of the directory; Windows uses ReplaceFileW /
+/// MoveFileExW and retries a few times to ride out transient sharing
+/// violations (antivirus/indexer) before falling back to remove + rename.
+pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = parent.join(format!(
+        ".{name}.tmp-{}-{}",
         std::process::id(),
-        random_b64url(4).replace(['-', '_'], "x")
+        random_b64url(5).replace(['-', '_'], "x")
     ));
-    fs::write(&tmp, content)?;
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = fs::remove_file(path);
-            let result = fs::rename(&tmp, path);
-            if result.is_err() {
-                let _ = fs::remove_file(&tmp);
+    let written = (|| -> io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(err) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    let mut last_err: Option<io::Error> = None;
+    for attempt in 0..3u64 {
+        match replace_path(&tmp, path) {
+            Ok(()) => {
+                sync_parent_dir(parent);
+                return Ok(());
             }
-            result
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    // Last resort for a target that stays locked: remove + rename. Callers
+    // writing a config hold a `.bak-<ts>` copy, so no data is lost here.
+    let fallback = (|| -> io::Result<()> {
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        fs::rename(&tmp, path)
+    })();
+    match fallback {
+        Ok(()) => {
+            sync_parent_dir(parent);
+            Ok(())
+        }
+        Err(fallback_err) => {
+            let _ = fs::remove_file(&tmp);
+            Err(last_err.unwrap_or(fallback_err))
         }
     }
 }
 
-/// Merge `keepAwake` into an already parsed config document, preserving every
-/// other field, unknown keys and the `version` / `updatedAt` bookkeeping.
-/// Old flat documents (config fields at the top level) are wrapped into the
-/// nested form written at startup. Legacy aliases already in the flat file
-/// (for example `hkTunnelScript`) win over canonical fallback names so the
-/// result never carries both spellings of one setting: serde would reject the
-/// duplicate field on the next start and silently reset the whole config.
-pub fn apply_keep_awake(root: &mut Value, enabled: bool, fallback: &Config) -> Value {
-    if !root.is_object() {
-        *root = serde_json::json!({});
-    }
-    let obj = root.as_object_mut().unwrap();
-    let nested = obj.get("config").map(|v| v.is_object()).unwrap_or(false);
-    if nested {
-        let cfg = obj.get_mut("config").unwrap().as_object_mut().unwrap();
-        cfg.insert("keepAwake".to_string(), Value::Bool(enabled));
-    } else {
-        // An old flat document: its keys are the config fields. Fill fields
-        // the file does not mention from the in-memory config (so absent
-        // values keep their effective defaults), letting the file's own keys
-        // win. A legacy alias in the file suppresses its canonical fallback.
-        let mut file: serde_json::Map<String, Value> = serde_json::Map::new();
-        obj.remove("config");
-        for (k, v) in std::mem::take(obj) {
-            if k != "version" && k != "updatedAt" {
-                file.insert(k, v);
-            }
-        }
-        let mut cfg = fallback
-            .serialize_for_fallback()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        // Legacy aliases map to the canonical key they deserialize into.
-        for (alias, canonical) in FLAT_ALIASES {
-            if file.contains_key(*alias) {
-                cfg.remove(*canonical);
-            }
-        }
-        for (k, v) in file {
-            cfg.insert(k, v);
-        }
-        cfg.insert("keepAwake".to_string(), Value::Bool(enabled));
-        obj.insert("version".to_string(), serde_json::json!(1));
-        obj.insert("updatedAt".to_string(), serde_json::json!(iso_now()));
-        obj.insert("config".to_string(), Value::Object(cfg));
-    }
-    obj.insert("updatedAt".to_string(), serde_json::json!(iso_now()));
-    if !obj.contains_key("version") {
-        obj.insert("version".to_string(), serde_json::json!(1));
-    }
-    root.clone()
+#[cfg(not(windows))]
+fn replace_path(tmp: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(tmp, path)
 }
 
-/// The only legacy field aliases Config still accepts (see its serde
-/// attributes). Each entry is `(old name, canonical name)`.
-const FLAT_ALIASES: &[(&str, &str)] = &[("hkTunnelScript", "tunnelScript"), ("hkTunnelPwsh", "tunnelPwsh")];
-
-impl Config {
-    /// A plain JSON object of this config, used only as the fallback seed
-    /// when an old flat config document has to be rewritten.
-    fn serialize_for_fallback(&self) -> Option<Value> {
-        serde_json::to_value(self).ok()
+#[cfg(windows)]
+fn replace_path(tmp: &Path, path: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::GetLastError;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, ReplaceFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, REPLACEFILE_WRITE_THROUGH,
+    };
+    fn wide(p: &Path) -> Vec<u16> {
+        p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let target = wide(path);
+    let temp = wide(tmp);
+    unsafe {
+        if path.exists()
+            && ReplaceFileW(
+                target.as_ptr(),
+                temp.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_WRITE_THROUGH,
+                std::ptr::null(),
+                std::ptr::null(),
+            ) != 0
+        {
+            return Ok(());
+        }
+        if MoveFileExW(
+            temp.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        ) != 0
+        {
+            return Ok(());
+        }
+        Err(io::Error::from_raw_os_error(GetLastError() as i32))
     }
 }
+
+#[cfg(not(windows))]
+fn sync_parent_dir(parent: &Path) {
+    if let Ok(dir) = fs::File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(windows)]
+fn sync_parent_dir(_parent: &Path) {}
 
 /// Persist a keepAwake toggle: re-read the file so edits made after startup
 /// survive, patch only this field, and write atomically. If the file cannot
@@ -345,31 +394,8 @@ impl Config {
 /// config file cannot be written, the intent is stored in `override_path`
 /// inside that writable data directory instead; `main` applies it on top of
 /// the config at startup. A later successful config write removes the override.
-pub fn persist_keep_awake(path: &Path, override_path: &Path, fallback: &Config, enabled: bool) -> Result<(), String> {
-    persist_keep_awake_with(path, override_path, fallback, enabled, write_atomic)
-}
-
-fn persist_keep_awake_with<F>(path: &Path, override_path: &Path, fallback: &Config, enabled: bool, write: F) -> Result<(), String>
-where
-    F: Fn(&Path, &str) -> io::Result<()>,
-{
-    let text = fs::read_to_string(path).map_err(|e| format!("read config: {e}"))?;
-    // Tolerate the BOM Windows Notepad writes; everything else must parse.
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let mut root: Value = serde_json::from_str(text).map_err(|e| format!("parse config: {e}"))?;
-    if !root.is_object() {
-        return Err("config root is not a JSON object".to_string());
-    }
-    let merged = apply_keep_awake(&mut root, enabled, fallback);
-    let text = format!("{}\n", serde_json::to_string_pretty(&merged).map_err(|e| e.to_string())?);
-    match write(path, &text) {
-        Ok(()) => {
-            let _ = fs::remove_file(override_path);
-            Ok(())
-        }
-        Err(err) => write_keep_awake_override(override_path, enabled)
-            .map_err(|override_err| format!("write config: {err}; write override: {override_err}")),
-    }
+pub fn persist_keep_awake(path: &Path, override_path: &Path, _fallback: &Config, enabled: bool) -> Result<(), String> {
+    crate::config_store::persist_keep_awake_standalone(path, override_path, enabled).map_err(|e| e.to_string())
 }
 
 /// Name of the writable-data-dir file holding the keepAwake toggle when the
@@ -385,7 +411,7 @@ pub fn read_keep_awake_override(path: &Path) -> Option<bool> {
     value.get("enabled").and_then(|v| v.as_bool())
 }
 
-fn write_keep_awake_override(path: &Path, enabled: bool) -> io::Result<()> {
+pub(crate) fn write_keep_awake_override(path: &Path, enabled: bool) -> io::Result<()> {
     let body = serde_json::json!({ "enabled": enabled });
     write_atomic(path, &format!("{body}\n"))
 }
@@ -420,12 +446,23 @@ mod tests {
             tunnel_pwsh: "  C:\\Program Files\\PowerShell\\7\\pwsh.exe  ".into(),
             ..Config::default()
         }
-        .normalize("http://127.0.0.1:5173");
+        .normalize();
         assert_eq!(c.pair_ttl_minutes, 30);
         assert_eq!(c.device_max_age_days, 30);
         assert_eq!(c.public_base_url, "https://dsh.example.test");
         assert_eq!(c.public_base_urls, vec!["https://remote.example.test".to_string()]);
-        assert_eq!(c.upstream, "http://127.0.0.1:5173");
+        // The env fallback is never merged into the persisted value.
+        assert_eq!(c.upstream, "");
+        assert_eq!(
+            c.effective_upstream(" http://127.0.0.1:5173 "),
+            ("http://127.0.0.1:5173".to_string(), "env")
+        );
+        let with_explicit = Config { upstream: " http://127.0.0.1:9999 ".into(), ..Config::default() }.normalize();
+        assert_eq!(
+            with_explicit.effective_upstream("http://127.0.0.1:5173"),
+            ("http://127.0.0.1:9999".to_string(), "config")
+        );
+        assert_eq!(Config::default().effective_upstream("  "), (String::new(), "default"));
         assert_eq!(c.access_code, "123456");
         assert_eq!(c.tunnel_script, "C:\\scripts\\start-tunnel.ps1");
         assert_eq!(c.tunnel_pwsh, "C:\\Program Files\\PowerShell\\7\\pwsh.exe");
@@ -439,7 +476,7 @@ mod tests {
             "hkTunnelPwsh": " C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe ",
         }))
         .unwrap()
-        .normalize("");
+        .normalize();
         assert_eq!(legacy.tunnel_script, "C:\\old\\start-tunnel.ps1");
         assert_eq!(legacy.tunnel_pwsh, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
 
@@ -474,7 +511,7 @@ mod tests {
             }
         }))
         .unwrap()
-        .normalize("");
+        .normalize();
         assert_eq!(c.tunnels.len(), 2);
         assert_eq!(c.tunnels[0].name, "cloudflare");
         assert_eq!(c.tunnels[0].script, "C:\\scripts\\start-cf.ps1");
@@ -509,43 +546,6 @@ mod tests {
     }
 
     #[test]
-    fn apply_keep_awake_preserves_nested_fields() {
-        let mut root = serde_json::json!({
-            "version": 1,
-            "customTop": "keep me",
-            "config": {
-                "port": 18765,
-                "accessCode": "123456",
-                "futureField": [1, 2],
-                "keepAwake": false
-            }
-        });
-        let cfg = Config::default();
-        let out = apply_keep_awake(&mut root, true, &cfg);
-        assert_eq!(out["config"]["keepAwake"], true);
-        assert_eq!(out["config"]["port"], 18765);
-        assert_eq!(out["config"]["accessCode"], "123456");
-        assert_eq!(out["config"]["futureField"], serde_json::json!([1, 2]));
-        assert_eq!(out["customTop"], "keep me");
-        assert_eq!(out["version"], 1);
-        assert!(out["updatedAt"].is_string());
-    }
-
-    #[test]
-    fn apply_keep_awake_wraps_flat_document() {
-        let mut root = serde_json::json!({ "port": 19000, "accessCode": "654321", "keepAwake": true });
-        let cfg = Config { upstream: "http://127.0.0.1:5173".into(), ..Config::default() };
-        let out = apply_keep_awake(&mut root, false, &cfg);
-        assert_eq!(out["config"]["keepAwake"], false);
-        assert_eq!(out["config"]["port"], 19000);
-        assert_eq!(out["config"]["accessCode"], "654321");
-        // Fields absent from the flat file come from the effective config.
-        assert_eq!(out["config"]["upstream"], "http://127.0.0.1:5173");
-        assert_eq!(out["version"], 1);
-        assert!(out.get("port").is_none());
-    }
-
-    #[test]
     fn persist_keep_awake_round_trips_and_keeps_unknown_fields() {
         let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-test-{}-{}", std::process::id(), random_b64url(4)));
         std::fs::create_dir_all(&dir).unwrap();
@@ -567,30 +567,6 @@ mod tests {
         assert_eq!(second["config"]["keepAwake"], false);
         assert_eq!(second["config"]["note"], "manual");
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn flat_legacy_aliases_do_not_collide_with_canonical_fallback() {
-        // An old flat file using the hk-prefixed aliases, while the in-memory
-        // config already carries canonical names. The migrated document must
-        // deserialize after the toggle (no duplicate-field reset).
-        let cfg = Config::default();
-        let mut root = serde_json::json!({
-            "hkTunnelScript": "C:\\old\\start-tunnel.ps1",
-            "hkTunnelPwsh": "pwsh.exe",
-            "port": 19000
-        });
-        let out = apply_keep_awake(&mut root, true, &cfg);
-        assert_eq!(out["config"]["hkTunnelScript"], "C:\\old\\start-tunnel.ps1");
-        assert_eq!(out["config"]["hkTunnelPwsh"], "pwsh.exe");
-        assert!(out["config"].get("tunnelScript").is_none());
-        assert!(out["config"].get("tunnelPwsh").is_none());
-        assert_eq!(out["config"]["port"], 19000);
-        let parsed: Config = serde_json::from_value(out["config"].clone()).unwrap();
-        assert_eq!(parsed.tunnel_script, "C:\\old\\start-tunnel.ps1");
-        assert_eq!(parsed.tunnel_pwsh, "pwsh.exe");
-        assert!(parsed.keep_awake);
-        assert_eq!(parsed.port, 19000);
     }
 
     #[test]
@@ -627,9 +603,7 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
         let cfg = Config::default();
         // Simulate a config file the core can read but not write (read-only home).
-        let res = persist_keep_awake_with(&path, &ovr, &cfg, true, |_, _| {
-            Err(io::Error::new(io::ErrorKind::PermissionDenied, "read-only"))
-        });
+        let res = crate::config_store::persist_keep_awake_with_failing_commit(&path, &ovr, true);
         assert!(res.is_ok(), "{res:?}");
         let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["config"]["keepAwake"], false, "config must stay untouched when the write fails");

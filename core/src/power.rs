@@ -98,6 +98,51 @@ impl PowerManager {
         Self::with_backend(config_path, override_path, fallback, backend, enabled)
     }
 
+    /// A fake platform request for tests in other modules: never touches the
+    /// real OS power APIs.
+    #[cfg(test)]
+    pub(crate) fn for_app_test(config_path: PathBuf, override_path: PathBuf, fallback: Config) -> Self {
+        struct TestLease;
+        impl Lease for TestLease {}
+        struct TestBackend;
+        impl Backend for TestBackend {
+            fn supported(&self) -> bool {
+                true
+            }
+            fn acquire(&self) -> Result<Box<dyn Lease>, String> {
+                Ok(Box::new(TestLease))
+            }
+        }
+        let enabled = fallback.keep_awake;
+        Self::with_backend(config_path, override_path, fallback, Box::new(TestBackend), enabled)
+    }
+
+    /// Re-align the lease with a config value applied through a non-keep-awake
+    /// path (an external edit applied live). Never persists anything.
+    pub(crate) fn reconcile_lease(&self, want: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        let changed = inner.enabled != want;
+        if !changed && !(want && inner.lease.is_none()) {
+            return;
+        }
+        if !want {
+            inner.lease = None;
+            inner.enabled = false;
+            inner.error.clear();
+            return;
+        }
+        inner.enabled = true;
+        if inner.lease.is_none() {
+            match self.backend.acquire() {
+                Ok(lease) => {
+                    inner.lease = Some(lease);
+                    inner.error.clear();
+                }
+                Err(err) => inner.error = err,
+            }
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> PowerSnapshot {
         let inner = self.inner.lock().unwrap();
         PowerSnapshot {
@@ -130,7 +175,21 @@ impl PowerManager {
     /// best-effort basis; a failed restore is itself reported in `error`, so
     /// disk and runtime never disagree silently. Idempotent: repeating the
     /// current state does no OS call and no write.
+    #[allow(dead_code)]
     pub(crate) fn set_keep_awake(&self, want: bool) -> Result<(), PowerError> {
+        self.set_keep_awake_with(want, |value| {
+            persist_keep_awake(&self.config_path, &self.override_path, &self.fallback, value)
+        })
+    }
+
+    /// Same as [`PowerManager::set_keep_awake`], but the persistence step is
+    /// supplied by the caller. The core passes its ConfigStore transaction so
+    /// the write shares `config_lock` and refreshes the runtime snapshot.
+    /// Lock order: `power.inner -> config_lock -> runtime(RwLock)`.
+    pub(crate) fn set_keep_awake_with<F>(&self, want: bool, persist: F) -> Result<(), PowerError>
+    where
+        F: FnOnce(bool) -> Result<(), String>,
+    {
         let mut inner = self.inner.lock().unwrap();
 
         if want && inner.enabled && inner.lease.is_some() {
@@ -162,7 +221,7 @@ impl PowerManager {
             inner.lease = None;
         }
 
-        match persist_keep_awake(&self.config_path, &self.override_path, &self.fallback, want) {
+        match persist(want) {
             Ok(()) => {
                 inner.enabled = want;
                 inner.error.clear();
@@ -179,8 +238,13 @@ impl PowerManager {
                         return Err(PowerError::PersistFailed);
                     }
                 }
+                let invalid_config = err.starts_with("config-invalid");
                 inner.error = err;
-                Err(PowerError::PersistFailed)
+                Err(if invalid_config {
+                    PowerError::InvalidConfig
+                } else {
+                    PowerError::PersistFailed
+                })
             }
         }
     }
@@ -191,6 +255,7 @@ pub(crate) enum PowerError {
     Unsupported,
     RequestFailed,
     PersistFailed,
+    InvalidConfig,
 }
 
 impl PowerError {
@@ -198,6 +263,7 @@ impl PowerError {
         match self {
             PowerError::Unsupported => "keep-awake-unsupported",
             PowerError::RequestFailed | PowerError::PersistFailed => "keep-awake-failed",
+            PowerError::InvalidConfig => "config-invalid",
         }
     }
     pub(crate) fn detail(self) -> &'static str {
@@ -205,6 +271,7 @@ impl PowerError {
             PowerError::Unsupported => "unsupported-platform",
             PowerError::RequestFailed => "request-failed",
             PowerError::PersistFailed => "persist-failed",
+            PowerError::InvalidConfig => "config-invalid",
         }
     }
 }

@@ -35,6 +35,11 @@ struct Inner {
     name: String,
     script: PathBuf,
     pwsh: String,
+    /// Actual listening port (may differ from the requested `config.port`
+    /// after a fallback) and the config file really in effect, handed to the
+    /// supervisor so scripts never have to guess the port from the file.
+    effective_port: u16,
+    config_path: PathBuf,
     direct: bool,
     child: Mutex<Option<Child>>,
     current_pid: AtomicU32,
@@ -52,7 +57,7 @@ pub struct TunnelManager {
 }
 
 impl TunnelManager {
-    pub fn new(name: impl Into<String>, script: String, pwsh: String) -> Self {
+    pub fn new(name: impl Into<String>, script: String, pwsh: String, effective_port: u16, config_path: PathBuf) -> Self {
         let name = name.into();
         let name = if name.trim().is_empty() { "tunnel".to_string() } else { name.trim().to_string() };
         let pwsh_trimmed = pwsh.trim().to_string();
@@ -78,6 +83,8 @@ impl TunnelManager {
                 name,
                 script: PathBuf::from(script),
                 pwsh,
+                effective_port,
+                config_path,
                 direct,
                 child: Mutex::new(None),
                 current_pid: AtomicU32::new(0),
@@ -186,6 +193,8 @@ impl TunnelManager {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        cmd.env("DSH_REMOTE_EFFECTIVE_PORT", self.inner.effective_port.to_string());
+        cmd.env("DSH_REMOTE_CONFIG_PATH", &self.inner.config_path);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         // On Unix put the supervisor in its own process group so the whole
