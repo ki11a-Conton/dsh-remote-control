@@ -229,7 +229,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 
 ### 3.4 启动并确认隧道被插件拉起
 
-应用或重启 DSH Desktop / `dsh web`（手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒，依次检查：
+应用或重启 DSH（手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒，依次检查：
 
 1. **面板**：设置 → 远程控制出现 **公网入口 · 自建服务器**（示例配置用 `publicLabels` 指定该名称；未配时自定义域名按默认规则显示「公网入口 · <主机名>」，二维码仍可用）；已配对的局域网入口仍在。
 2. **插件状态接口**：`running: true`、`addresses` 含 `https://remote.example.com`；若用了插件管理的隧道，看 `tunnel.active` / `tunnels[]` 对应项（含义见[总览 · active 的权威含义](README.md#24-安装后的自检)）。

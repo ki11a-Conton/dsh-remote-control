@@ -1,11 +1,11 @@
 # dsh-remote-control
 
-从另一台设备（手机、平板或另一台电脑）的浏览器远程使用 **DSH Desktop**。
+从另一台设备（手机、平板或另一台电脑）的浏览器远程使用 **DSH**。
 本插件在这台电脑上运行一个 Rust 反向代理（`dsh-remote-core`），把 DSH 网页端原样带到另一台设备的浏览器。
 扫码配对后即可看会话、发消息、点审批、看终端输出。
 插件自托管、不需要账号；跨网络时只经过你自己配置的入口。
 
-> English: A self-hosted web remote for DSH Desktop. The plugin runs a local Rust reverse proxy on the computer hosting DSH, and another device's browser uses the DSH web UI through it with pairing tokens and device cookies. No cloud relay or account; public access only via tunnels or reverse proxies you configure. The documentation below is in Chinese.
+> English: A self-hosted web remote for DSH. The plugin runs a local Rust reverse proxy on the computer hosting DSH, and another device's browser uses the DSH web UI through it with pairing tokens and device cookies. No cloud relay or account; public access only via tunnels or reverse proxies you configure. The documentation below is in Chinese.
 
 ## 用户文档
 

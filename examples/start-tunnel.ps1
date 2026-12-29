@@ -29,7 +29,7 @@
        Older config files that use "hkTunnelScript" / "hkTunnelPwsh" keep
        working; those names are compatibility aliases for the fields above.
     4. In the remote control panel click "Apply changes" after editing the
-       config (or restart DSH Desktop), then check tunnel status.
+       config (or restart DSH), then check tunnel status.
 #>
 param(
     [int]$ParentPid = 0
