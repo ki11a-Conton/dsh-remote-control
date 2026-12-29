@@ -205,7 +205,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 ### 6.3 应用并检查
 
-按配置修改方式应用或重启 DSH Desktop / `dsh web`（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
+按配置修改方式应用或重启 DSH（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
 
 1. **设置 → 远程控制**：出现公网入口条目和二维码（示例配置写了 `publicLabels` 时显示「公网入口 · Cloudflare Tunnel」；未配置时按默认规则显示「公网入口 · <主机名>」）。
 2. **插件状态接口**：`tunnels` 数组里有一项 `name: "cloudflare"`、`active: true`、`pid` 有效；`addresses` 包含 `https://dsh.example.com`。**`active` 只表示监督脚本进程存在，不代表 cloudflared 已连上 Cloudflare**（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。Token 服务模式（第 8 节）没有 `tunnels` 项和 `active`，直接看 Cloudflare 后台连接器状态。
