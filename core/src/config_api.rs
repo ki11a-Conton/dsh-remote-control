@@ -2151,6 +2151,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    // Windows-specific: this simulates an unwritable config location with a
+    // path below a regular file. On Unix that path yields ENOTDIR, which the
+    // store reports as an invalid document (400) instead of the read-only
+    // conflict (409) exercised here.
+    #[cfg(windows)]
     #[test]
     fn read_only_directory_blocks_writes_via_real_probe() {
         let dir = temp_dir("api-readonly");
