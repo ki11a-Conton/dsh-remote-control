@@ -14,7 +14,7 @@ use bytes::Bytes;
 use http::header::{CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, UPGRADE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, Uri};
 use http_body_util::{BodyExt, Full};
-use crate::pages::error_page;
+use crate::pages::{error_page, ErrorCode};
 use serde_json::Value;
 use std::sync::Mutex;
 
@@ -88,12 +88,12 @@ pub(crate) fn redirect(location: &str, extra: &[(&str, String)]) -> Response<Box
     res
 }
 
-pub(crate) fn html_for_error(title: &str, message: &str, hint: &str) -> String {
-    error_page(title, message, hint)
+pub(crate) fn html_for_error(lang: &str, code: ErrorCode, action_href: &str) -> String {
+    error_page(lang, code, action_href)
 }
 
-pub(crate) fn server_error(title: &str, message: &str) -> Response<BoxBodyType> {
-    html_response(StatusCode::BAD_GATEWAY, html_for_error(title, message, ""), false)
+pub(crate) fn server_error(code: ErrorCode, lang: &str, retry_href: &str) -> Response<BoxBodyType> {
+    html_response(StatusCode::BAD_GATEWAY, error_page(lang, code, retry_href), false)
 }
 
 // ---------------------------------------------------------------------------
@@ -144,12 +144,26 @@ pub(crate) fn is_public_request(public_entries: &[PublicEntry], headers: &Header
     })
 }
 
-/// (access_code_enabled, public_only)
-pub(crate) fn pair_page_options(public_entries: &[PublicEntry], config: &Config, headers: &HeaderMap, peer: std::net::SocketAddr) -> (bool, bool) {
+/// What the pairing page may offer on this entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PairPageFlags {
+    /// Access-code sign-in is usable on this entry.
+    pub access_code_enabled: bool,
+    /// Public entry where the access code is refused; show the public-only page.
+    pub public_only: bool,
+    /// Computer-wide setting: the access code is also accepted on public entries.
+    pub allow_public_access_code: bool,
+}
+
+pub(crate) fn pair_page_options(public_entries: &[PublicEntry], config: &Config, headers: &HeaderMap, peer: std::net::SocketAddr) -> PairPageFlags {
     let public = is_public_request(public_entries, headers, peer);
     let code_enabled = config.access_code_enabled && (!public || config.allow_public_access_code);
     let public_only = public && config.access_code_enabled && !config.allow_public_access_code;
-    (code_enabled, public_only)
+    PairPageFlags {
+        access_code_enabled: code_enabled,
+        public_only,
+        allow_public_access_code: config.allow_public_access_code,
+    }
 }
 
 pub(crate) fn is_cross_site(headers: &HeaderMap) -> bool {
@@ -385,13 +399,13 @@ pub(crate) fn build_public_entries(config: &Config) -> Vec<PublicEntry> {
                 None => host.clone(),
             };
             let label = if let Some(custom) = config.public_labels.get(&host.to_lowercase()) {
-                format!("外网入口 · {custom}")
+                format!("公网入口 · {custom}")
             } else if host.ends_with(".ts.net") {
-                "外网入口 · Tailscale Funnel".to_string()
+                "公网入口 · Tailscale Funnel".to_string()
             } else if host.ends_with(".sslip.io") {
-                "外网入口 · 自建服务器".to_string()
+                "公网入口 · 自建服务器".to_string()
             } else {
-                format!("外网入口 · {host}")
+                format!("公网入口 · {host}")
             };
             Some(PublicEntry {
                 base,
@@ -583,17 +597,61 @@ mod tests {
 
         // Default config: code enabled, not allowed on public entries.
         let cfg = Config::default();
-        assert_eq!(pair_page_options(&entries, &cfg, &lan_h, any), (true, false));
-        assert_eq!(pair_page_options(&entries, &cfg, &public_h, any), (false, true));
+        assert_eq!(
+            pair_page_options(&entries, &cfg, &lan_h, any),
+            PairPageFlags { access_code_enabled: true, public_only: false, allow_public_access_code: false }
+        );
+        assert_eq!(
+            pair_page_options(&entries, &cfg, &public_h, any),
+            PairPageFlags { access_code_enabled: false, public_only: true, allow_public_access_code: false }
+        );
 
         // Opt-in: code accepted everywhere.
         let opt_in = Config { allow_public_access_code: true, ..Config::default() };
-        assert_eq!(pair_page_options(&entries, &opt_in, &public_h, any), (true, false));
+        assert_eq!(
+            pair_page_options(&entries, &opt_in, &public_h, any),
+            PairPageFlags { access_code_enabled: true, public_only: false, allow_public_access_code: true }
+        );
 
         // Code disabled entirely: nothing is offered anywhere.
         let off = Config { access_code_enabled: false, ..Config::default() };
-        assert_eq!(pair_page_options(&entries, &off, &lan_h, any), (false, false));
-        assert_eq!(pair_page_options(&entries, &off, &public_h, any), (false, false));
+        assert_eq!(
+            pair_page_options(&entries, &off, &lan_h, any),
+            PairPageFlags { access_code_enabled: false, public_only: false, allow_public_access_code: false }
+        );
+        assert_eq!(
+            pair_page_options(&entries, &off, &public_h, any),
+            PairPageFlags { access_code_enabled: false, public_only: false, allow_public_access_code: false }
+        );
+    }
+
+    #[test]
+    fn build_public_entries_labels_use_public_entry_wording() {
+        let entries = build_public_entries(&Config {
+            public_base_urls: vec![
+                "https://remote.example.com".to_string(),
+                "https://machine.tail1234.ts.net".to_string(),
+                "https://machine.sslip.io".to_string(),
+                "https://plain.example.net".to_string(),
+            ],
+            public_labels: std::collections::HashMap::from([(
+                "remote.example.com".to_string(),
+                "Cloudflare Tunnel".to_string(),
+            )]),
+            ..Config::default()
+        });
+        let labels: Vec<&str> = entries.iter().map(|entry| entry.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            vec![
+                "公网入口 · Cloudflare Tunnel",
+                "公网入口 · Tailscale Funnel",
+                "公网入口 · 自建服务器",
+                "公网入口 · plain.example.net",
+            ]
+        );
+        assert!(labels.iter().all(|label| label.starts_with("公网入口 · ")));
+        assert!(labels.iter().all(|label| !label.contains("外网入口")));
     }
 
     // --- client_ip: what the lockout is keyed on ---------------------------

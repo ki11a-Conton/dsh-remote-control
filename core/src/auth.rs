@@ -13,7 +13,7 @@ use crate::request::{
     is_cross_site, is_cross_site_pair, is_navigation, is_websocket_upgrade, json_response, pair_page_options,
     parse_cookie_header, query_param, redirect, text_response, token_valid,
 };
-use crate::pages::{PairPageOptions, pair_page};
+use crate::pages::{negotiate_lang, pair_page, ErrorCode, PairMessage, PairPageOptions};
 use crate::state::{rotate_pair_token, save_state_file};
 use crate::{App, BoxBodyType, FailEntry, MAX_PAIR_BODY, NS, PIN_LOCK_WINDOW_MS, PIN_MAX_FAILURES, DEVICE_COOKIE};
 use http::header::{CONTENT_TYPE, HeaderValue};
@@ -38,7 +38,7 @@ pub(crate) fn describe_user_agent(ua: &str) -> String {
     } else if ua.contains("Linux") {
         "Linux"
     } else {
-        "设备"
+        ""
     };
     let browser = if ua.contains("Edg/") {
         "Edge"
@@ -51,10 +51,13 @@ pub(crate) fn describe_user_agent(ua: &str) -> String {
     } else {
         ""
     };
-    if browser.is_empty() {
-        device.to_string()
-    } else {
-        format!("{device} · {browser}")
+    match (device.is_empty(), browser.is_empty()) {
+        // Unknown user agents store an empty name; the panel shows a localized
+        // fallback instead of persisting a language-specific default.
+        (true, true) => String::new(),
+        (true, false) => browser.to_string(),
+        (false, true) => device.to_string(),
+        (false, false) => format!("{device} · {browser}"),
     }
 }
 
@@ -171,6 +174,19 @@ pub(crate) fn record_pin_failure(app: &App, ip: &str) -> FailEntry {
         entry.until_ms = now + PIN_LOCK_WINDOW_MS;
     }
     entry.clone()
+}
+
+/// Turn a recorded access-code failure into the pairing-page message. The
+/// wording (and its language) is chosen when the page is rendered, so a
+/// Chinese message can never leak into an English page.
+pub(crate) fn pin_failure_message(entry: &FailEntry) -> PairMessage {
+    if entry.until_ms > now_ms() {
+        PairMessage::Locked
+    } else {
+        PairMessage::WrongCode {
+            remaining: PIN_MAX_FAILURES.saturating_sub(entry.count),
+        }
+    }
 }
 
 pub(crate) fn dechunk_http_body(body: &str) -> String {
@@ -571,20 +587,20 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
     }
 }
 
-pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: Option<&str>, locked: bool, status: StatusCode) -> Response<BoxBodyType> {
+fn pair_page_href() -> String {
+    format!("{NS}/")
+}
+
+pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: PairMessage, status: StatusCode) -> Response<BoxBodyType> {
     let snap = app.runtime_snapshot();
-    let (access_code_enabled, public_only) = pair_page_options(&snap.public_entries, &snap.config, headers, peer);
-    let lang = if header_str(headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en") {
-        "en"
-    } else {
-        "zh-CN"
-    };
+    let flags = pair_page_options(&snap.public_entries, &snap.config, headers, peer);
+    let lang = negotiate_lang(header_str(headers, "accept-language"));
     let opts = PairPageOptions {
-        access_code_enabled,
-        public_only,
-        message: message.unwrap_or("").to_string(),
-        message_kind: "bad".to_string(),
-        locked,
+        access_code_enabled: flags.access_code_enabled,
+        public_only: flags.public_only,
+        allow_public_access_code: flags.allow_public_access_code,
+        message,
+        locked: matches!(message, PairMessage::Locked),
         lang: lang.to_string(),
     };
     html_response(status, pair_page(&opts), true)
@@ -612,6 +628,7 @@ pub(crate) fn parse_pair_body(content_type: &str, body: &[u8]) -> (String, Strin
 
 pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
+    let lang = negotiate_lang(header_str(req.headers(), "accept-language"));
     // One snapshot for the whole pairing request: the public-entry gate and
     // the access-code check must never mix two config versions.
     let snap = app.runtime_snapshot();
@@ -623,16 +640,12 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
     if method == Method::GET || method == Method::HEAD {
         let token = query_param(query.as_deref(), "t").unwrap_or_default();
         if token.is_empty() {
-            return pair_page_response(&app, req.headers(), peer, None, false, StatusCode::OK);
+            return pair_page_response(&app, req.headers(), peer, PairMessage::None, StatusCode::OK);
         }
         if !token_valid(&app.state, &token) {
             return html_response(
                 StatusCode::GONE,
-                html_for_error(
-                    "二维码已失效",
-                    "这张二维码已经过期或已经用过。",
-                    "回到电脑上的 DSH「设置 → 远程控制」，刷新二维码后重新扫描。",
-                ),
+                html_for_error(lang, ErrorCode::QrExpired, &pair_page_href()),
                 false,
             );
         }
@@ -659,11 +672,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
         if !token_valid(&app.state, &token) {
             return html_response(
                 StatusCode::GONE,
-                html_for_error(
-                    "配对链接已失效",
-                    "这条配对链接已经过期或已经用过。",
-                    "回到电脑上的 DSH「设置 → 远程控制」，刷新二维码后重新扫描或复制新链接。",
-                ),
+                html_for_error(lang, ErrorCode::LinkExpired, &pair_page_href()),
                 false,
             );
         }
@@ -672,56 +681,41 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
             return complete_pairing(&app, &headers, &snap.config);
     }
 
-    let (access_code_enabled, public_only) = pair_page_options(&snap.public_entries, &snap.config, &headers, peer);
+    let flags = pair_page_options(&snap.public_entries, &snap.config, &headers, peer);
     let ip = client_ip(&headers, peer);
     if locked_until(&app, &ip).is_some() {
         return pair_page_response(
             &app,
             &headers,
             peer,
-            Some("尝试次数过多，这个地址已被暂时锁定，请 10 分钟后再试。"),
-            true,
+            PairMessage::Locked,
             StatusCode::TOO_MANY_REQUESTS,
         );
     }
     if !snap.config.access_code_enabled {
         return html_response(
             StatusCode::FORBIDDEN,
-            html_for_error(
-                "访问码登录已关闭",
-                "访问码登录已关闭。",
-                "请在电脑上刷新二维码，然后用当前设备扫码。",
-            ),
+            html_for_error(lang, ErrorCode::AccessCodeOff, &pair_page_href()),
             false,
         );
     }
-    if !access_code_enabled || public_only {
+    if !flags.access_code_enabled || flags.public_only {
         return html_response(
             StatusCode::FORBIDDEN,
-            html_for_error(
-                "公网入口仅支持一次性配对",
-                "这个入口不接受访问码登录。",
-                "请使用带一次性配对 token 的链接或二维码；访问码只在局域网/本机入口可用。",
-            ),
+            html_for_error(lang, ErrorCode::PublicEntryNeedsPairing, &pair_page_href()),
             false,
         );
     }
     if code.is_empty() || !safe_equal(&code, &snap.config.access_code) {
         let entry = record_pin_failure(&app, &ip);
-        let locked = entry.until_ms > now_ms();
-        let message = if locked {
-            "尝试次数过多，这个地址已被暂时锁定 10 分钟。".to_string()
-        } else {
-            format!("访问码不对，还可以再试 {} 次。", PIN_MAX_FAILURES.saturating_sub(entry.count))
-        };
-        let en = header_str(&headers, "accept-language").to_ascii_lowercase().trim_start().starts_with("en");
+        let message = pin_failure_message(&entry);
         let opts = PairPageOptions {
-            access_code_enabled: true,
-            public_only: false,
+            access_code_enabled: flags.access_code_enabled,
+            public_only: flags.public_only,
+            allow_public_access_code: flags.allow_public_access_code,
             message,
-            message_kind: "bad".to_string(),
-            locked,
-            lang: if en { "en".to_string() } else { "zh-CN".to_string() },
+            locked: matches!(message, PairMessage::Locked),
+            lang: lang.to_string(),
         };
         return html_response(StatusCode::UNAUTHORIZED, pair_page(&opts), true);
     }
@@ -733,6 +727,7 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
 /// request is an authenticated proxy request and should continue.
 pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
+    let lang = negotiate_lang(header_str(req.headers(), "accept-language"));
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());
 
@@ -750,17 +745,13 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
             if !token_valid(&app.state, &token) {
                 return html_response(
                     StatusCode::GONE,
-                    html_for_error(
-                        "二维码已失效",
-                        "这张二维码已经过期或已经用过。",
-                        "回到电脑上的 DSH「设置 → 远程控制」，刷新二维码后重新扫描。",
-                    ),
+                    html_for_error(lang, ErrorCode::QrExpired, &pair_page_href()),
                     false,
                 );
             }
             return complete_pairing(&app, req.headers(), &app.runtime_snapshot().config);
         }
-        return pair_page_response(&app, req.headers(), peer, None, false, StatusCode::OK);
+        return pair_page_response(&app, req.headers(), peer, PairMessage::None, StatusCode::OK);
     }
     if path == format!("{NS}/pair") {
         return handle_pair_route(req, peer, app).await;
@@ -775,7 +766,7 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
             return text_response(StatusCode::UNAUTHORIZED, "Unauthorized\n");
         }
         if is_navigation(&method, req.headers(), &path) {
-            return pair_page_response(&app, req.headers(), peer, None, false, StatusCode::OK);
+            return pair_page_response(&app, req.headers(), peer, PairMessage::None, StatusCode::OK);
         }
         if path.starts_with("/api/") {
             return json_response(
@@ -1102,5 +1093,72 @@ mod tests {
         crate::state::save_state_file(&app, &state);
         assert!(!app.state_path.exists(), "safe mode must not write the state file");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn has_cjk(text: &str) -> bool {
+        text.chars().any(|c| {
+            ('\u{3000}'..='\u{303f}').contains(&c)
+                || ('\u{3400}'..='\u{4dbf}').contains(&c)
+                || ('\u{4e00}'..='\u{9fff}').contains(&c)
+        })
+    }
+
+    #[test]
+    fn unknown_user_agent_stores_no_localized_default_name() {
+        assert_eq!(describe_user_agent("curl/8.4.0"), "");
+        assert_eq!(describe_user_agent("SomeBot/1.0"), "");
+        assert_eq!(
+            describe_user_agent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"),
+            "iPhone · Safari"
+        );
+        assert_eq!(
+            describe_user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36"),
+            "Windows · Chrome"
+        );
+        // A recognized browser on an unrecognized platform keeps the browser
+        // name and never falls back to a Chinese default.
+        let name = describe_user_agent(
+            "Mozilla/5.0 (X11; CrOS x86_64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36",
+        );
+        assert_eq!(name, "Chrome");
+        assert!(!name.contains("设备"));
+    }
+
+    #[test]
+    fn pin_failure_messages_render_in_the_negotiated_language() {
+        let first = FailEntry { count: 1, first_ms: now_ms(), until_ms: 0 };
+        let message = pin_failure_message(&first);
+        assert_eq!(message, PairMessage::WrongCode { remaining: 4 });
+        let en = pair_page(&PairPageOptions {
+            lang: negotiate_lang("en-US,en;q=0.9").to_string(),
+            message,
+            ..Default::default()
+        });
+        assert!(en.contains("lang=\"en\""));
+        assert!(en.contains("Incorrect access code. Attempts remaining: 4."));
+        assert!(!has_cjk(&en), "English wrong-code page must not contain CJK: {en}");
+        let zh = pair_page(&PairPageOptions { message, ..Default::default() });
+        assert!(zh.contains("访问码不正确。还可尝试 4 次。"));
+
+        // The fifth failure locks the address. The page no longer promises a
+        // fixed 10-minute window; it asks the user to try again later.
+        let locked = FailEntry {
+            count: PIN_MAX_FAILURES,
+            first_ms: now_ms(),
+            until_ms: now_ms() + PIN_LOCK_WINDOW_MS,
+        };
+        let message = pin_failure_message(&locked);
+        assert_eq!(message, PairMessage::Locked);
+        let en = pair_page(&PairPageOptions {
+            lang: negotiate_lang("en-GB").to_string(),
+            message,
+            locked: true,
+            ..Default::default()
+        });
+        assert!(en.contains("Too many attempts. Try again later."));
+        assert!(!en.contains("10 min"));
+        assert!(!has_cjk(&en), "English locked page must not contain CJK: {en}");
+        let zh = pair_page(&PairPageOptions { message, locked: true, ..Default::default() });
+        assert!(zh.contains("尝试次数过多，请稍后再试。"));
     }
 }

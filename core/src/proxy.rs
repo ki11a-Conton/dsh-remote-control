@@ -5,6 +5,7 @@
 //! not delayed. WebSockets are spliced at the raw TCP layer after the
 //! handshake so frames are relayed byte-for-byte.
 use crate::request::{forwarded_headers, full_body, empty_body, header_str, is_navigation, patch_pdf_preview_chunk, refresh_device_cookie, rewrite_location_for_scheme, server_error, text_response, upstream_request_uri};
+use crate::pages::{negotiate_lang, ErrorCode};
 use crate::{with_ticket, BoxBodyType, BoxError, App, MAX_REQUEST_BODY};
 use bytes::Bytes;
 use http::header::{ACCEPT_ENCODING, CONNECTION, CONTENT_LENGTH, COOKIE, HOST, ORIGIN, SET_COOKIE, UPGRADE};
@@ -49,6 +50,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
     let headers = parts.headers.clone();
     let cookie = header_str(&headers, "cookie").to_string();
     let host_for_redirects = header_str(&headers, "host").trim().to_string();
+    let lang = negotiate_lang(header_str(&headers, "accept-language"));
     let navigation = is_navigation(&method, &headers, parts.uri.path());
     // The document-preview chunk is buffered so its PDF canvas budget can be raised.
     let pdf_chunk_path = parts.uri.path().ends_with("/dsh-client-ui-sidebar-documentpreview/client.pdf.js");
@@ -73,7 +75,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
         let target = with_ticket(&app, &raw_path, &cookie, force).await;
         let uri = match upstream_request_uri(&target) {
             Some(uri) => uri,
-            None => return server_error("DSH 上游不可用", "请求路径无效。"),
+            None => return server_error(ErrorCode::UpstreamUnavailable, lang, &raw_path),
         };
         let stream = match connect_upstream(&app).await {
             Ok(s) => s,
@@ -82,7 +84,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
                     return page;
                 }
                 eprintln!("[core] upstream connect failed: {err}");
-                return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
+                return server_error(ErrorCode::UpstreamUnavailable, lang, &raw_path);
             }
         };
         let io = TokioIo::new(stream);
@@ -93,7 +95,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
                     return page;
                 }
                 eprintln!("[core] upstream handshake failed: {err}");
-                return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
+                return server_error(ErrorCode::UpstreamUnavailable, lang, &raw_path);
             }
         };
         tokio::spawn(async move {
@@ -118,7 +120,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
                     return page;
                 }
                 eprintln!("[core] upstream request failed: {err}");
-                return server_error("DSH 上游不可用", "电脑上的 DSH 网页服务没有响应，请确认 DSH 仍在运行。");
+                return server_error(ErrorCode::UpstreamUnavailable, lang, &raw_path);
             }
         };
         if res.status() == StatusCode::UNAUTHORIZED && navigation && attempt == 0 {
@@ -216,7 +218,7 @@ pub(crate) async fn proxy_http(req: Request<Incoming>, app: Arc<App>) -> Respons
     if pdf_chunk_path && up_parts.status == StatusCode::OK {
         let bytes = match Limited::new(up_body, MAX_PDF_CHUNK_BODY).collect().await {
             Ok(collected) => collected.to_bytes(),
-            Err(_) => return server_error("DSH 上游响应读取失败", "PDF 预览资源读取失败，请重试。"),
+            Err(_) => return server_error(ErrorCode::PdfPreviewReadFailed, lang, &raw_path),
         };
         if let Some(patched) = patch_pdf_preview_chunk(&bytes) {
             let len = patched.len();

@@ -298,7 +298,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(status.effectivePort, proxyPort);
     assert.equal(status.portFallback, false);
     assert.equal(status.addresses.length, 1);
-    assert.equal(status.addresses[0].label, '外网入口 · Cloudflare Tunnel');
+    assert.equal(status.addresses[0].label, '公网入口 · Cloudflare Tunnel');
     assert.ok(Array.isArray(status.tunnels), 'status.tunnels should be an array');
     assert.equal(status.tunnels.length, 0);
     assert.match(status.addresses[0].url, /^https:\/\/pub\.example\.test\/__remote_control__\/pair#t=/);
@@ -310,11 +310,36 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(res.status, 200);
     assert.equal(res.headers['referrer-policy'], 'same-origin');
     assert.equal(res.body.includes('name="code"'), false);
-    assert.match(res.body, /公网入口只接受一次性/);
+    assert.match(res.body, /<html lang="en">/);
+    assert.match(res.body, /Public entries need a one-time pairing link or QR code/);
+    assert.equal(/[\u4e00-\u9fff]/.test(res.body), false, 'English public pair page must not contain CJK');
     assert.match(res.body, /location\.hash/);
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/pair',
+      host: publicHost,
+      headers: { 'accept-language': 'zh-CN,zh;q=0.9' },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /<html lang="zh-CN">/);
+    assert.match(res.body, /公网入口需使用一次性配对链接或二维码/);
     res = await rawRequest(proxyPort, { path: '/__remote_control__/pair', host: `127.0.0.1:${proxyPort}` });
     assert.equal(res.status, 200);
     assert.match(res.body, /name="code"/);
+    assert.match(res.body, /<html lang="en">/);
+    assert.match(res.body, /<label for="code">Access code<\/label>/);
+    assert.match(res.body, />Connect<\/button>/);
+    assert.match(res.body, /Works on LAN and Tailscale entries only\./);
+    assert.equal(/[\u4e00-\u9fff]/.test(res.body), false, 'English local pair page must not contain CJK');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/pair',
+      host: `127.0.0.1:${proxyPort}`,
+      headers: { 'accept-language': 'zh-CN,zh;q=0.9' },
+    });
+    assert.equal(res.status, 200);
+    assert.match(res.body, /<html lang="zh-CN">/);
+    assert.match(res.body, /<label for="code">访问码<\/label>/);
+    assert.match(res.body, />连接<\/button>/);
+    assert.match(res.body, /仅局域网和 Tailscale 入口可用。/);
 
     // Public access-code POST refused.
     res = await rawRequest(proxyPort, {
@@ -325,6 +350,21 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
       body: 'code=123456',
     });
     assert.equal(res.status, 403);
+    assert.match(res.body, /<html lang="en">/);
+    assert.match(res.body, /Access codes can&#39;t be used through public entries\.|Access codes can't be used through public entries\./);
+    assert.match(res.body, />Pair again<\/a>/);
+    assert.equal(/[\u4e00-\u9fff]/.test(res.body), false, 'English public-pair rejection page must not contain CJK');
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: publicHost,
+      headers: { 'content-type': 'application/x-www-form-urlencoded', 'accept-language': 'zh-CN' },
+      body: 'code=123456',
+    });
+    assert.equal(res.status, 403);
+    assert.match(res.body, /<html lang="zh-CN">/);
+    assert.match(res.body, /公网入口不支持访问码登录。/);
+    assert.match(res.body, />重新配对<\/a>/);
 
     // Chromium-style same-origin form POST with Origin: null pairs.
     res = await rawRequest(proxyPort, {
@@ -346,6 +386,19 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     // Same token without the device cookie is one-time only.
     res = await rawRequest(proxyPort, { path: `/__remote_control__/pair?t=${encodeURIComponent(token)}`, host: publicHost });
     assert.equal(res.status, 410);
+    assert.match(res.body, /<html lang="en">/);
+    assert.match(res.body, /QR code expired/);
+    assert.match(res.body, />Pair again<\/a>/);
+    assert.equal(/[\u4e00-\u9fff]/.test(res.body), false, 'English expired-QR page must not contain CJK');
+    res = await rawRequest(proxyPort, {
+      path: `/__remote_control__/pair?t=${encodeURIComponent(token)}`,
+      host: publicHost,
+      headers: { 'accept-language': 'zh-CN' },
+    });
+    assert.equal(res.status, 410);
+    assert.match(res.body, /<html lang="zh-CN">/);
+    assert.match(res.body, /二维码已失效/);
+    assert.match(res.body, />重新配对<\/a>/);
     res = await rawRequest(proxyPort, {
       path: `/__remote_control__/pair?t=${encodeURIComponent(token)}`,
       host: publicHost,
@@ -522,7 +575,8 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     // No unpaired access to the app; unauthenticated navigation gets pair page.
     res = await rawRequest(proxyPort, { path: '/', host: publicHost, headers: { accept: 'text/html' } });
     assert.equal(res.status, 200);
-    assert.match(res.body, /公网入口请使用一次性配对链接/);
+    assert.match(res.body, /<html lang="en">/);
+    assert.match(res.body, /Public entries need a one-time pairing link or QR code/);
 
     // Backend config/state were updated in the temp DSH home.
     const state = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-state.json'), 'utf8'));
