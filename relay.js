@@ -199,8 +199,10 @@ function probeUrl(target, timeoutMs = 8000) {
 }
 
 // A short, human answer to "why can't my device connect": every check reports
-// ok / warn / fail plus what to do next. Public entries are probed end to end,
-// so a live supervisor process no longer looks like a working tunnel.
+// ok / warn / fail / info plus what to do next. Public entries are probed end
+// to end, so a live supervisor process no longer looks like a working tunnel.
+// When the core reports running === false, only `remote.stopped` is emitted:
+// every other probe would be meaningless (and misleading) while it is down.
 //
 // Language-neutral on purpose: each item carries a stable `code` and the
 // probe's own params (numbers, addresses, error codes). The browser turns
@@ -211,12 +213,25 @@ async function runDoctor(status) {
   const items = [];
   const add = (id, code, state, params) => items.push({ id, code, status: state, params: params || {} });
 
+  // `running === false` is the only stopped signal: an older core may omit the
+  // field, in which case keep running the remaining checks.
+  if (status.running === false) {
+    add('remote', 'remote.stopped', 'fail');
+    return {
+      ok: false,
+      checkedAt: new Date().toISOString(),
+      version: status.version || '',
+      items,
+    };
+  }
+
   const upstream = status.upstream || '';
   if (!upstream) {
     add('upstream', 'upstream.missing', 'fail');
   } else {
     const up = await probeUrl(upstream, 4000);
-    if (up.status > 0) add('upstream', 'upstream.ok', 'ok', { status: up.status, ms: up.ms });
+    if (up.status > 0 && up.status < 500 && up.status !== 404) add('upstream', 'upstream.ok', 'ok', { status: up.status, ms: up.ms });
+    else if (up.status > 0) add('upstream', 'upstream.http', 'fail', { status: up.status, ms: up.ms });
     else add('upstream', 'upstream.fail', 'fail', { target: upstream, error: up.error });
   }
 
@@ -232,8 +247,15 @@ async function runDoctor(status) {
   }
 
   const devices = Array.isArray(status.devices) ? status.devices.length : 0;
-  if (devices > 0) add('pairing', 'pairing.ok', 'ok', { count: devices, accessCode: !!status.accessCodeEnabled });
-  else add('pairing', 'pairing.empty', 'warn');
+  if (devices > 0) {
+    add('pairing', 'pairing.ok', 'ok', {
+      count: devices,
+      accessCode: !!status.accessCodeEnabled,
+      // Older cores don't report usability; fall back to the on/off flag so an
+      // outdated kernel doesn't turn a healthy pairing into a false alarm.
+      accessCodeUsable: status.accessCodeUsable !== undefined ? !!status.accessCodeUsable : !!status.accessCodeEnabled,
+    });
+  } else add('pairing', 'pairing.empty', 'info');
 
   const tunnels = Array.isArray(status.tunnels) ? status.tunnels : [];
   for (const tunnel of tunnels) {
@@ -245,7 +267,7 @@ async function runDoctor(status) {
 
   const publics = (status.addresses || []).filter((a) => a.kind === 'public' && a.address);
   if (publics.length === 0) {
-    add('public', 'public.missing', 'warn');
+    add('public', 'public.missing', 'info');
   }
   await Promise.all(publics.map(async (entry) => {
     const host = entry.address;
@@ -255,12 +277,12 @@ async function runDoctor(status) {
     const res = await probeUrl(origin + '/', 15000);
     if (res.status === 0) {
       const timeout = /timeout|ETIMEDOUT/i.test(res.error);
-      if (timeout) add('public-' + host, 'public.timeout', 'warn', { label, target: origin, ms: res.ms });
-      else add('public-' + host, 'public.fail', 'fail', { label, target: origin, error: res.error });
-    } else if (res.status >= 500) {
-      add('public-' + host, 'public.http', 'warn', { label, target: origin, status: res.status, ms: res.ms });
+      if (timeout) add('public-' + host, 'public.timeout', 'warn', { label, address: host, target: origin, ms: res.ms });
+      else add('public-' + host, 'public.fail', 'fail', { label, address: host, target: origin, error: res.error });
+    } else if ((res.status >= 200 && res.status < 400) || res.status === 401 || res.status === 403) {
+      add('public-' + host, 'public.ok', 'ok', { label, address: host, status: res.status, ms: res.ms });
     } else {
-      add('public-' + host, 'public.ok', 'ok', { label, status: res.status, ms: res.ms });
+      add('public-' + host, 'public.http', 'warn', { label, address: host, target: origin, status: res.status, ms: res.ms });
     }
   }));
 

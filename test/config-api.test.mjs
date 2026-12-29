@@ -366,12 +366,22 @@ function killProcess(pid) {
 }
 
 async function waitForStatus(h, wanted, tries = 80) {
+  let stable = 0;
   for (let i = 0; i < tries; i++) {
     try {
       const res = await request(h.hostPort, { path: `${NS}/status` });
-      if (res.status === wanted) return res;
-    } catch { /* keep polling */ }
-    await delay(50);
+      if (res.status === wanted) {
+        // A killed core can race an in-flight probe: the transport error also
+        // surfaces as 503 before the wrapper has observed the child exit.
+        // Require a second, slightly later 503 so callers (e.g. apply
+        // recovery) only proceed once the core is known to be down.
+        stable += 1;
+        if (wanted !== 503 || stable >= 2) return res;
+      } else {
+        stable = 0;
+      }
+    } catch { stable = 0; /* keep polling */ }
+    await delay(wanted === 503 ? 120 : 50);
   }
   throw new Error(`status did not become ${wanted}`);
 }
@@ -1272,7 +1282,23 @@ test('config API: kernel without config routes maps 404/405 to 501 and old route
 
     res = await request(h.hostPort, { path: `${NS}/doctor` });
     assert.equal(res.status, 200, res.body.slice(0, 160));
-    assert.equal(JSON.parse(res.body).items.some((item) => item.code === 'upstream.ok'), true);
+    const doctor = JSON.parse(res.body);
+    // The mock DSH answers `/` with 404: a reachable server returning an HTTP
+    // error is reported as upstream.http (fail), never as a healthy upstream.
+    const upstreamItem = doctor.items.find((item) => item.id === 'upstream');
+    assert.ok(upstreamItem, 'doctor reports the upstream check');
+    assert.equal(upstreamItem.code, 'upstream.http');
+    assert.equal(upstreamItem.status, 'fail');
+    assert.equal(upstreamItem.params.status, 404);
+    assert.equal(doctor.ok, false);
+    // Empty devices/public entries are informational, not warnings/failures.
+    const pairingItem = doctor.items.find((item) => item.id === 'pairing');
+    const publicItem = doctor.items.find((item) => item.id === 'public');
+    assert.equal(pairingItem.code, 'pairing.empty');
+    assert.equal(pairingItem.status, 'info');
+    assert.equal(publicItem.code, 'public.missing');
+    assert.equal(publicItem.status, 'info');
+    assert.equal(doctor.items.some((item) => item.status === 'warn'), false);
   } finally {
     await h.cleanup();
   }

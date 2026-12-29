@@ -206,7 +206,7 @@ async function runStyle(style, t) {
     for (const item of doctor.items) {
       assert.equal(typeof item.id, 'string');
       assert.equal(typeof item.code, 'string');
-      assert.ok(['ok', 'warn', 'fail'].includes(item.status), `unexpected status ${item.status}`);
+      assert.ok(['ok', 'warn', 'fail', 'info'].includes(item.status), `unexpected status ${item.status}`);
       assert.equal(typeof item.params, 'object');
       assert.doesNotMatch(JSON.stringify(item), /[\u4e00-\u9fff]/, `diagnostic ${item.id} must not carry Chinese prose`);
     }
