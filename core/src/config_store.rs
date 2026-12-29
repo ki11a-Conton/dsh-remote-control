@@ -620,7 +620,7 @@ pub fn latest_backup(path: &Path) -> Option<PathBuf> {
 fn write_backup(path: &Path, raw: &[u8]) -> std::io::Result<PathBuf> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
     let prefix = backup_prefix(path);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     let base_name = format!("{prefix}{stamp}");
     let mut target = parent.join(&base_name);
     let base_prefix = format!("{base_name}-");
@@ -659,7 +659,7 @@ pub fn save_corrupt_copy(config_path: &Path, data_dir: &Path, raw: &[u8]) -> Opt
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(data_dir);
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
     for dir in [parent, data_dir] {
         if !crate::state::probe_writable_dir(dir) {
             continue;

@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-control",
-  "version": "3.6.2",
+  "version": "3.7.0",
   "description": "Remote Control for DSH Desktop: access and drive DSH remotely from another device's browser.",
   "type": "module",
   "license": "MIT",
