@@ -1,8 +1,8 @@
 # 02 · Tailscale Funnel 部署手册
 
-> 面板名称：**外网入口 · Tailscale Funnel**
+> 面板名称：**公网入口 · Tailscale Funnel**
 > 难度：★★ ｜ 成本：免费（需要一个 Tailscale 账号）｜ 耗时：5–15 分钟
-> **免服务器的外网入口**：不用租服务器、不用买域名、不用调路由器端口映射。
+> **免服务器的公网入口**：不用租服务器、不用买域名、不用调路由器端口映射。
 
 **先澄清名字：** 这里是 **Tailscale Funnel**。Tailscale 本身是虚拟组网（tailnet）工具；Funnel 是它的功能之一，可以把电脑上的一个本地端口（这里是 18765）以固定 HTTPS 地址公开到互联网。另一台设备**不需要**安装 Tailscale App，直接用浏览器访问那个 `https://….ts.net` 地址即可。
 
@@ -22,7 +22,7 @@ https://<机器名>.<你的 tailnet>.ts.net   ← Tailscale Funnel（公网边�
 
 - 电脑不需要公网 IP，也不需要在路由器上开端口；只要电脑能上网、Tailscale 在线即可。
 - 电脑必须开机、不睡眠，DSH 必须运行；Tailscale 客户端必须在线。
-- 另一台设备通过蜂窝数据也可以访问（真正的外网入口）。
+- 另一台设备通过蜂窝数据也可以访问（真正的公网入口）。
 - 入口 URL 是公开可达的，但访问 DSH 仍然需要插件的一次性二维码/链接配对；公网默认不接受访问码。
 
 ---
@@ -140,10 +140,10 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 ```
 
 - 这是片段，不是整份文件：保留已有的其它公网入口和 `accessCode`、`tunnels` 等字段。
-- `publicLabels` 不需要配：`*.ts.net` 会自动显示为「外网入口 · Tailscale Funnel」。
+- `publicLabels` 不需要配：`*.ts.net` 会自动显示为「公网入口 · Tailscale Funnel」。
 - 字段含义见 [README → 配置说明](../README.md#配置说明)。
 
-保存/应用后在 **设置 → 远程控制** 应出现 **外网入口 · Tailscale Funnel**（`publicBaseUrls` 保存即时生效；手改点「应用更改」）。
+保存/应用后在 **设置 → 远程控制** 应出现 **公网入口 · Tailscale Funnel**（`publicBaseUrls` 保存即时生效；手改点「应用更改」）。
 
 > Tailscale Funnel 由 Tailscale 服务自身维护，**不需要**在插件里配置 `tunnelScript`/`tunnels`；Funnel 自身不产生隧道条目，若未配置任何 `tunnelScript`/`tunnels`，状态接口 `tunnel.active` 为 `false` 属正常（不代表失败）；若同时配置了主隧道，`tunnel.active` 反映的是那条主隧道。验收看 `tailscale funnel status`、公网 URL 和手机实测（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。
 
@@ -151,10 +151,10 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 
 ## 7. 第五步：另一台设备配对
 
-1. 在面板上找到 **外网入口 · Tailscale Funnel**，点一次「刷新」生成最新二维码。
+1. 在面板上找到 **公网入口 · Tailscale Funnel**，点一次「刷新」生成最新二维码。
 2. 另一台设备**关闭 Wi-Fi、使用蜂窝数据**（证明外网真的可用），用其系统相机或浏览器扫描该二维码。
 3. 浏览器打开配对页并自动提交 token，然后跳转到 DSH 网页端。
-4. 如果直接打开 `https://my-pc.your-tailnet.ts.net/` 而不是扫码，会看到“这台设备还没有获得访问权限。公网入口请使用一次性配对链接或二维码……”——**这是正常的**。公网入口只接受一次性 token，回面板扫该入口的二维码即可。
+4. 如果直接打开 `https://my-pc.your-tailnet.ts.net/` 而不是扫码，会看到「这台设备尚未配对。公网入口需使用一次性配对链接或二维码。请在电脑上刷新二维码或复制新链接后重试。」——**这是正常的**。公网入口默认只接受一次性 token，回面板扫该入口的二维码即可。
 5. 配对成功后地址栏变成 `https://my-pc.your-tailnet.ts.net/`（正常 DSH 页面），建议加入书签；面板设备列表会多出你的设备。刷新/切后台后再打开应保持登录（设备 Cookie 在有效期内活跃使用会续期）。
 6. 一次性二维码只能用一次且会过期；过期或提示“配对链接已失效”就回面板刷新重扫。通用规则见[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)；**局域网入口的登录态不会带到 Funnel 域名**，两个主机名分别配对。
 
@@ -207,7 +207,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 | 速度很慢 | Funnel 链路或跨地区；家庭上行带宽有限 | 文字对话可用；大文件/重度实时交互可考虑 LAN 或 Cloudflare/VPS |
 | `Funnel is not available` / 计划限制 | 当前账号/tailnet 不支持 Funnel | 改用 [Cloudflare Tunnel](04-cloudflare-tunnel.md) 或 [自建服务器](03-vps-ssh-nginx.md)，或找 tailnet 管理员 |
 | 面板里没有 Funnel 入口 | `publicBaseUrls` 没填或没应用（手改后需点「应用更改」）；JSON 格式错 | 检查配置/面板，修复后应用或点「重新读取」；看面板/状态接口 |
-| 公网显示“还没有获得访问权限” | 公网入口只接受一次性二维码/链接 | 正常现象；在面板刷新后扫描「Tailscale Funnel」二维码 |
+| 公网入口显示「这台设备尚未配对」 | 公网入口默认只接受一次性二维码/链接 | 正常现象；在面板刷新后扫描「Tailscale Funnel」二维码 |
 | 配好局域网后再配 Funnel，另一台设备还用旧登录 | 不同 hostname Cookie 不共享 | 正常；用 Funnel 的二维码再扫一次；之后把 Funnel 书签作为外出入口 |
 
 Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<https://tailscale.com/kb/1223/funnel>（界面/命令以官方当前版本为准）。通用问题见[总览 · 常见问题](README.md#6-常见问题快速版)。
@@ -235,8 +235,8 @@ Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<h
    - 关闭本次入口时用原 flags + `off`，不要未经确认执行 `tailscale funnel reset`（会清空全部 Funnel 配置）。
 3. 可先在面板「高级与部署」追加 `publicBaseUrls`（保存即时生效）；若手改则备份 `remote-control-config.json`，把该 HTTPS origin 合并进 `publicBaseUrls`（保留已有项），校验 JSON，在面板点「应用更改」。
 4. 应用/等待几秒后检查状态接口：`running:true`、`addresses` 中有 Funnel URL；面板出现对应入口。`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常），不要据此判失败。
-5. 电脑侧验证：`tailscale funnel status` 显示 Funnel on 且指向 `127.0.0.1:<实际端口>`；`curl -I https://<host>[:端口]/` 能返回配对页（通常 200）；若 502，先查 `tailscale funnel status` 与 `http://127.0.0.1:<插件端口>/`。
-6. 让用户关闭另一台设备的 Wi-Fi（用蜂窝），在面板刷新后用其系统相机扫「Tailscale Funnel」入口二维码；提醒用户直接打开根网址看到“还没有获得访问权限”是正常的。
+5. 电脑侧验证：`tailscale funnel status` 显示 Funnel on 且指向 `127.0.0.1:<实际端口>`；`curl -I https://<host>[:端口]/` 应显示配对页（通常 200）；若 502，先查 `tailscale funnel status` 与 `http://127.0.0.1:<插件端口>/`。
+6. 让用户关闭另一台设备的 Wi-Fi（用蜂窝），在面板刷新后用其系统相机扫「Tailscale Funnel」入口二维码；提醒用户直接打开根网址看到「这台设备尚未配对」是正常的。
 7. 验证 `status.devices` 增加（首次在该主机名配对时；如果用户之前已经在该主机名配对过，可能不增加，以另一台设备的浏览器能打开为准）、另一台设备的浏览器能打开会话并刷新后仍登录；只撤销你自己的测试设备。
 8. 汇报并交代：电脑需开机且未睡眠（Windows 可提示用户在「设置 → 远程控制」打开「保持电脑唤醒」，默认关闭，仅接电源且未主动合盖或睡眠时有效）、保持 Tailscale 和 DSH 运行、`--bg` 才能重启后自动恢复、节点密钥过期风险、如何用原命令 + `off` 关闭入口、如何更新配置。不要声称成功除非实际验证过。
 

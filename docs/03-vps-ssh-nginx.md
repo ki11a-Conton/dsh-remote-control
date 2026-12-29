@@ -1,6 +1,6 @@
 # 03 · 自建服务器（VPS + SSH 反向隧道 + nginx）部署手册
 
-> 面板名称：**外网入口 · 自建服务器**（自定义域名想显示此标签可在 `publicLabels` 配；`*.sslip.io` 自动显示）
+> 面板名称：**公网入口 · 自建服务器**（自定义域名想显示此标签可在 `publicLabels` 配；`*.sslip.io` 自动显示）
 > 难度：★★★★ ｜ 成本：一台有公网 IP 的 VPS + 一个域名（可省）｜ 耗时：30–60 分钟
 > 适合想自己掌控全部链路、已有云服务器和域名的人。**没有 VPS 就直接看 [Tailscale Funnel](02-tailscale-funnel.md)，不用为此专门买服务器。**
 
@@ -31,7 +31,7 @@
 
 以下以 Debian/Ubuntu 为例（root 或加 `sudo`）。**动手前先盘点现状**（`sudo nginx -T`、`sudo certbot certificates`、现有站点与安全组）：
 
-> ⚠️ **若 VPS 已有 nginx 站点/证书服务其它业务，不要覆盖或删除**：只新增独立站点文件，`server_name` 用独立子域名；同名文件已存在时备份或换唯一文件名。
+> **若 VPS 已有 nginx 站点/证书服务其它业务，不要覆盖或删除**：只新增独立站点文件，`server_name` 用独立子域名；同名文件已存在时备份或换唯一文件名。
 
 ### 2.1 DNS 指向 VPS
 
@@ -225,7 +225,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 
 应用或重启 DSH Desktop / `dsh web`（手改点「应用更改」；restart 类自动重启内核约 1 秒，controller 未就绪才重启 DSH），等 10–15 秒，依次检查：
 
-1. **面板**：设置 → 远程控制出现 **外网入口 · 自建服务器**（未配 `publicLabels` 时自定义域名可能显示其它标签，二维码仍可用）；已配对的局域网入口仍在。
+1. **面板**：设置 → 远程控制出现 **公网入口 · 自建服务器**（未配 `publicLabels` 时自定义域名可能显示其它标签，二维码仍可用）；已配对的局域网入口仍在。
 2. **插件状态接口**：`running: true`、`addresses` 含 `https://remote.example.com`；若用了插件管理的隧道，看 `tunnel.active` / `tunnels[]` 对应项（含义见[总览 · active 的权威含义](README.md#24-安装后的自检)）。
 3. **VPS 上**：`sudo ss -lntp | grep 18766` 应看到 `sshd` 监听 `127.0.0.1:18766`（不是 `0.0.0.0`）。
 4. **公网验证**：`curl -I https://remote.example.com/` 应返回 `HTTP/2 200`（或 200）并显示配对页/跳转；502 见排查表。
@@ -235,7 +235,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 
 ## 4. 配对与使用
 
-按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **外网入口 · 自建服务器**，点刷新后用系统相机扫码（直接打开根网址会提示需一次性链接，属正常）；配对成功后把 `https://remote.example.com/` 加入书签；每个入口 Cookie 独立，局域网/这个域名/其它入口各自扫码；验收时另一台设备关闭 Wi-Fi 用蜂窝数据，确认走的是公网链路。
+按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **公网入口 · 自建服务器**，点刷新后用系统相机扫码（直接打开根网址会提示需一次性配对链接或二维码，属正常）；配对成功后把 `https://remote.example.com/` 加入书签；每个入口 Cookie 独立，局域网/这个域名/其它入口各自扫码；验收时另一台设备关闭 Wi-Fi 用蜂窝数据，确认走的是公网链路。
 
 ## 5. 日常维护
 
@@ -275,7 +275,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 | **插件** 上传文件 413 | nginx `client_max_body_size` 或插件请求体上限 | 调大 nginx 的 `client_max_body_size`（并重启 nginx）；插件上限见 [README → 配置说明](../README.md#配置说明) |
 | **插件** 昨天能用今天不行 | 电脑睡眠/重启后 DSH 没启动；VPS 重启后 nginx 没自启；网络/IP 变化；证书到期 | 检查 DSH 是否运行；面板/状态；VPS `systemctl status nginx`；`certbot certificates`；看日志与 `tunnel.active` |
 
-通用问题（“还没有获得访问权限”、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
+通用问题（「这台设备尚未配对」、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
 
 ## 7. 安全清单（VPS 特有）
 
@@ -297,7 +297,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 3. 服务器端：按需安装 nginx/certbot；**先检查 `sudo nginx -T`、现有站点与证书**；用独立站点文件，同名已存在则备份或换唯一名称；用临时 HTTP 配置或既有方式拿证书；套用 `examples/nginx-dsh-remote.conf`（替换域名/证书路径/端口），`nginx -t` 通过后再 reload；不要对不熟悉的现状直接 `rm -rf` 或覆盖整个 nginx 配置。
 4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1`/`.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`；Windows 查 `pwsh.exe` 绝对路径并检查 `tunnelPwsh`；Linux `chmod +x`，把脚本目录 chown 给运行 DSH 的用户并确认 `logs/` 可写。先备份配置，合并 `publicBaseUrls`、`publicLabels`：已有 `tunnelScript` 时不覆盖，把本次 VPS 隧道追加进 `tunnels`（`{name:"vps", script:"...", pwsh:"..."}`）；还没有主隧道时可用 `tunnelScript` + `tunnelPwsh`（或同样用 `tunnels` 项）；保留其它字段，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
 5. 应用/重启后读 `remote-control-url.txt`/状态接口（`running:true`、`addresses` 含域名）。插件管理的隧道需 `tunnel.active`/`tunnels[]` 对应项为 `true` **且**看日志确认 SSH 实际连接、VPS `sudo ss -lntp | grep 18766` 只见回环监听；`active: true` 本身不代表连通。
-6. 验证 `curl -I https://<域名>/` 返回配对页（2xx）；WebSocket 不能只靠 `curl` 证明，需让另一台设备的浏览器实际打开会话看实时输出，或至少确认 nginx 含 Upgrade/SSE/关闭 buffering 的配置。
+6. 验证 `curl -I https://<域名>/` 应显示配对页（2xx）；WebSocket 不能只靠 `curl` 证明，需让另一台设备的浏览器实际打开会话看实时输出，或至少确认 nginx 含 Upgrade/SSE/关闭 buffering 的配置。
 7. 让用户刷新面板二维码，用另一台设备的浏览器蜂窝数据扫码；首次在该域名配对时确认设备数增加；只撤销测试设备。
 8. 汇报域名、扫码方式、隧道状态与日志证据、备份路径、如何关闭/回退；失败就给出卡住的分段（DNS/nginx/证书/SSH/插件/DSH）和实际错误日志；不要在公开回复输出访问码、token、私钥或敏感配置值。
 

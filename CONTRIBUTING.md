@@ -40,16 +40,16 @@ npm test                                           # Node 集成/冒烟测试（
 ## 测试
 
 ```powershell
-npm run test:rust     # Rust 单元测试：config 归一化、secret 哈希与配对页渲染、request.rs 的请求分类与转发决策
+npm run test:rust     # Rust 单元测试：config 归一化、secret 哈希、配对页/错误页渲染（含语言协商）、request.rs 的请求分类与转发决策
 npm test              # Node 冒烟/集成/面板配置测试（含 config-api、panel-config），使用 bin/ 下的预编译内核
 node scripts/check-doc-links.mjs   # 文档相对链接、锚点与围栏配对检查
 ```
 
 测试不需要真实 DSH profile、不会安装插件，也不会改动 live 配置。Windows 的隧道用例用 `pwsh`（或 `DSH_TEST_PWSH` 指定的 PowerShell）启动 dummy 脚本；Linux/macOS 用 `/bin/bash` 启动可执行 dummy 监督器。
 
-- `test/rust-core.smoke.test.mjs`：Rust 内核 + mock DSH / mock ticket 回调——本地/公网配对页、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、票据交换与 401 重试、滑动续期、API 代理 Host/Origin 重写、跨站拒绝、WebSocket echo、刷新/撤销设备、端口回退（不改写 `config.port`）、隧道生命周期、状态目录回退。
+- `test/rust-core.smoke.test.mjs`：Rust 内核 + mock DSH / mock ticket 回调——本地/公网配对页（中英双语与语言协商）、公网拒绝访问码、Chromium `Origin: null` 同源 POST、一次性 token 复用、票据交换与 401 重试、滑动续期、API 代理 Host/Origin 重写、跨站拒绝、WebSocket echo、刷新/撤销设备、端口回退（不改写 `config.port`）、隧道生命周期、状态目录回退。
 - `test/config-api.test.mjs`：relay 配置路由/controller/回滚——门禁拒绝（未登录 401/403、Host/Origin/CSRF 403）、409/422、自动重启（仅 restart 字段）、`.rejected-<时间戳>.json` 回滚、legacy 旧内核/旧 relay 501 `unsupported-config-api`；可选真内核用例需 `DSH_RC_REAL_CORE` 指向新内核。
-- `test/panel-config.test.mjs`：v2 配置面板——五卡（局域网与访问码合卡）、待应用/冲突/运行失败/空态、更换访问码/诊断 Modal、高级折叠、旧内核降级、i18n 与安全文本渲染。
+- `test/panel-config.test.mjs`：v2 配置面板——五卡（局域网与访问码合卡）、待应用/冲突/运行失败/空态、更换访问码/诊断弹窗、高级折叠、旧内核降级、i18n 与安全文本渲染。
 - `npm test` 已包含 `config-api.test.mjs` 与 `panel-config.test.mjs`（见 `package.json`）。
 - `test/wrapper.smoke.test.mjs`：Node 包装器 + 假 DSH 宿主——内核启动、host 状态路由与二维码 SVG、管理页内联脚本在 DOM 就绪后渲染、refresh CSRF 守卫、revoke 校验、dispose 后关闭远程监听。
 - `test/wrapper.compat.test.mjs`：分别模拟 DSH 0.2.x 的 `connection.authenticatedUrl()` 与 0.3.x 无 `connection`、仅 `webserver/entry-url` 的宿主；断言路由声明 `auth: 'anonymous'`、两条票据通道都能完成配对→换票→进入应用，并锁定清单里没有 `engines.dsh` / `@deepseek-ai/dsh*` peer 依赖。

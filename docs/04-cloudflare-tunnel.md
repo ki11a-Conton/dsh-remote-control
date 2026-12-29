@@ -1,6 +1,6 @@
 # 04 · Cloudflare Tunnel 部署手册
 
-> 面板名称：**外网入口 · Cloudflare Tunnel**
+> 面板名称：**公网入口 · Cloudflare Tunnel**
 > 难度：★★★ ｜ 成本：免费 Cloudflare 套餐 + 一个你自己的域名（域名本身可能要花钱）｜ 耗时：15–30 分钟
 > 适合**已经有域名、并且域名 DNS 托管在 Cloudflare** 的人。没有域名或不想折腾 DNS，直接用 [Tailscale Funnel](02-tailscale-funnel.md)。
 
@@ -33,7 +33,7 @@ Cloudflare Tunnel 让你**不用公网 IP、不用在路由器开端口**，就�
 
 ## 3. 第一步：把域名接入 Cloudflare
 
-> ⚠️ **切换 NS 会影响整个域名**：Cloudflare 会接管这个域名（zone）下的**所有** DNS 记录。如果域名已用于网站、邮箱或其它服务，先把现有 DNS 记录（A / AAAA / CNAME / MX / TXT / SRV / CAA 等）导出或截图，并在 Cloudflare 里逐项核对/补全后再切 NS；自动扫描不保证找全 MX/TXT 等记录。如果启用了 **DNSSEC**，通常需要先在原 DNS 服务商移除 DS 记录（并等 TTL 过期），切换后再到 Cloudflare 开启 DNSSEC，否则解析可能失败。**不想迁移现有业务时，给入口用专用的新子域名或新域名，不要拿承载其它服务的主域名直接切。** 官方步骤：<https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/>
+> **切换 NS 会影响整个域名**：Cloudflare 会接管这个域名（zone）下的**所有** DNS 记录。如果域名已用于网站、邮箱或其它服务，先把现有 DNS 记录（A / AAAA / CNAME / MX / TXT / SRV / CAA 等）导出或截图，并在 Cloudflare 里逐项核对/补全后再切 NS；自动扫描不保证找全 MX/TXT 等记录。如果启用了 **DNSSEC**，通常需要先在原 DNS 服务商移除 DS 记录（并等 TTL 过期），切换后再到 Cloudflare 开启 DNSSEC，否则解析可能失败。**不想迁移现有业务时，给入口用专用的新子域名或新域名，不要拿承载其它服务的主域名直接切。** 官方步骤：<https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/>
 
 切 NS 前确认：
 
@@ -208,7 +208,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 按配置修改方式应用或重启 DSH Desktop / `dsh web`（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，controller 未就绪才重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
 
-1. **设置 → 远程控制**：出现 **外网入口 · Cloudflare Tunnel** 条目和二维码。
+1. **设置 → 远程控制**：出现 **公网入口 · Cloudflare Tunnel** 条目和二维码。
 2. **插件状态接口**：`tunnels` 数组里有一项 `name: "cloudflare"`、`active: true`、`pid` 有效；`addresses` 包含 `https://dsh.example.com`。**`active` 只表示监督脚本进程存在，不代表 cloudflared 已连上 Cloudflare**（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。Token 服务模式（第 8 节）没有 `tunnels` 项和 `active`，直接看 Cloudflare 后台连接器状态。
 3. **Cloudflare 后台**：Zero Trust → Networks → Tunnels → 你的隧道显示 **Healthy**；DNS 里 `dsh.example.com` 的 CNAME 指向 `<UUID>.cfargotunnel.com` 且已代理。
 4. **日志**：`C:\dsh-remote\logs\cf-tunnel.log` / `cf-run-*.err.log`（或 `/opt/dsh-remote/logs/`）应看到正常注册连接的日志（例如 `Registered tunnel connection`）。Linux 上目录归 root、日志为空但 `active:true` 时见排查表。
@@ -217,7 +217,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 ## 7. 第五步：另一台设备配对
 
-按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **外网入口 · Cloudflare Tunnel**，点刷新后用系统相机扫码（直接打开 `https://dsh.example.com/` 会提示需一次性配对链接，属正常）；配对成功后把地址加入书签；每个入口 Cookie 独立，局域网、Tailscale、Cloudflare、VPS 域名分别配对；建议用蜂窝数据验收。
+按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **公网入口 · Cloudflare Tunnel**，点刷新后用系统相机扫码（直接打开 `https://dsh.example.com/` 会提示需一次性配对链接或二维码，属正常）；配对成功后把地址加入书签；每个入口 Cookie 独立，局域网、Tailscale、Cloudflare、VPS 域名分别配对；建议用蜂窝数据验收。
 
 ## 8. 备选方案：Zero Trust 面板的 Token 隧道（不随 DSH 启停）
 
@@ -228,7 +228,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 3. 在隧道配置里添加 Public hostname：`dsh.example.com` → Service：`http://127.0.0.1:18765`；保存后 Cloudflare 会自动创建 DNS 记录。
 4. 只改插件配置的 `publicBaseUrls`（加 `https://dsh.example.com`，需要的话加 `publicLabels`）；**不要**在 `tunnels` 里再启动一份配置驱动的 cloudflared，也不要重复创建同名路由。
 5. 保存或点「应用更改」（`publicBaseUrls`/`publicLabels` 面板保存即时生效；无需重启 DSH）；面板出现 Cloudflare 入口二维码；另一台设备的浏览器扫码配对。
-6. 验证：Cloudflare 后台看连接器是否 **Healthy**、`curl -I https://dsh.example.com/` 返回配对页、另一台设备蜂窝扫码后能打开并操作；排查看 Cloudflare 后台和 `cloudflared` 服务日志。区别是：DSH 关闭时 `cloudflared` 服务仍可能在运行，需要单独停它的服务；**没有插件管理的隧道，`tunnel.active` 为 `false` 属正常**，不要用它判断成功/失败。
+6. 验证：Cloudflare 后台看连接器是否 **Healthy**、`curl -I https://dsh.example.com/` 应显示配对页、另一台设备蜂窝扫码后能打开并操作；排查看 Cloudflare 后台和 `cloudflared` 服务日志。区别是：DSH 关闭时 `cloudflared` 服务仍可能在运行，需要单独停它的服务；**没有插件管理的隧道，`tunnel.active` 为 `false` 属正常**，不要用它判断成功/失败。
 
 > 面板 token 等同于隧道凭据，**不要发到聊天/提交到 Git**。不熟悉系统服务时优先用第 5 节的 `config.yml` 方式（示例脚本即按该方式编写）。
 
@@ -264,7 +264,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 | **应用** 页面加载但 JS 报错/无法交互 | Rocket Loader / Auto Minify / WAF 干扰；缓存了旧资源 | 针对该 hostname 关闭 Rocket Loader、Auto Minify；创建 WAF/Bot 跳过规则；清除 Cloudflare 缓存；确认 WebSocket 没被拦截 |
 | **应用** 上传文件失败（413 / 请求体过大） | 第三方入口请求体上限或插件上限 | 大文件改走局域网/自建 VPS；压缩文件；第三方限额以 Cloudflare 当前规则为准；插件上限见 [README → 配置说明](../README.md#配置说明) |
 
-通用问题（“还没有获得访问权限”、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
+通用问题（「这台设备尚未配对」、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
 
 ## 11. 安全提醒（Cloudflare 特有）
 
