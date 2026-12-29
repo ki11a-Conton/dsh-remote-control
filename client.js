@@ -771,6 +771,53 @@ window.__ModuleLoader__.load({
       });
     }
 
+    // Self-drawn line icons shared by diagnostics and modals. One 24px grid,
+    // currentColor strokes, no icon font or emoji.
+    function RcIcon(props) {
+      const name = props && props.name;
+      const size = (props && props.size) || 16;
+      const svgProps = {
+        className: 'rc-icon' + (props && props.className ? ' ' + props.className : ''),
+        width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
+        stroke: 'currentColor', strokeWidth: 1.75, strokeLinecap: 'round', strokeLinejoin: 'round',
+        'aria-hidden': 'true', focusable: 'false',
+      };
+      if (name === 'checkCircle') {
+        return h('svg', svgProps,
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
+          h('polyline', { key: 'p', points: '8 12 11 15 16 9' }),
+        );
+      }
+      if (name === 'warningTriangle') {
+        return h('svg', svgProps,
+          h('path', { key: 'p', d: 'M12 3 L22 20 H2 Z' }),
+          h('line', { key: 'l', x1: 12, y1: 9, x2: 12, y2: 13.5 }),
+          h('circle', { key: 'd', cx: 12, cy: 17, r: 1, fill: 'currentColor', stroke: 'none' }),
+        );
+      }
+      if (name === 'errorCircle') {
+        return h('svg', svgProps,
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
+          h('line', { key: 'a', x1: 9, y1: 9, x2: 15, y2: 15 }),
+          h('line', { key: 'b', x1: 15, y1: 9, x2: 9, y2: 15 }),
+        );
+      }
+      if (name === 'infoCircle') {
+        return h('svg', svgProps,
+          h('circle', { key: 'c', cx: 12, cy: 12, r: 9 }),
+          h('line', { key: 'l', x1: 12, y1: 11, x2: 12, y2: 16 }),
+          h('circle', { key: 'd', cx: 12, cy: 8, r: 1, fill: 'currentColor', stroke: 'none' }),
+        );
+      }
+      if (name === 'power') {
+        return h('svg', svgProps,
+          h('path', { key: 'a', d: 'M12 3 v8' }),
+          h('path', { key: 'b', d: 'M7.5 6.2 a7 7 0 1 0 9 0' }),
+        );
+      }
+      return null;
+    }
+
     // Run state follows the host's plugin rows: a StateDot plus a quiet text
     // label. running=false uses the host's error dot (red), never idle grey.
     function RcStatus(props) {
@@ -920,21 +967,24 @@ window.__ModuleLoader__.load({
         },
       },
         h('div', {
-          className: 'rc-modal-fallback' + (props.className ? ' ' + props.className : ''),
+          className: 'rc-modal-fallback' + (props.className ? ' ' + props.className : '') + (props.tone === 'warning' ? ' is-warning' : ''),
           role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'rc-modal-fallback-title',
           'aria-describedby': props.description ? 'rc-modal-fallback-desc' : undefined,
           tabIndex: -1, ref: dialogRef,
         },
           h('div', { className: 'rc-modal-fallback-head' },
-            h('h2', { id: 'rc-modal-fallback-title', className: 'rc-modal-fallback-title' }, props.title),
+            h('h2', { id: 'rc-modal-fallback-title', className: 'rc-modal-fallback-title' + (props.tone === 'warning' ? ' is-warning' : '') },
+              props.tone === 'warning' ? h(RcIcon, { name: 'warningTriangle', size: 20, className: 'rc-modal-fallback-warn-icon' }) : null,
+              props.title,
+            ),
             h('button', {
               type: 'button', className: 'rc-modal-fallback-close',
               'aria-label': props.closeLabel || 'Close',
               onClick: function () { if (props.onClose) props.onClose(); },
-            }, '×'),
+            }, h('span', { className: 'rc-close-glyph', 'aria-hidden': 'true' })),
           ),
           props.description ? h('p', { id: 'rc-modal-fallback-desc', className: 'rc-modal-desc' }, props.description) : null,
-          h('div', { className: 'rc-modal-fallback-body' }, props.children),
+          h('div', { className: 'rc-modal-fallback-body' + (props.contentClassName ? ' ' + props.contentClassName : '') }, props.children),
           props.footer ? h('div', { className: 'rc-modal-fallback-footer' }, props.footer) : null,
         ),
       );
@@ -967,7 +1017,7 @@ window.__ModuleLoader__.load({
       zh: {
         navTitle: '远程控制',
         title: '远程控制',
-        subtitle: '从另一台设备的浏览器远程访问这台电脑上的 DSH。',
+        subtitle: '用另一台设备的浏览器，远程使用这台电脑上的 DSH。',
         statusOn: '运行中',
         statusOff: '未运行',
         statusTitle: '本机服务正在监听；公网可达性见连接入口与诊断。',
@@ -976,7 +1026,7 @@ window.__ModuleLoader__.load({
         retry: '重试',
         diagRun: '运行诊断',
         scanTitle: '连接入口',
-        scanHint: '用另一台设备扫码或打开链接，一次有效；刷新后旧二维码和链接失效，已配对设备不受影响。',
+        scanHint: '用另一台设备扫码或打开链接，一次有效；刷新后旧二维码和链接失效；已配对设备不受影响。',
         refresh: '刷新二维码',
         refreshing: '刷新中…',
         expiresAt: '有效至 {time}',
@@ -987,7 +1037,7 @@ window.__ModuleLoader__.load({
         copyCodeLabel: '复制访问码',
         qrMissing: '二维码不可用，请复制链接。',
         entryEmptyTitle: '现在没有可用的连接入口。',
-        entryEmptyLanOff: '开启局域网访问后，同一 Wi-Fi 下的设备才能访问这台电脑；系统防火墙可能询问是否允许。',
+        entryEmptyLanOff: '局域网或 Tailscale 网络中的设备将能访问这台电脑；系统防火墙可能询问是否允许。',
         entryEmptyNoAddr: '检查这台电脑是否已连接局域网。',
         entryEmptyCustom: '监听地址由配置文件指定；请检查网络连接或运行诊断。',
         enableLan: '开启局域网访问',
@@ -1002,31 +1052,33 @@ window.__ModuleLoader__.load({
         unsupportedConfig: '远程服务版本较旧，暂时无法在面板修改配置；重启 DSH 或更新插件后可用。',
         lanAccessTitle: '局域网与访问码',
         lanLabel: '局域网访问',
+        lanDesc: '开启后，局域网或 Tailscale 网络中的设备可以连接这台电脑。',
+        lanApplyBusy: '正在应用…',
+        busyStillWorking: '仍在处理，请稍候。',
         pendingTag: '待应用',
         pendingTagTitle: '应用更改后生效',
-        lanOnDesc: '关闭会断开局域网已配对设备；上方连接入口包含「局域网 · WLAN」，请只在可信 Wi-Fi 下使用；系统防火墙可能询问是否允许。',
-        lanOffDesc: '已关闭；开启后上方连接入口会多出「局域网 · WLAN」，同一 Wi-Fi 下的设备才能访问，系统防火墙可能询问是否允许。',
         lanPendingOnDesc: '配置已改为开启，尚未应用；当前局域网入口仍不可用。',
         lanPendingOffDesc: '配置已改为关闭，尚未应用；当前局域网入口仍可用。',
         lanCustomDesc: '监听地址由配置文件指定，此处不可切换；修改请编辑配置文件后应用。',
-        lanBusyDesc: '正在应用…（远程服务将重启，远程连接会短暂中断，已配对设备无需重配）',
         lanFailed: '未能更改局域网访问，请重试。',
         lanAddress: '当前局域网地址：{address}',
-        lanNoAddress: '没有发现局域网地址；检查网络连接或运行诊断',
-        configReadonly: '配置文件为只读，暂时无法更改。',
-        configInvalid: '配置文件有误，暂时无法更改。',
-        configSafeMode: '服务处于安全模式，暂时无法更改。',
+        tailscaleAddress: 'Tailscale 地址：{address}',
+        lanNoAddress: '未检测到局域网地址。',
+        configReadonly: '配置文件为只读，无法更改。',
+        configInvalid: '配置文件有误，无法更改。',
+        configSafeMode: '服务处于安全模式，无法更改。',
         configConflictRetry: '配置文件刚刚有更新，已刷新，请重试。',
         accessTitle: '访问码',
         accessLabel: '访问码登录',
-        accessOnDesc: '同一 Wi-Fi 下的设备可输入此码登录。关闭后，新设备只能扫码配对；已配对设备不受影响。',
-        accessOffDesc: '访问码登录已关闭，另一台设备只能扫码配对；已配对设备不受影响。',
-        accessPublicOnlyDesc: '公网入口也可用此码登录。关闭后，新设备只能扫码配对；已配对设备不受影响。',
-        accessPublicWarn: '公网入口也可用此码登录（风险较高）；建议只把码给可信设备。',
-        accessM2RowDesc: '当前没有可用入口。',
-        accessM2Title: '访问码登录已开启，但当前没有可用入口。',
-        accessM2LanOff: '局域网访问已关闭；在卡片顶部开启「局域网访问」后即可使用。',
-        accessM2NoAddr: '没有发现局域网地址；检查网络连接或运行诊断。',
+        accessDesc: '开启后，局域网或 Tailscale 网络中的设备可凭此码登录。',
+        accessPublicOnlyDesc: '开启后，公网入口也可凭此码登录。',
+        accessPublicWarn: '公网使用访问码安全性较低；请只与你信任的人共享。',
+        accessM2RowDesc: '暂不可用。',
+        accessM2Title: '访问码登录已开启，但暂时不可用。',
+        accessM2LanOff: '开启局域网访问后即可使用。',
+        accessM2NoAddr: '未检测到局域网地址。',
+        accessM2NoCode: '配置中没有设置访问码；暂时无法使用。',
+        accessM2LanCustom: '监听地址由配置文件指定；请检查该地址与网络连接。',
         accessUnavailRunning: '远程服务未运行时，访问码暂不可用。',
         accessSaveBusy: '正在保存…',
         accessSaveFailed: '未能保存访问码设置，请重试。',
@@ -1043,20 +1095,21 @@ window.__ModuleLoader__.load({
         codeShow: '显示',
         codeHideAria: '隐藏访问码',
         codeShowAria: '显示访问码',
-        changeCode: '更换访问码…',
+        changeCode: '更换访问码',
         changeCodeAria: '更换访问码',
         changeTitle: '更换访问码',
-        changeDesc: '另一台设备下次登录时会使用新的 6 位码；已配对设备不受影响。',
-        changeHint: '保存后旧访问码立即失效，不会中断连接。',
+        changeDesc: '新设备登录时需使用新的访问码；已配对设备不受影响。',
+        changeHint: '仅支持 6 位数字；保存后旧码立即失效。',
+        changePrefillNote: '已预填一组随机码，可直接保存或自行修改。',
         newCodeLabel: '新访问码',
         newCodePlaceholder: '6 位数字',
         regenerate: '换一组',
-        saveAndChange: '保存并更换',
+        saveAndChange: '更换访问码',
         savingCode: '正在更换…',
         codeInvalidLen: '请输入 6 位数字。',
-        codeSame: '新访问码与当前相同。',
+        codeSame: '这与当前访问码相同。',
         codeSaveFailed: '保存失败：{error}',
-        change409: '配置文件刚被修改，未保存；已载入最新配置，请核对后再点保存。',
+        change409: '配置文件刚有变动，本次修改未保存。已载入最新配置，请核对后重试。',
         codeChanged: '访问码已更换',
         devicesTitle: '已配对设备',
         noDevicesPairedAccess: '还没有已配对设备。用另一台设备扫码，或输入上方访问码登录。',
@@ -1065,12 +1118,15 @@ window.__ModuleLoader__.load({
         remove: '移除',
         removeAria: '移除 {name}',
         removeTitle: '移除设备？',
-        removeDesc: '移除后，此设备需要重新配对才能连接。',
+        removeDesc: '这台设备将需要重新配对才能连接；其他设备不受影响。',
+        removeStillPair: '移除只取消这台设备的配对：已打开的连接可能保留到断开，知道访问码的人仍可重新配对。',
+        removeAlsoChange: '如果设备丢失或不再可信，请同时更换访问码。',
         removingDevice: '正在移除…',
         deviceFallback: '设备',
         pairedOn: '配对日期 {date}',
         lastUsed: '最近使用 {time}',
         removeFailed: '移除失败：{error}',
+        deviceRemoved: '已移除设备',
         cancel: '取消',
         close: '关闭',
         filesTitle: '文件',
@@ -1085,17 +1141,18 @@ window.__ModuleLoader__.load({
         awakeSaveFailed: '无法保存设置，请检查配置文件。',
         localOnly: '此页面仅在本机可见。',
         copyFailed: '复制失败，请手动选择文本复制。',
-        yesterday: '昨日 {time}',
-        tomorrow: '明日 {time}',
+        yesterday: '昨天 {time}',
+        tomorrow: '明天 {time}',
         advTitle: '高级与部署',
         advSummary: '端口 {port} · 公网入口 {count}',
         advSummaryFallback: '端口 {port}（{requested} 被占用） · 公网入口 {count}',
         advDirty: '未保存的更改',
-        advConflictSummary: '草稿未保存 · 配置有冲突',
-        advIntro: '这些设置与上方「文件」卡共用同一份配置文件，保存即生效；改动端口或其他需重启的设置时，远程服务会重启并短暂中断连接，已配对设备无需重配。',
+        advConflictSummary: '草稿冲突',
+        advIntro: '与「文件」卡共用配置文件，保存即生效；端口等改动会重启远程服务。',
         advPending: '配置有更新，尚未应用。',
         advPublicGroup: '公网入口',
-        advAdd: '+ 添加',
+        advAdd: '添加',
+        advAddAria: '添加公网入口',
         advRemove: '移除',
         advPublicUrlLabel: '入口地址',
         advPublicLabelLabel: '显示名称（可选）',
@@ -1104,21 +1161,24 @@ window.__ModuleLoader__.load({
         advPublicUrlAria: '公网入口 {n} 地址',
         advPublicLabelAria: '公网入口 {n} 显示名称',
         advPublicRemoveAria: '移除公网入口 {n}',
-        advPublicHelper: '这里只填写入口地址（http:// 或 https:// 开头，路径会被忽略）；实际转发由外部隧道和服务器完成。',
-        advPublicEmpty: '尚未配置公网入口；只在局域网使用可以留空。',
+        advPublicHelper: '填写 http:// 或 https:// 地址；路径会被忽略，转发由隧道或服务器负责。',
+        advPublicEmpty: '尚未配置公网入口；需要外网访问时再添加。',
         advNetworkGroup: '网络与有效期',
         advPort: '监听端口',
-        advPortHint: '端口被占用时会自动改用其他端口；这里填写的值不会被改写。',
+        advPortHint: '端口被占用时会自动改用其他端口，此处填写的值保持不变。',
         advPortFallback: '当前实际监听 {effective}（{requested} 被占用）。',
         advPairTtl: '二维码有效期',
         advPairTtlHint: '只影响之后新生成的二维码。',
         advDeviceMaxAge: '设备登录有效期',
         advDeviceMaxAgeHint: '超过这个天数未使用的设备会被移除，需要重新配对。',
         advDeviceMaxAgeWarn: '超过 {n} 天未使用的已配对设备将在下次远程服务启动时移除，需重新配对；若本次保存触发重启，则立即移除。',
+        advDeviceMaxAgeWarnOne: '超过 {n} 天未使用的已配对设备将在下次远程服务启动时移除，需重新配对；若本次保存触发重启，则立即移除。',
         advDeviceMaxAgeApprox: '其中约 {k} 台已超期。',
+        advUnitMinute: '分钟',
         advUnitMinutes: '分钟',
+        advUnitDay: '天',
         advUnitDays: '天',
-        advSecurityGroup: '安全与外部（只读）',
+        advSecurityGroup: '只读设置',
         advAllowPublic: '允许公网使用访问码',
         advAllowPublicOff: '关闭',
         advAllowPublicOn: '已开启（仅限配置文件修改）',
@@ -1132,7 +1192,7 @@ window.__ModuleLoader__.load({
         advTunnelsScript: '脚本：{path}',
         advTunnelsMore: '另 {n} 个',
         advTunnelsConfigured: '已配置 {n} 个',
-        advUpstream: '上游地址',
+        advUpstream: 'DSH 网页服务地址',
         advUpstreamAuto: '由 DSH 自动提供',
         advUpstreamConfig: '配置文件指定',
         advUnknown: '另有 {n} 项未识别，原样保留',
@@ -1140,7 +1200,7 @@ window.__ModuleLoader__.load({
         advEnabledValue: '已停用（配置文件）',
         advLogLevel: '日志级别（当前未生效）：{value}',
         advExternal: 'SSH 目标/远程端口、密钥、Caddy/nginx、DNS 与防火墙由外部隧道脚本和服务器管理，不在此文件。',
-        advReadOnlyReason: '配置文件不可写，无法保存更改。',
+        advReadOnlyReason: '配置文件为只读，无法保存更改。',
         advDiscard: '放弃更改',
         advSave: '保存并应用',
         advSaving: '正在应用…',
@@ -1148,8 +1208,8 @@ window.__ModuleLoader__.load({
         advSaved: '已应用',
         advSaveFailed: '保存失败：{error}',
         advConflictTitle: '配置文件已在别处修改。当前草稿尚未保存。',
-        advConflictDesc: '「放弃草稿并重新载入」会用磁盘最新值替换表单。',
-        advConflictReload: '放弃草稿并重新载入',
+        advConflictDesc: '「放弃并重新加载」会用配置文件的最新内容替换表单。',
+        advConflictReload: '放弃并重新加载',
         advFieldPort: '请输入 1–65535 的端口。',
         advFieldUrl: '请输入 http:// 或 https:// 开头的完整入口地址。',
         advFieldUrlRequired: '请填写入口地址。',
@@ -1169,7 +1229,7 @@ window.__ModuleLoader__.load({
         pendingRecovering: '正在恢复远程服务…',
         applyFailed: '应用失败：{error}',
         applyRolledBack: '未能应用更改：{error}。已恢复原配置，未生效。',
-        applyRollbackFailed: '应用失败且自动恢复未完成：{error}。远程服务当前不可用；配置文件可能仍为未应用的新版本（被拒副本已保存）。',
+        applyRollbackFailed: '应用失败，自动恢复也未完成：{error}。远程服务当前不可用；配置文件可能仍是未生效的新版本（被拒绝的副本已保留）。',
         applyRetryRecover: '重试恢复',
         recoverFailed: '恢复失败：{error}',
         recoverDefault: '恢复失败，远程服务仍不可用。',
@@ -1181,75 +1241,104 @@ window.__ModuleLoader__.load({
         reasonCacheUnverified: '无法确认可回滚的备份',
         reasonUnreachable: '远程服务重启后无法连接',
         parseErrorTitle: '配置文件无法解析',
-        parseErrorDesc: '配置文件无法解析：第 {line} 行第 {column} 列，{reason}。当前仍按上次设置运行；面板不会覆盖这个文件。',
-        parseErrorNoPos: '配置文件无法解析。当前仍按上次设置运行；面板不会覆盖这个文件。',
+        parseErrorDescRunning: '配置文件无法解析：第 {line} 行第 {column} 列，{reason}。远程服务仍按上次设置运行；面板不会覆盖这个文件。',
+        parseErrorDescStopped: '配置文件无法解析：第 {line} 行第 {column} 列，{reason}。远程访问已暂停；修正文件后点「重新读取」，再点「重启并恢复」。面板不会覆盖此文件。',
+        parseErrorNoPosRunning: '配置文件无法解析。远程服务仍按上次设置运行；面板不会覆盖这个文件。',
+        parseErrorNoPosStopped: '配置文件无法解析，远程访问已暂停。修正文件后点「重新读取」，再点「重启并恢复」。面板不会覆盖此文件。',
+        parseErrorReason: '详情：{reason}',
         reloadConfig: '重新读取',
         reloadingConfig: '正在读取…',
         reloadFailed: '重新读取失败：{error}',
         readonlyBanner: '配置文件为只读，无法在面板保存更改。',
         conflictBannerTitle: '配置文件有更新；高级区有未保存草稿，请先处理冲突。',
         conflictView: '查看冲突',
-        confirmTitle: '确认应用更改',
+        confirmTitle: '确认更改',
+        confirmTitleLanOn: '开启局域网访问？',
+        confirmTitleLanOff: '关闭局域网访问？',
+        confirmTitleAccessOn: '开启访问码登录？',
+        confirmTitleAccessOff: '关闭访问码登录？',
+        confirmTitleCode: '更换访问码？',
+        confirmTitleRecover: '恢复远程服务？',
         confirmCancel: '取消',
-        confirmContinue: '确认并继续',
-        confirmNote: '会同时应用待处理更新（不会额外中断连接）。',
-        confirm409: '配置文件刚被修改，已更新确认内容，请核对后再确认。',
-        cPort: '监听端口 {from} → {to}：远程服务将重启，远程连接短暂中断，已配对设备无需重配。',
-        cLanOn: '局域网访问：将开启；上方连接入口会多出「局域网 · WLAN」。',
-        cLanOff: '局域网访问：将关闭；局域网入口消失，已配对局域网设备会断开。',
-        cLanChange: '局域网访问：配置已更改。',
-        cAccessOff: '访问码登录：将关闭；新设备只能扫码配对，已配对设备不受影响。',
-        cAccessOn: '访问码登录：将开启；已配对设备不受影响。',
-        cPublicCode: '允许公网使用访问码：将开启；公网入口也可用 6 位码登录，风险会提高。',
+        confirmContinue: '应用更改',
+        confirmNote: '同时应用待处理的更改，不会额外中断连接。',
+        confirm409: '配置文件刚有变动，已更新以上内容；请核对后再确认。',
+        cPort: '监听端口 {from} → {to}：将重启远程服务并短暂断连；已配对设备无需重配。',
+        cLanOn: '开启局域网访问：远程服务将重启并短暂断连；仅在可信网络下使用，防火墙可能询问是否允许。',
+        cLanOff: '关闭局域网访问：远程服务将重启并短暂断连；已配对的局域网设备会断开。',
+        cLanChange: '局域网访问：监听地址将更改。',
+        cAccessOff: '关闭访问码登录：新设备只能扫码配对；已配对设备不受影响。',
+        cAccessOn: '开启访问码登录：局域网或 Tailscale 网络中的设备可凭访问码登录。',
+        cPublicCode: '允许公网使用访问码：公网入口将接受 6 位访问码，任何拿到码的人都可从公网登录。',
         cDeviceAge: '设备登录有效期 {from} → {to} 天：超期设备将在下次远程服务启动时移除；若本次更改触发重启，则立即移除。',
         cDeviceAgeTo: '设备登录有效期将调整为 {to} 天：超期设备将在下次远程服务启动时移除；若本次更改触发重启，则立即移除。',
-        cEnabledOff: '远程控制：将停用；连接入口与隧道停止。',
-        cEnabledOn: '远程控制：将开启；连接入口与隧道恢复。',
+        cEnabledOff: '停用远程控制：连接入口与隧道将停止。',
+        cEnabledOn: '开启远程控制：连接入口与隧道将恢复。',
         cPairTtl: '二维码有效期 {from} → {to} 分钟。',
         cPairTtlTo: '二维码有效期将调整为 {to} 分钟。',
         cPublicEntries: '公网入口：将使用配置中的 {count} 个入口。',
         cCode: '访问码：将使用配置中的新访问码（不显示具体值）。',
+        cCodeNew: '访问码：将更换为你刚才输入的新码。',
         cAllowPublicOff: '允许公网使用访问码：将关闭。',
-        cUpstream: '上游地址：将使用配置文件中的值。',
+        cUpstream: 'DSH 网页服务地址：将使用配置文件中的值。',
         cTunnels: '公网隧道：将使用配置文件中的设置。',
         cLogLevel: '日志级别：将使用配置文件中的值。',
         cGeneric: '其他配置项将随本次更改一并应用。',
-        diagTitle: '连通性',
-        diagHint: '从本机检查 DSH 网页服务、局域网入口、配对、公网入口与保持电脑唤醒。本机检查通过不代表另一台设备能连上，请同时检查对方 Wi-Fi、防火墙与隧道。',
+        diagTitle: '诊断',
+        diagHint: '以下检查在本机进行；通过不代表另一台设备能连上。',
+        diagCaveat: '若其他设备仍连不上，请检查它的 Wi-Fi、防火墙与隧道。',
         diagRerun: '重新检查',
         diagBusy: '检查中…',
-        diagFailed: '诊断失败：{error}',
-        diagEmpty: '还没有诊断结果。',
+        diagFailed: '{error}',
+        diagErrorTitle: '诊断未能完成',
+        diagErrorNext: '确认远程服务正在运行后重试。',
+        diagEmptyTitle: '没有检查结果',
+        diagEmpty: '远程服务没有返回检查项。请确认插件为最新版本，然后重新检查。',
         diagOk: '全部通过',
         diagWarn: '{count} 项需注意',
-        diagFail: '{count} 项异常',
-        diagRest: '其余 {count} 项正常',
+        diagFail: '{count} 项未通过',
+        diagNoProblems: '未发现问题',
+        diagPartial: '部分结果',
+        diagChecksSkipped: '检查已跳过',
+        diagListLabel: '检查项',
+        diagItemsCount: '{count} 项',
+        diagAllCounts: '{count} 项检查',
+        diagPassedCount: '{count} 项通过',
+        diagFailedCount: '{count} 项未通过',
+        diagNeedsCount: '{count} 项需注意',
+        diagOptionalCount: '{count} 项可选',
+        diagUnrecognizedCount: '{count} 项未识别',
         diagStateOk: '正常',
-        diagStateWarn: '注意',
-        diagStateFail: '异常',
-        diagStateUnknown: '—',
-        diagUnknownTitle: '其他检查',
+        diagStateWarn: '需注意',
+        diagStateFail: '未通过',
+        diagStateInfo: '可选',
+        diagStateUnknown: '未识别',
+        diagUnknownTitle: '未知检查项',
         diagUnknownDetail: '未识别的检查项',
-        diagAccessOn: '访问码已启用',
-        diagAccessOff: '访问码已关闭',
+        diagUnknownHint: '更新插件后可查看全部检查项。',
+        diagAccessOn: '访问码：可用',
+        diagAccessOff: '访问码：已关闭',
+        diagAccessOnUnusable: '访问码：已开启，暂不可用',
         diagItems: {
           'upstream.ok': { title: 'DSH 网页服务', detail: '可访问（需登录） · {ms} ms' },
-          'upstream.missing': { title: 'DSH 网页服务', detail: '没有可用的上游地址', hint: '重启 DSH；如果仍为空，确认插件随 DSH 启动' },
-          'upstream.fail': { title: 'DSH 网页服务', detail: '连不上 {target}（{error}）', hint: 'DSH 可能已退出或换了端口；重启 DSH 后重试' },
+          'upstream.missing': { title: 'DSH 网页服务', detail: '未找到 DSH 网页服务地址', hint: '重启 DSH 后再试；仍为空，确认插件随 DSH 启动。' },
+          'upstream.fail': { title: 'DSH 网页服务', detail: '连不上 {target}（{error}）', hint: 'DSH 可能已退出或更换了端口；重启 DSH 后重新检查。' },
+          'upstream.http': { title: 'DSH 网页服务', detail: '返回 HTTP {status}', hint: 'DSH 可能已退出或更换了端口；重启 DSH 后重新检查。' },
           'lan.ok': { title: '局域网入口', detail: '{target} · {ms} ms' },
-          'lan.missing': { title: '局域网入口', detail: '没有发现可用的局域网地址', hint: '检查这台电脑是否已连接局域网' },
-          'lan.http': { title: '局域网入口', detail: '{target} 返回 HTTP {status}', hint: '端口被其它程序占用？重启 DSH 让插件重新选端口' },
-          'lan.fail': { title: '局域网入口', detail: '连不上 {target}（{error}）', hint: '检查 Windows 防火墙是否在专用网络放行该端口，以及访问设备是否在同一局域网' },
+          'lan.missing': { title: '局域网入口', detail: '没有发现局域网地址', hint: '请确认这台电脑已连接局域网。' },
+          'lan.http': { title: '局域网入口', detail: '{target} 返回 HTTP {status}', hint: '端口可能被其他程序占用；重启 DSH，让插件另选端口。' },
+          'lan.fail': { title: '局域网入口', detail: '连不上 {target}（{error}）', hint: '检查防火墙是否在局域网放行该端口，以及对方设备是否在同一网络。' },
           'pairing.ok': { title: '配对状态', detail: '已配对 {count} 台设备 · {code}' },
-          'pairing.empty': { title: '配对状态', detail: '还没有设备完成配对', hint: '用另一台设备扫面板上的二维码，或输入访问码登录' },
+          'pairing.empty': { title: '配对状态', detail: '还没有设备完成配对', hint: '用另一台设备扫码，或输入访问码登录。' },
           'tunnel.ok': { title: '公网隧道 · {name}', detail: '运行中' },
-          'tunnel.stopped': { title: '公网隧道 · {name}', detail: '未运行', hint: '检查隧道脚本是否在运行' },
+          'tunnel.stopped': { title: '公网隧道 · {name}', detail: '未运行', hint: '启动隧道脚本后重新检查。' },
           'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
-          'public.http': { title: '{label}', detail: '返回 HTTP {status} · {ms} ms', hint: '隧道已通但没有连到这个服务：检查隧道配置的本地端口' },
-          'public.timeout': { title: '{label}', detail: '探测超时（{ms} ms）', hint: '可能是公网链路较慢或 IPv6 优先；换一个网络再试，局域网正常时可先忽略' },
-          'public.fail': { title: '{label}', detail: '不可达（{error}）', hint: '公网入口没通：检查隧道进程、域名解析与证书；局域网正常时优先用局域网入口' },
-          'public.missing': { title: '公网入口', detail: '没有配置公网入口', hint: '只在局域网用可以忽略；需要外网访问时，请配置 Tailscale Funnel / Cloudflare / 自建服务器' },
-          'awake.inactive': { title: '保持电脑唤醒', detail: '开关已打开，但未能保持唤醒', hint: '在面板把开关关一下再打开；电池供电时系统可能撤销' },
+          'public.http': { title: '{label}', detail: '返回 HTTP {status} · {ms} ms', hint: '隧道已通但没连到这个服务；检查隧道配置里的本地端口。' },
+          'public.timeout': { title: '{label}', detail: '探测超时（{ms} ms）', hint: '换一个网络再试；局域网可用时可先使用局域网。' },
+          'public.fail': { title: '{label}', detail: '不可达（{error}）', hint: '检查隧道、域名解析与证书；局域网可用时可先使用局域网。' },
+          'public.missing': { title: '公网入口', detail: '未设置公网入口', hint: '只在需要外网访问时设置；可在「高级与部署 → 公网入口」添加。' },
+          'awake.inactive': { title: '保持电脑唤醒', detail: '已开启，但未能保持唤醒', hint: '把开关关掉再打开；电池供电时系统可能覆盖该设置。' },
+          'remote.stopped': { title: '远程服务未运行', detail: '未运行', hint: '请先按面板提示恢复远程服务，然后重新检查。' },
         },
         issues: {
           'disabled': '远程控制已在配置文件中停用。',
@@ -1263,12 +1352,12 @@ window.__ModuleLoader__.load({
         issueAccessCodeReadOnly: '访问码登录已开启，但配置文件为只读且没有设置访问码；暂时无法使用。',
         issueAccessCodeNoCode: '访问码登录已开启，但配置中没有设置访问码；暂时无法使用。',
         safeModeTitle: '远程服务处于安全模式',
-        safeModeDesc: '配置文件已修正，但远程服务仍处于安全模式；应用修复并重启远程服务后即可恢复。',
-        safeModeRecover: '应用修复并重启远程服务',
+        safeModeDesc: '配置文件已修正，但远程服务仍处于安全模式：远程访问暂停，仅保留本机管理。点「重启并恢复」即可恢复。',
+        safeModeRecover: '重启并恢复',
         awakeConfigInvalid: '配置文件有误，暂时无法更改保持唤醒设置；请修正后重新读取。',
         lanServiceDownDesc: '远程服务未运行，局域网入口暂不可用；恢复后生效。',
-        lanOnNoAddrDesc: '已开启，但当前没有发现局域网地址；上方连接入口暂无「局域网 · WLAN」，请检查网络连接或运行诊断。',
-        accessM2LanPending: '局域网访问有更新尚未应用；先应用待处理更改后即可使用。',
+        lanOnNoAddrDesc: '已开启，但未检测到局域网地址。请检查网络连接。',
+        accessM2LanPending: '局域网访问的更改尚未应用；应用后即可使用访问码。',
         errUnknown: '未知错误',
         errHttp: 'HTTP {status}',
         errValidation: '填写的内容无效。',
@@ -1283,16 +1372,16 @@ window.__ModuleLoader__.load({
       en: {
         navTitle: 'Remote Control',
         title: 'Remote Control',
-        subtitle: "Access DSH on this computer remotely from another device's browser.",
+        subtitle: "Use DSH on this computer from another device's browser.",
         statusOn: 'Running',
         statusOff: 'Stopped',
-        statusTitle: 'The local service is listening; see Connection and diagnosis for public reachability.',
+        statusTitle: 'The local service is listening; see Connection and diagnostics for public reachability.',
         loading: 'Loading…',
         loadFailed: "Couldn't load status: {error}",
         retry: 'Retry',
-        diagRun: 'Run diagnosis',
+        diagRun: 'Run diagnostics',
         scanTitle: 'Connection',
-        scanHint: 'Scan the code or open the link on another device; each entry works once. Refreshing invalidates the old QR code and link. Paired devices are unaffected.',
+        scanHint: "Scan the QR code or open the link on another device. Each code or link works once; refreshing voids the old code and link. Paired devices stay unaffected.",
         refresh: 'Refresh QR code',
         refreshing: 'Refreshing…',
         expiresAt: 'Valid until {time}',
@@ -1303,9 +1392,9 @@ window.__ModuleLoader__.load({
         copyCodeLabel: 'Copy access code',
         qrMissing: 'QR unavailable. Copy the link instead.',
         entryEmptyTitle: 'No connection entry is available right now.',
-        entryEmptyLanOff: 'Turn on LAN access so devices on the same Wi-Fi can reach this computer; the system firewall may ask for permission.',
+        entryEmptyLanOff: 'Devices on your LAN or Tailscale network will be able to reach this computer. Your system firewall may ask for permission.',
         entryEmptyNoAddr: 'Check that this computer is connected to a local network.',
-        entryEmptyCustom: 'The listen address is set in the config file. Check the network connection or run diagnosis.',
+        entryEmptyCustom: 'The listen address is set in the config file. Check the network connection or run diagnostics.',
         enableLan: 'Turn on LAN access',
         tunnelStopped: 'The public tunnel is not running; public entries may be unreachable.',
         runningFailedTitle: 'Remote service is not running',
@@ -1318,31 +1407,33 @@ window.__ModuleLoader__.load({
         unsupportedConfig: 'The remote service is out of date and cannot change settings from the panel yet; restart DSH or update the plugin to use it.',
         lanAccessTitle: 'LAN & access code',
         lanLabel: 'LAN access',
+        lanDesc: 'When on, devices on your LAN or Tailscale network can connect to this computer.',
+        lanApplyBusy: 'Applying…',
+        busyStillWorking: 'Still working — one moment.',
         pendingTag: 'Pending',
         pendingTagTitle: 'Takes effect after you apply changes',
-        lanOnDesc: 'Turning this off disconnects paired devices on the LAN; Connection above includes "LAN · WLAN", so use it only on trusted Wi-Fi; the system firewall may ask for permission.',
-        lanOffDesc: 'Off. Turning it on adds "LAN · WLAN" to Connection so devices on the same Wi-Fi can connect; the system firewall may ask for permission.',
         lanPendingOnDesc: 'The config now says on; not applied yet. The LAN entry is still unavailable.',
         lanPendingOffDesc: 'The config now says off; not applied yet. The LAN entry is still available.',
         lanCustomDesc: 'The listen address is set in the config file, so it cannot be switched here. Edit the file and apply to change it.',
-        lanBusyDesc: 'Applying… (the remote service will restart; remote connections drop briefly; paired devices stay paired)',
         lanFailed: "Couldn't change LAN access. Try again.",
         lanAddress: 'Current LAN address: {address}',
-        lanNoAddress: 'No LAN address found; check the network connection or run diagnosis',
-        configReadonly: 'The config file is read-only, so changes are unavailable right now.',
-        configInvalid: 'The config file has errors, so changes are unavailable right now.',
-        configSafeMode: 'The service is in safe mode, so changes are unavailable right now.',
+        tailscaleAddress: 'Tailscale address: {address}',
+        lanNoAddress: 'No LAN address found.',
+        configReadonly: "The config file is read-only, so changes can't be made here.",
+        configInvalid: "The config file has errors, so changes can't be made here.",
+        configSafeMode: "The service is in safe mode, so changes can't be made here.",
         configConflictRetry: 'The config file was just updated. It has been refreshed; try again.',
         accessTitle: 'Access code',
         accessLabel: 'Access-code sign-in',
-        accessOnDesc: 'Devices on the same Wi-Fi can sign in with this code. If you turn it off, new devices must pair by QR code; paired devices are unaffected.',
-        accessOffDesc: 'Access-code sign-in is off. Other devices can only pair by scanning a QR code; paired devices are unaffected.',
-        accessPublicOnlyDesc: 'Public entries also accept this code for sign-in. If you turn it off, new devices must pair by QR code; paired devices are unaffected.',
-        accessPublicWarn: 'Public entries can also sign in with this code (higher risk); share it only with trusted devices.',
-        accessM2RowDesc: 'No entry can use it right now.',
-        accessM2Title: 'Access-code sign-in is on, but no entry can use it right now.',
-        accessM2LanOff: 'LAN access is off; turn on "LAN access" at the top of this card to use it.',
-        accessM2NoAddr: 'No LAN address found; check the network connection or run diagnosis.',
+        accessDesc: 'When on, devices on your LAN or Tailscale network can sign in with this code.',
+        accessPublicOnlyDesc: 'When on, public entries also accept this code.',
+        accessPublicWarn: 'Access codes are less secure on public entries. Share yours only with people you trust.',
+        accessM2RowDesc: 'Not usable yet.',
+        accessM2Title: 'Access-code sign-in is on, but not usable yet.',
+        accessM2LanOff: 'Turn on LAN access above to use it.',
+        accessM2NoAddr: 'No LAN address found.',
+        accessM2NoCode: 'No access code is set in the config, so it is unavailable for now.',
+        accessM2LanCustom: 'The listen address is set in the config file; check that address and your network connection.',
         accessUnavailRunning: 'The remote service is not running, so the access code is unavailable.',
         accessSaveBusy: 'Saving…',
         accessSaveFailed: "Couldn't save the access-code setting. Try again.",
@@ -1359,20 +1450,21 @@ window.__ModuleLoader__.load({
         codeShow: 'Show',
         codeHideAria: 'Hide access code',
         codeShowAria: 'Show access code',
-        changeCode: 'Change code…',
-        changeCodeAria: 'Change access code',
+        changeCode: 'Change code',
+        changeCodeAria: 'Change code',
         changeTitle: 'Change access code',
-        changeDesc: 'Another device will use the new 6-digit code next time it signs in; paired devices are unaffected.',
-        changeHint: 'Saving invalidates the old code immediately; connections stay up.',
+        changeDesc: 'New devices need the new access code to sign in; paired devices are unaffected.',
+        changeHint: '6 digits only. Saving invalidates the old code right away.',
+        changePrefillNote: 'A random code is filled in — save it as is, or change it.',
         newCodeLabel: 'New access code',
         newCodePlaceholder: '6 digits',
         regenerate: 'Regenerate',
-        saveAndChange: 'Save and change',
+        saveAndChange: 'Change code',
         savingCode: 'Changing…',
-        codeInvalidLen: 'Enter 6 digits.',
-        codeSame: 'The new code matches the current one.',
+        codeInvalidLen: 'Enter a 6-digit code.',
+        codeSame: "That's already the current code.",
         codeSaveFailed: 'Save failed: {error}',
-        change409: 'The config file was just modified and your change was not saved. The latest config has been loaded; check it and click save again.',
+        change409: "The config file just changed, so your edit wasn't saved. The latest version is loaded — review it and try again.",
         codeChanged: 'Access code changed',
         devicesTitle: 'Paired devices',
         noDevicesPairedAccess: 'No paired devices yet. Scan with another device, or enter the access code above.',
@@ -1381,12 +1473,15 @@ window.__ModuleLoader__.load({
         remove: 'Remove',
         removeAria: 'Remove {name}',
         removeTitle: 'Remove device?',
-        removeDesc: 'After removal, this device will need to pair again to connect.',
+        removeDesc: "This device will need to pair again to connect. Other devices aren't affected.",
+        removeStillPair: 'Removal unpairs this device only: open connections may stay active until they disconnect, and anyone with the access code can pair again.',
+        removeAlsoChange: 'If the device is lost or no longer trusted, change the access code as well.',
         removingDevice: 'Removing…',
         deviceFallback: 'Device',
         pairedOn: 'Paired {date}',
         lastUsed: 'Last used {time}',
         removeFailed: "Couldn't remove: {error}",
+        deviceRemoved: 'Device removed',
         cancel: 'Cancel',
         close: 'Close',
         filesTitle: 'Files',
@@ -1396,10 +1491,10 @@ window.__ModuleLoader__.load({
         awakeLabel: 'Keep this computer awake',
         awakeDesc: "While remote control is running, this computer won't sleep when idle. The screen still turns off as usual; on battery, it may still sleep.",
         awakeUnsupported: 'Available on Windows only.',
-        awakeInactive: 'Not in effect yet; turn the switch off and on again, or run diagnosis.',
+        awakeInactive: 'Not in effect yet; turn the switch off and on again, or run diagnostics.',
         awakeFailed: "Couldn't save. Try again.",
         awakeSaveFailed: "Couldn't save. Check the config file.",
-        localOnly: 'This page is visible on this computer only.',
+        localOnly: 'This page is only available on this computer.',
         copyFailed: "Couldn't copy. Select the text and copy it manually.",
         yesterday: 'Yesterday {time}',
         tomorrow: 'Tomorrow {time}',
@@ -1407,11 +1502,12 @@ window.__ModuleLoader__.load({
         advSummary: 'Port {port} · Public entries {count}',
         advSummaryFallback: 'Port {port} ({requested} busy) · Public entries {count}',
         advDirty: 'Unsaved changes',
-        advConflictSummary: 'Unsaved draft · config conflict',
-        advIntro: 'These settings share the config file in the Files card above and take effect on save. Only changing the port or another setting that needs a restart will restart the remote service and briefly interrupt connections; paired devices stay paired.',
+        advConflictSummary: 'Draft conflict',
+        advIntro: 'Shares the config file with the Files card above; saving applies changes. Changing the port or other restart-only settings restarts the remote service.',
         advPending: 'This config has unapplied changes.',
         advPublicGroup: 'Public entries',
-        advAdd: '+ Add',
+        advAdd: 'Add',
+        advAddAria: 'Add public entry',
         advRemove: 'Remove',
         advPublicUrlLabel: 'Entry URL',
         advPublicLabelLabel: 'Display name (optional)',
@@ -1420,21 +1516,24 @@ window.__ModuleLoader__.load({
         advPublicUrlAria: 'Public entry {n} URL',
         advPublicLabelAria: 'Public entry {n} display name',
         advPublicRemoveAria: 'Remove public entry {n}',
-        advPublicHelper: 'Entries are declared here as http:// or https:// addresses only (paths are ignored); external tunnels and servers do the forwarding.',
-        advPublicEmpty: 'No public entries configured; leave empty if you only use the LAN.',
+        advPublicHelper: 'Use an http:// or https:// address; paths are ignored. Your tunnel or server handles forwarding.',
+        advPublicEmpty: 'No public entries yet. Add one if you need access from outside your network.',
         advNetworkGroup: 'Network & expiry',
         advPort: 'Listen port',
-        advPortHint: 'When the port is busy, another free port is used automatically; the value entered here is never rewritten.',
+        advPortHint: 'If the port is busy, another free port is used; your value is kept as entered.',
         advPortFallback: 'Currently listening on {effective} ({requested} is busy).',
         advPairTtl: 'QR code lifetime',
         advPairTtlHint: 'Only affects QR codes generated afterwards.',
         advDeviceMaxAge: 'Device sign-in lifetime',
         advDeviceMaxAgeHint: 'Devices unused for longer than this are removed and must pair again.',
         advDeviceMaxAgeWarn: 'Paired devices unused for more than {n} days will be removed at the next remote service start and must pair again; if this save triggers a restart, they are removed immediately.',
+        advDeviceMaxAgeWarnOne: 'Paired device unused for more than {n} day will be removed at the next remote service start and must pair again; if this save triggers a restart, it is removed immediately.',
         advDeviceMaxAgeApprox: 'Already past due: about {k}.',
+        advUnitMinute: 'min',
         advUnitMinutes: 'min',
+        advUnitDay: 'day',
         advUnitDays: 'days',
-        advSecurityGroup: 'Security & external (read-only)',
+        advSecurityGroup: 'Read-only settings',
         advAllowPublic: 'Allow access code on public entries',
         advAllowPublicOff: 'Off',
         advAllowPublicOn: 'On (config file only)',
@@ -1448,15 +1547,15 @@ window.__ModuleLoader__.load({
         advTunnelsScript: 'Script: {path}',
         advTunnelsMore: 'Plus {n} more',
         advTunnelsConfigured: '{n} configured',
-        advUpstream: 'Upstream address',
-        advUpstreamAuto: 'Provided by DSH automatically',
+        advUpstream: 'DSH web service address',
+        advUpstreamAuto: 'Set automatically by DSH',
         advUpstreamConfig: 'Set in the config file',
-        advUnknown: '{n} unrecognized entries kept as-is',
+        advUnknown: 'Unrecognized entries kept as-is: {n}',
         advEnabledLabel: 'Enabled',
         advEnabledValue: 'Turned off (config file)',
         advLogLevel: 'Log level (not active yet): {value}',
         advExternal: 'SSH target/remote port, keys, Caddy/nginx, DNS and firewall are managed by external tunnel scripts and the server, not in this file.',
-        advReadOnlyReason: 'The config file is not writable, so changes cannot be saved.',
+        advReadOnlyReason: "The config file is read-only, so changes can't be saved.",
         advDiscard: 'Discard changes',
         advSave: 'Save & apply',
         advSaving: 'Applying…',
@@ -1464,8 +1563,8 @@ window.__ModuleLoader__.load({
         advSaved: 'Applied',
         advSaveFailed: 'Save failed: {error}',
         advConflictTitle: 'The config file was modified elsewhere. Your draft has not been saved.',
-        advConflictDesc: '"Discard draft and reload" replaces the form with the latest values from disk.',
-        advConflictReload: 'Discard draft and reload',
+        advConflictDesc: '"Discard and reload" replaces the form with the latest contents of the config file.',
+        advConflictReload: 'Discard and reload',
         advFieldPort: 'Enter a port from 1 to 65535.',
         advFieldUrl: 'Enter a full entry URL starting with http:// or https://.',
         advFieldUrlRequired: 'Enter the entry URL.',
@@ -1485,7 +1584,7 @@ window.__ModuleLoader__.load({
         pendingRecovering: 'Recovering the remote service…',
         applyFailed: 'Apply failed: {error}',
         applyRolledBack: 'Could not apply changes: {error}. The previous configuration was restored; nothing took effect.',
-        applyRollbackFailed: 'Applying failed and automatic recovery did not finish: {error}. The remote service is unavailable; the config file may still hold the unapplied version (the rejected copy was saved).',
+        applyRollbackFailed: "Apply failed and automatic recovery didn't finish: {error}. The remote service is unavailable; the config file may still hold the unapplied version (a rejected copy was kept).",
         applyRetryRecover: 'Retry recovery',
         recoverFailed: 'Recovery failed: {error}',
         recoverDefault: 'Recovery failed; the remote service is still unavailable.',
@@ -1497,75 +1596,104 @@ window.__ModuleLoader__.load({
         reasonCacheUnverified: 'the rollback backup could not be verified',
         reasonUnreachable: 'the remote service could not be reached after restarting',
         parseErrorTitle: 'The config file cannot be parsed',
-        parseErrorDesc: 'The config file cannot be parsed: line {line}, column {column}, {reason}. The last settings are still running; the panel will not overwrite this file.',
-        parseErrorNoPos: 'The config file cannot be parsed. The last settings are still running; the panel will not overwrite this file.',
+        parseErrorDescRunning: 'The config file cannot be parsed: line {line}, column {column}, {reason}. The remote service is still running with the last settings; the panel will not overwrite this file.',
+        parseErrorDescStopped: 'The config file cannot be parsed: line {line}, column {column}, {reason}. Remote access is paused. Fix the file, click "Reload", then "Restart & recover". The panel won\'t overwrite this file.',
+        parseErrorNoPosRunning: "The config file can't be parsed. The remote service is still running with the last settings; the panel won't overwrite this file.",
+        parseErrorNoPosStopped: 'The config file can\'t be parsed, so remote access is paused. Fix the file, click "Reload", then "Restart & recover". The panel won\'t overwrite this file.',
+        parseErrorReason: 'Details: {reason}',
         reloadConfig: 'Reload',
         reloadingConfig: 'Reloading…',
         reloadFailed: 'Could not reload: {error}',
         readonlyBanner: 'The config file is read-only, so changes cannot be saved from the panel.',
         conflictBannerTitle: 'The config file has updates; the advanced section has an unsaved draft. Resolve the conflict first.',
         conflictView: 'View conflict',
-        confirmTitle: 'Confirm applying changes',
+        confirmTitle: 'Review changes',
+        confirmTitleLanOn: 'Turn on LAN access?',
+        confirmTitleLanOff: 'Turn off LAN access?',
+        confirmTitleAccessOn: 'Turn on access-code sign-in?',
+        confirmTitleAccessOff: 'Turn off access-code sign-in?',
+        confirmTitleCode: 'Change access code?',
+        confirmTitleRecover: 'Recover the remote service?',
         confirmCancel: 'Cancel',
-        confirmContinue: 'Confirm and continue',
-        confirmNote: 'This also applies pending updates (without an extra interruption).',
-        confirm409: 'The config file was just modified. The confirmation has been updated; review it and confirm again.',
-        cPort: 'Listen port {from} → {to}: the remote service will restart; remote connections drop briefly; paired devices stay paired.',
-        cLanOn: 'LAN access: turning on; "LAN · WLAN" will be added to Connection.',
-        cLanOff: 'LAN access: turning off; the LAN entry disappears and paired LAN devices will disconnect.',
-        cLanChange: 'LAN access: configuration changed.',
-        cAccessOff: 'Access-code sign-in: turning off; new devices can only pair by QR code; paired devices are unaffected.',
-        cAccessOn: 'Access-code sign-in: turning on; paired devices are unaffected.',
-        cPublicCode: 'Allow access code on public entries: turning on; public entries will also accept the 6-digit code, which raises the risk.',
+        confirmContinue: 'Apply changes',
+        confirmNote: 'Also applies pending changes, with no extra interruption.',
+        confirm409: 'The config file just changed; this list has been updated. Review it and confirm again.',
+        cPort: 'Listen port {from} → {to}: the remote service restarts and connections drop briefly. Paired devices stay paired.',
+        cLanOn: 'Turn on LAN access: the remote service restarts and connections drop briefly. Use only on trusted networks; your firewall may ask for permission.',
+        cLanOff: 'Turn off LAN access: the remote service restarts and connections drop briefly; paired LAN devices will disconnect.',
+        cLanChange: 'LAN access: the listen address will change.',
+        cAccessOff: 'Turn off access-code sign-in: new devices will need a QR code; paired devices stay connected.',
+        cAccessOn: 'Turn on access-code sign-in: devices on your LAN or Tailscale network can sign in with the code.',
+        cPublicCode: 'Allow access codes on public entries: anyone with the code can sign in from the internet.',
         cDeviceAge: 'Device sign-in lifetime {from} → {to} days: overdue devices are removed at the next remote service start, or immediately if this change triggers a restart.',
         cDeviceAgeTo: 'Device sign-in lifetime will be set to {to} days: overdue devices are removed at the next remote service start, or immediately if this change triggers a restart.',
-        cEnabledOff: 'Remote control: turning off; connection entries and tunnels will stop.',
-        cEnabledOn: 'Remote control: turning on; connection entries and tunnels will resume.',
+        cEnabledOff: 'Turn off remote control: connection entries and tunnels will stop.',
+        cEnabledOn: 'Turn on remote control: entries and tunnels will resume.',
         cPairTtl: 'QR code lifetime {from} → {to} min.',
         cPairTtlTo: 'QR code lifetime will be set to {to} min.',
         cPublicEntries: 'Public entries: will use {count} from the config.',
         cCode: 'Access code: will use the new code from the config (not shown).',
+        cCodeNew: 'Access code: will be replaced with the new code you entered.',
         cAllowPublicOff: 'Allow access code on public entries: turning off.',
-        cUpstream: 'Upstream address: will use the value from the config file.',
+        cUpstream: 'DSH web service address: will use the value from the config file.',
         cTunnels: 'Public tunnels: will use the settings from the config file.',
         cLogLevel: 'Log level: will use the value from the config file.',
         cGeneric: 'Other configuration items will be applied with this change.',
-        diagTitle: 'Connectivity',
-        diagHint: 'Checks the DSH web service, LAN entry, pairing, public entries and keep-awake from this computer. A local pass doesn\'t guarantee another device can connect; also check its Wi-Fi, firewall and tunnel.',
+        diagTitle: 'Diagnostics',
+        diagHint: "Checks run on this computer; a pass doesn't guarantee another device can connect.",
+        diagCaveat: "If another device still can't connect, check its Wi-Fi, firewall and tunnel.",
         diagRerun: 'Check again',
         diagBusy: 'Checking…',
-        diagFailed: 'Diagnosis failed: {error}',
-        diagEmpty: 'No results yet.',
+        diagFailed: '{error}',
+        diagErrorTitle: "Couldn't run diagnostics",
+        diagErrorNext: 'Make sure the remote service is running, then try again.',
+        diagEmptyTitle: 'No checks to show',
+        diagEmpty: 'The remote service returned no checks. Make sure the plugin is up to date, then check again.',
         diagOk: 'All checks passed',
         diagWarn: 'Needs attention: {count}',
-        diagFail: 'Failed: {count}',
-        diagRest: 'Other checks OK: {count}',
+        diagFail: '{count} failed',
+        diagNoProblems: 'No problems found',
+        diagPartial: 'Partial results',
+        diagChecksSkipped: 'Checks skipped',
+        diagListLabel: 'Checks',
+        diagItemsCount: 'Total: {count}',
+        diagAllCounts: 'Checks run: {count}',
+        diagPassedCount: '{count} passed',
+        diagFailedCount: '{count} failed',
+        diagNeedsCount: 'Warnings: {count}',
+        diagOptionalCount: '{count} optional',
+        diagUnrecognizedCount: '{count} unrecognized',
         diagStateOk: 'OK',
-        diagStateWarn: 'Note',
+        diagStateWarn: 'Needs attention',
         diagStateFail: 'Failed',
-        diagStateUnknown: '—',
-        diagUnknownTitle: 'Other check',
+        diagStateInfo: 'Optional',
+        diagStateUnknown: 'Unrecognized',
+        diagUnknownTitle: 'Unknown check',
         diagUnknownDetail: 'Unrecognized check item',
-        diagAccessOn: 'Access code on',
-        diagAccessOff: 'Access code off',
+        diagUnknownHint: 'Update the plugin to see every check.',
+        diagAccessOn: 'Access code: available',
+        diagAccessOff: 'Access code: off',
+        diagAccessOnUnusable: 'Access code: on, not usable yet',
         diagItems: {
           'upstream.ok': { title: 'DSH web service', detail: 'Reachable (sign-in required) · {ms} ms' },
-          'upstream.missing': { title: 'DSH web service', detail: 'No upstream address', hint: 'Restart DSH; if it stays empty, check that the plugin starts with DSH' },
-          'upstream.fail': { title: 'DSH web service', detail: "Can't reach {target} ({error})", hint: 'DSH may have exited or changed ports; restart DSH and try again' },
+          'upstream.missing': { title: 'DSH web service', detail: 'No DSH web service address found', hint: "Restart DSH and try again; if it's still empty, make sure the plugin starts with DSH." },
+          'upstream.fail': { title: 'DSH web service', detail: "Can't reach {target} ({error})", hint: 'DSH may have quit or changed ports. Restart DSH, then check again.' },
+          'upstream.http': { title: 'DSH web service', detail: 'Returned HTTP {status}', hint: 'DSH may have quit or changed ports. Restart DSH, then check again.' },
           'lan.ok': { title: 'LAN entry', detail: '{target} · {ms} ms' },
-          'lan.missing': { title: 'LAN entry', detail: 'No LAN address found', hint: 'Check that this computer is connected to a local network' },
-          'lan.http': { title: 'LAN entry', detail: '{target} returned HTTP {status}', hint: 'Another program may hold the port; restart DSH so the plugin picks a new one' },
-          'lan.fail': { title: 'LAN entry', detail: "Can't reach {target} ({error})", hint: 'Check that Windows Firewall allows the port on the private network, or that the device is on the same LAN' },
+          'lan.missing': { title: 'LAN entry', detail: 'No LAN address found', hint: 'Connect this computer to a local network.' },
+          'lan.http': { title: 'LAN entry', detail: '{target} returned HTTP {status}', hint: 'Another program may be using the port. Restart DSH so the plugin can pick a new one.' },
+          'lan.fail': { title: 'LAN entry', detail: "Can't reach {target} ({error})", hint: 'Check that the firewall allows this port on your local network, and that the other device is on the same network.' },
           'pairing.ok': { title: 'Pairing', detail: 'Paired devices: {count} · {code}' },
-          'pairing.empty': { title: 'Pairing', detail: 'No device paired yet', hint: 'Scan the QR code from another device, or enter the access code to sign in' },
+          'pairing.empty': { title: 'Pairing', detail: 'No devices paired yet', hint: 'Scan the QR code from another device, or use the access code.' },
           'tunnel.ok': { title: 'Public tunnel · {name}', detail: 'Running' },
-          'tunnel.stopped': { title: 'Public tunnel · {name}', detail: 'Not running', hint: 'Check that the tunnel script is running' },
+          'tunnel.stopped': { title: 'Public tunnel · {name}', detail: 'Not running', hint: 'Start the tunnel script, then check again.' },
           'public.ok': { title: '{label}', detail: 'HTTP {status} · {ms} ms' },
-          'public.http': { title: '{label}', detail: 'Returned HTTP {status} · {ms} ms', hint: 'The tunnel is up but did not reach this service: check the local port in the tunnel configuration' },
-          'public.timeout': { title: '{label}', detail: 'Probe timed out ({ms} ms)', hint: 'Slow public path or IPv6 preference; try another network, and ignore this if the LAN works' },
-          'public.fail': { title: '{label}', detail: 'Unreachable ({error})', hint: "The public entry isn't working: check the tunnel, DNS and certificate; use the LAN entry when it works" },
-          'public.missing': { title: 'Public entry', detail: 'No public entry configured', hint: 'Ignore this if you only use the LAN; to connect from outside, set up Tailscale Funnel / Cloudflare / a self-hosted server' },
-          'awake.inactive': { title: 'Keep this computer awake', detail: 'On, but not keeping the computer awake', hint: 'Turn the switch off and on again in the panel; the system may revoke it on battery' },
+          'public.http': { title: '{label}', detail: 'Returned HTTP {status} · {ms} ms', hint: "The tunnel is up but didn't reach this service. Check the local port in the tunnel settings." },
+          'public.timeout': { title: '{label}', detail: 'Probe timed out ({ms} ms)', hint: 'Try another network. If the LAN works, use it for now.' },
+          'public.fail': { title: '{label}', detail: 'Unreachable ({error})', hint: 'Check the tunnel, DNS and certificate. If the LAN works, use it for now.' },
+          'public.missing': { title: 'Public entry', detail: 'No public entry set up', hint: 'Only needed for access outside your network. Add one under Advanced & deployment → Public entries.' },
+          'awake.inactive': { title: 'Keep this computer awake', detail: 'On, but not keeping the computer awake', hint: 'Turn the switch off and on again. On battery, the system may override it.' },
+          'remote.stopped': { title: 'Remote service is off', detail: 'Not running', hint: 'Restore the remote service as described in the panel, then check again.' },
         },
         issues: {
           'disabled': 'Remote control is disabled in the config file.',
@@ -1579,12 +1707,12 @@ window.__ModuleLoader__.load({
         issueAccessCodeReadOnly: 'Access-code sign-in is on, but the config file is read-only and no code is set; it is unavailable for now.',
         issueAccessCodeNoCode: 'Access-code sign-in is on, but the config has no access code; it is unavailable for now.',
         safeModeTitle: 'The remote service is in safe mode',
-        safeModeDesc: 'The config file is fixed, but the remote service is still in safe mode; apply the fix and restart the remote service to recover.',
-        safeModeRecover: 'Apply fix and restart remote service',
+        safeModeDesc: 'The config file is fixed, but the remote service is still in safe mode: remote access is paused and only local management works. Choose "Restart & recover" to recover.',
+        safeModeRecover: 'Restart & recover',
         awakeConfigInvalid: 'The config file has errors, so the keep-awake setting cannot be changed; fix it and reload.',
         lanServiceDownDesc: 'The remote service is not running, so the LAN entry is unavailable; it will work once the service is back.',
-        lanOnNoAddrDesc: 'On, but no LAN address was found; Connection above has no "LAN · WLAN" entry yet. Check the network connection or run diagnosis.',
-        accessM2LanPending: 'A LAN access change is waiting to be applied; apply it first, then the access code will be available.',
+        lanOnNoAddrDesc: 'On, but no LAN address was found. Check your network connection.',
+        accessM2LanPending: 'A LAN access change is pending; apply it to use access-code sign-in.',
         errUnknown: 'Unknown error',
         errHttp: 'HTTP {status}',
         errValidation: 'The value is invalid.',
@@ -1600,8 +1728,12 @@ window.__ModuleLoader__.load({
 
     // Parts of the labels the core produces in Chinese (default entry names).
     // Hostnames, interface names and user-defined labels pass through untouched.
+    const ZH_LABEL_PARTS = {
+      '外网入口': '公网入口',
+    };
     const EN_LABEL_PARTS = {
       '外网入口': 'Public entry',
+      '公网入口': 'Public entry',
       '局域网': 'LAN',
       '自建服务器': 'Self-hosted server',
     };
@@ -1642,8 +1774,8 @@ window.__ModuleLoader__.load({
 
     function entryLabel(raw, address, lang) {
       const label = String(raw || address || '');
-      if (lang === 'zh') return label;
-      return label.split(' · ').map(function (part) { return EN_LABEL_PARTS[part] || part; }).join(' · ');
+      const map = lang === 'zh' ? ZH_LABEL_PARTS : EN_LABEL_PARTS;
+      return label.split(' · ').map(function (part) { return map[part] || part; }).join(' · ');
     }
 
     function fillTemplate(template, params) {
@@ -1662,8 +1794,11 @@ window.__ModuleLoader__.load({
       if (diff === 1) return translate(lang, 'yesterday', { time: clockOf(d) });
       if (diff === -1) return translate(lang, 'tomorrow', { time: clockOf(d) });
       if (diff === 0) return clockOf(d);
-      const year = d.getFullYear() !== now.getFullYear() ? d.getFullYear() + '/' : '';
-      return year + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + clockOf(d);
+      const sameYear = d.getFullYear() === now.getFullYear();
+      if (lang === 'zh') {
+        return (sameYear ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + clockOf(d);
+      }
+      return (sameYear ? '' : d.getFullYear() + '/') + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + clockOf(d);
     }
 
     function formatExpiry(value, lang) {
@@ -1695,7 +1830,11 @@ window.__ModuleLoader__.load({
       const d = new Date(value);
       if (Number.isNaN(d.getTime())) return '';
       const now = new Date();
-      return d.getFullYear() === now.getFullYear()
+      const sameYear = d.getFullYear() === now.getFullYear();
+      if (lang === 'zh') {
+        return (sameYear ? '' : d.getFullYear() + '年') + (d.getMonth() + 1) + '月' + d.getDate() + '日';
+      }
+      return sameYear
         ? (d.getMonth() + 1) + '/' + d.getDate()
         : d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
     }
@@ -2170,7 +2309,8 @@ window.__ModuleLoader__.load({
       const lanDiskOn = lanAccess === 'auto';
       const lanCustom = lanAccess === 'custom';
       const lanPending = editable && pending && pendingFields.some(function (f) { return f === 'bind' || f === 'lanAccess'; });
-      const hasLanAddress = addresses.some(function (a) { return a && a.kind === 'lan' && a.address; });
+      const isLocalAddress = function (a) { return !!a && !!a.address && (a.kind === 'lan' || a.kind === 'tailscale'); };
+      const hasLanAddress = addresses.some(isLocalAddress);
       let lanAppliedOn;
       if (!editable) {
         lanAppliedOn = hasLanAddress;
@@ -2277,7 +2417,7 @@ window.__ModuleLoader__.load({
         else if (!running) lanDescKey = 'lanServiceDownDesc';
         else if (lanPending) lanDescKey = lanDiskOn ? 'lanPendingOnDesc' : 'lanPendingOffDesc';
         else if (lanDiskOn && !hasLanAddress) lanDescKey = 'lanOnNoAddrDesc';
-        else lanDescKey = lanDiskOn ? 'lanOnDesc' : 'lanOffDesc';
+        else lanDescKey = 'lanDesc';
       }
       let accessDescKey = null;
       if (editable) {
@@ -2290,8 +2430,8 @@ window.__ModuleLoader__.load({
             ? 'pendingAccessOpen'
             : ((accessEnabledApplied && accessUsable) ? 'pendingAccessCloseCode' : 'pendingAccessClose');
         } else if (accessEnabledApplied && !accessUsable) accessDescKey = 'accessM2RowDesc';
-        else if (accessEnabledApplied) accessDescKey = (accessPublic && !lanAppliedOn) ? 'accessPublicOnlyDesc' : 'accessOnDesc';
-        else accessDescKey = 'accessOffDesc';
+        else if (accessEnabledApplied) accessDescKey = (accessPublic && !lanAppliedOn) ? 'accessPublicOnlyDesc' : 'accessDesc';
+        else accessDescKey = 'accessDesc';
       }
       const showM2 = editable && running && accessEnabledApplied && !accessUsable;
       const showCodeArea = running && accessEnabledApplied && accessUsable;
@@ -2299,7 +2439,8 @@ window.__ModuleLoader__.load({
       const pendingDescKey = pendingKind === 'restart'
         ? 'pendingDescRestart'
         : (pendingKind === 'impact' ? 'pendingDescImpactLive' : 'pendingDescLive');
-      const lanAddr = addresses.filter(function (x) { return x && x.kind === 'lan' && x.address; })[0] || null;
+      const lanAddr = addresses.filter(function (x) { return x && x.kind === 'lan' && x.address; })[0]
+        || addresses.filter(isLocalAddress)[0] || null;
       return {
         editable: editable,
         legacy: !editable,
@@ -2321,6 +2462,7 @@ window.__ModuleLoader__.load({
         lanDescKey: lanDescKey,
         showAddressLine: editable && running && lanAppliedOn,
         lanAddress: lanAddr ? lanAddr.address : '',
+        lanAddressKind: lanAddr ? (lanAddr.kind || '') : '',
         accessEnabledApplied: accessEnabledApplied,
         accessDiskEnabled: accessDiskEnabled,
         accessCodeApplied: accessCodeApplied,
@@ -2504,6 +2646,7 @@ window.__ModuleLoader__.load({
     const PANEL_CSS = `
 .rc { display: flex; flex-direction: column; gap: 16px; width: 100%; min-width: 0; color: var(--dsw-alias-label-primary); container-type: inline-size; font-family: inherit; }
 .rc, .rc * { box-sizing: border-box; }
+.rc button, .rc [role="switch"] { transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease; }
 .rc-head { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 [data-plugin-detail] [data-plugin-config] .rc-head[data-rc-settings-only='1'] { display: none; }
 .rc-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -2559,6 +2702,7 @@ window.__ModuleLoader__.load({
 .rc-pending-title { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .rc-pending-desc { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .rc-run-notice { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0 4px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
+.rc-run-notice > button { flex: none; }
 .rc-run-notice.is-error { color: var(--dsw-alias-state-error-primary); }
 .rc-run-notice-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 .rc-hint-row { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; min-width: 0; }
@@ -2588,6 +2732,9 @@ window.__ModuleLoader__.load({
 .rc-row-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .rc-row-label { font-size: 14px; line-height: 22px; font-weight: 400; color: var(--dsw-alias-label-primary); }
 .rc-row-desc { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-row-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); white-space: nowrap; flex: none; }
+.rc-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.rc-icon { display: block; flex: none; }
 .rc-lan-desc { min-height: 36px; }
 .rc-row-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .rc-row-error { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-state-error-primary); overflow-wrap: anywhere; }
@@ -2634,17 +2781,45 @@ window.__ModuleLoader__.load({
 .rc-diag-item { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .rc-diag-item:first-child { border-top: 0; padding-top: 0; }
 .rc-diag-item:last-child { padding-bottom: 0; }
-.rc-diag-item > .rc-dot-slot { height: 20px; }
+.rc-diag-item > .rc-diag-icon { height: 20px; margin-top: 0; }
 .rc-diag-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .rc-diag-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; min-width: 0; }
 .rc-diag-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .rc-diag-name { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .rc-diag-detail { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .rc-diag-hint { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
-.rc-diag-state { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
-.rc-diag-summary { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.rc-diag-summary-rest { margin-left: auto; font-size: 12px; line-height: 18px; font-weight: 400; color: var(--dsw-alias-label-secondary); }
+.rc-diag-pane { display: flex; flex-direction: column; gap: 12px; min-width: 0; min-height: 360px; }
+.rc-diag-verdict { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px; border: 0.5px solid transparent; border-radius: var(--dsw-radius-lg, 16px); }
+.rc-diag-verdict-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 10px; }
+.rc-diag-verdict-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-diag-verdict-title { font-size: 15px; line-height: 22px; font-weight: 600; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.rc-diag-verdict-sub { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-diag-verdict[data-tone='ok'] { background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 9%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 26%, transparent); }
+.rc-diag-verdict[data-tone='ok'] .rc-diag-verdict-icon { color: var(--dsw-alias-state-success-primary); background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 14%, transparent); }
+.rc-diag-verdict[data-tone='warn'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 10%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 28%, transparent); }
+.rc-diag-verdict[data-tone='warn'] .rc-diag-verdict-icon { color: var(--dsw-alias-state-warn-primary, #c98a00); background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 16%, transparent); }
+.rc-diag-verdict[data-tone='fail'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 28%, transparent); }
+.rc-diag-verdict[data-tone='fail'] .rc-diag-verdict-icon { color: var(--dsw-alias-state-error-primary); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 14%, transparent); }
+.rc-diag-verdict[data-tone='info'] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 8%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary) 24%, transparent); }
+.rc-diag-verdict[data-tone='info'] .rc-diag-verdict-icon { color: var(--dsw-alias-state-business-primary); background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 14%, transparent); }
+.rc-diag-verdict[data-tone='off'] { background: color-mix(in srgb, var(--dsw-alias-label-secondary) 8%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-label-secondary) 22%, transparent); }
+.rc-diag-verdict[data-tone='off'] .rc-diag-verdict-icon { color: var(--dsw-alias-label-secondary); background: color-mix(in srgb, var(--dsw-alias-label-secondary) 14%, transparent); }
+.rc-diag-list-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; font-size: 11px; line-height: 15px; color: var(--dsw-alias-label-secondary); }
+.rc-diag-list-label { font-weight: 500; }
+.rc-diag-list-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rc-diag-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; }
+.rc-diag-item[data-status='ok'] > .rc-diag-icon { color: var(--dsw-alias-state-success-primary); }
+.rc-diag-item[data-status='warn'] > .rc-diag-icon { color: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-diag-item[data-status='fail'] > .rc-diag-icon { color: var(--dsw-alias-state-error-primary); }
+.rc-diag-item[data-status='info'] > .rc-diag-icon, .rc-diag-item[data-status='unknown'] > .rc-diag-icon { color: var(--dsw-alias-label-secondary); }
+.rc-diag-pill { flex: none; display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 11px; line-height: 17px; font-weight: 500; white-space: nowrap; }
+.rc-diag-pill[data-tone='warn'] { background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 16%, transparent); color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #c98a00) 55%, var(--dsw-alias-label-primary)); }
+.rc-diag-pill[data-tone='fail'] { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent); color: var(--dsw-alias-state-error-primary); }
+.rc-diag-pill[data-tone='info'] { background: color-mix(in srgb, var(--dsw-alias-state-business-primary) 12%, transparent); color: var(--dsw-alias-label-primary); }
+.rc-diag-pill[data-tone='unknown'] { background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); }
 .rc-diag-loading { display: flex; align-items: center; gap: 8px; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
+.rc-diag-next { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-diag-footnote { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 /* Advanced & deployment */
 .rc-adv { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .rc-adv-toggle { display: flex; align-items: center; gap: 12px; width: 100%; height: 40px; padding: 0 16px; border: 0; border-radius: 12px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: left; cursor: pointer; }
@@ -2709,7 +2884,7 @@ window.__ModuleLoader__.load({
 .rc-input-fallback.is-invalid { border-color: var(--dsw-alias-state-error-primary); }
 .rc-input-fallback:disabled { opacity: 0.5; cursor: not-allowed; }
 /* Dialog content (portaled by the host Modal, so never scoped under .rc) */
-.rc-modal-desc { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-modal-desc { margin: 0 0 8px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .rc-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .rc-field-label { font-size: 13px; line-height: 20px; font-weight: 500; color: var(--dsw-alias-label-primary); }
 .rc-field-hint { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
@@ -2719,24 +2894,39 @@ window.__ModuleLoader__.load({
 .rc-code-input-row > button { flex: none; }
 .rc-code-input { font-family: var(--dsh-font-family-code-default); font-variant-numeric: tabular-nums; letter-spacing: 0.12em; }
 .rc-confirm-text { margin: 0; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-confirm-text + .rc-confirm-device, .rc-confirm-device + .rc-confirm-notes { margin-top: 8px; }
+.rc-confirm-notes { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .rc-confirm-device { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 14px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: var(--dsw-radius-md); background: var(--dsw-alias-bg-layer-1); }
 .rc-confirm-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-secondary); }
 .rc-confirm-list li { overflow-wrap: anywhere; }
 .rc-confirm-note { margin: 0; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
+.rc-confirm-list + .rc-confirm-note, .rc-confirm-device + .rc-confirm-note, .rc-confirm-notes + .rc-confirm-note, .rc-confirm-note + .rc-confirm-note { margin-top: 8px; }
 .rc-confirm-note.is-error { color: var(--dsw-alias-state-error-primary); }
-.rc-confirm-danger { color: var(--dsw-alias-label-primary-foreground); background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); }
-@media (hover: hover) { .rc-confirm-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 90%, var(--dsw-alias-label-primary)); } }
+button.rc-confirm-danger, .rc-btn-fallback.rc-confirm-danger { background-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 78%, var(--dsw-alias-label-primary)); color: var(--dsw-alias-label-primary-foreground); }
+@media (hover: hover) { button.rc-confirm-danger:hover:not(:disabled), .rc-btn-fallback.rc-confirm-danger:hover:not(:disabled) { background-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 90%, var(--dsw-alias-label-primary)); } }
+button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .rc-write-error { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .rc-error-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .rc-path { display: block; font-family: var(--dsh-font-family-code-default); font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; user-select: all; }
-.rc-diag-modal { width: min(440px, 100%); max-width: min(440px, calc(100vw - 48px)); }
+[role="dialog"].rc-modal-shell { max-height: 100%; overflow: hidden; }
+.rc-modal-content { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+/* Host Modal: the content wrapper (contentClassName) holds header+body; the footer sits outside. Keep the header pinned while the body scrolls. */
+.rc-modal-shell:not(.rc-modal-fallback) .rc-modal-content > div:first-child { position: sticky; top: 0; z-index: 1; background: var(--dsw-alias-bg-layer-2); }
 /* Bare-DOM modal fallback */
 .rc-modal-fallback-mask { position: fixed; inset: 0; z-index: 1000; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--dsw-alias-bg-mask-1, rgba(0,0,0,0.4)); }
-.rc-modal-fallback { display: flex; flex-direction: column; gap: 16px; width: min(380px, 100%); max-height: calc(100vh - 48px); padding: 22px 24px 24px; border-radius: var(--dsw-radius-panel, 28px); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-prominent); }
-.rc-modal-fallback.rc-diag-modal { width: min(440px, 100%); }
+.rc-modal-fallback { box-sizing: border-box; display: flex; flex-direction: column; gap: 16px; width: min(380px, 100%); max-height: 100%; padding: 22px 24px 24px; border-radius: var(--dsw-radius-panel, 28px); background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); box-shadow: var(--dsw-elevation-prominent); }
+@supports (height: 100dvh) {
+  .rc-modal-fallback { max-height: calc(100dvh - 48px); }
+}
 .rc-modal-fallback-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .rc-modal-fallback-title { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; color: var(--dsw-alias-label-primary); }
-.rc-modal-fallback-close { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.rc-modal-fallback-title.is-warning { display: flex; align-items: flex-start; gap: 8px; }
+.rc-modal-fallback-warn-icon { flex: none; margin-top: 3px; color: var(--dsw-alias-state-warn-primary, #c98a00); }
+.rc-modal-fallback-close { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.rc-close-glyph { position: relative; display: block; width: 14px; height: 14px; }
+.rc-close-glyph::before, .rc-close-glyph::after { content: ''; position: absolute; left: 50%; top: 50%; width: 14px; height: 1.5px; border-radius: 2px; background: currentColor; }
+.rc-close-glyph::before { transform: translate(-50%, -50%) rotate(45deg); }
+.rc-close-glyph::after { transform: translate(-50%, -50%) rotate(-45deg); }
 .rc-modal-fallback-close:focus-visible { outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary)); outline-offset: 2px; }
 .rc-modal-fallback-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
 .rc-modal-fallback-footer { flex: none; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
@@ -2758,6 +2948,7 @@ window.__ModuleLoader__.load({
 }
 @media (prefers-reduced-motion: reduce) {
   .rc-switch-fallback-thumb { transition: none; }
+  .rc button, .rc [role="switch"] { transition: none; }
 }
 `;
 
@@ -2820,6 +3011,7 @@ window.__ModuleLoader__.load({
       const copyTimer = useRef(null);
       const [awakeError, setAwakeError] = useState('');
       const [pendingRemove, setPendingRemove] = useState(null);
+      const [removeError, setRemoveError] = useState('');
       const [advancedOpen, setAdvancedOpen] = useState(false);
       const [draft, setDraft] = useState(null);
       const draftRef = useRef(null);
@@ -2836,6 +3028,14 @@ window.__ModuleLoader__.load({
       const [diag, setDiag] = useState(null);
       const diagSeqRef = useRef(0);
       const diagAbortRef = useRef(null);
+      const pendingRemoveRef = useRef(null);
+      pendingRemoveRef.current = pendingRemove;
+      const codeModalRef = useRef(null);
+      codeModalRef.current = codeModal;
+      const diagRef = useRef(null);
+      diagRef.current = diag;
+      const busyFocusRef = useRef(null);
+      const toggleReturnRef = useRef(null);
       const [toast, setToast] = useState(null);
       const toastIdRef = useRef(0);
       const alive = useRef(true);
@@ -3115,16 +3315,53 @@ window.__ModuleLoader__.load({
         return function () { window.clearTimeout(timer); };
       }, [advancedOpen, conflict]);
 
-      function startBusy(kind) {
+      function rememberToggleTarget(kind) {
+        try {
+          const active = document.activeElement;
+          const usable = active && active !== document.body && active !== document.documentElement ? active : null;
+          const findSwitch = function () {
+            if (!document.querySelectorAll) return null;
+            const label = tr(kind === 'lan' ? 'lanLabel' : 'accessLabel');
+            const switches = Array.prototype.slice.call(document.querySelectorAll('[role="switch"]'));
+            return switches.filter(function (el) { return el.getAttribute && el.getAttribute('aria-label') === label; })[0] || null;
+          };
+          const hit = findSwitch();
+          if (hit) { toggleReturnRef.current = hit; return; }
+          if (usable) toggleReturnRef.current = usable;
+        } catch (err) { /* ignore */ }
+      }
+      function startBusy(kind, focusReturn) {
+        try {
+          const explicit = focusReturn && focusReturn !== document.body && focusReturn !== document.documentElement ? focusReturn : null;
+          if (explicit) {
+            busyFocusRef.current = explicit;
+          } else {
+            const active = document.activeElement;
+            busyFocusRef.current = active && active !== document.body && active !== document.documentElement ? active : null;
+          }
+        } catch (err) { busyFocusRef.current = focusReturn || null; }
         busyRef.current = kind;
         busyStartRef.current = Date.now();
         setBusy(kind);
         setSlowBusy(false);
       }
       function endBusy() {
+        const target = busyFocusRef.current;
+        busyFocusRef.current = null;
         busyRef.current = '';
         setBusy('');
         setSlowBusy(false);
+        if (!target) return;
+        window.setTimeout(function () {
+          try {
+            if (!alive.current || !target.focus) return;
+            if (busyRef.current) return;
+            if (document.activeElement !== document.body) return;
+            if (confirmRef.current || codeModalRef.current || pendingRemoveRef.current || diagRef.current) return;
+            if (target.isConnected === false) return;
+            target.focus();
+          } catch (ignore) { /* ignore */ }
+        }, 0);
       }
       function baseRevisionNow() {
         const cs = configStateOf(statusRef.current);
@@ -3185,6 +3422,7 @@ window.__ModuleLoader__.load({
           pending: pendingDisplayExtras(merged, m),
           note: tr('confirm409'),
         }));
+        focusById('rc-confirm-note');
       }
 
       async function handleWriteFailure(scope, err) {
@@ -3259,14 +3497,14 @@ window.__ModuleLoader__.load({
       // One write runner for every config mutation: single-flight busy,
       // confirmation-required -> one dialog, 409 -> refresh + recompute,
       // rollback/recovery failure handling and success refreshes.
-      async function runWrite(scope, payload, confirmFields) {
+      async function runWrite(scope, payload, confirmFields, focusReturn) {
         if (busyRef.current) return;
         const busyKind = scope === 'rebuild' ? 'advanced' : scope;
         const isRecovery = scope === 'recover';
         const isCode = scope === 'code';
         const isAdvanced = scope === 'advanced' || scope === 'rebuild';
         const changes = isPlainObject(payload && payload.changes) ? payload.changes : null;
-        startBusy(busyKind);
+        startBusy(busyKind, focusReturn);
         if (!isRecovery) {
           setWriteError(null);
           if (isAdvanced) setAdvSaved(false);
@@ -3309,6 +3547,7 @@ window.__ModuleLoader__.load({
             if (nextView) adoptConfig(nextView, { own: true });
             await refreshStatusQuiet();
             if (!nextView) await refreshConfig({ own: true });
+            if (confirmRef.current) commitConfirm(null);
             setCodeModal(null);
             setShowCode(true);
             setWriteError(null);
@@ -3347,6 +3586,7 @@ window.__ModuleLoader__.load({
             return;
           }
           if (err && err.code === 'config-conflict' && confirmRef.current) {
+            // 409 inside the confirm layer: refresh the plan in place and show confirm409; never close the dialog here.
             if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
             await refreshStatusQuiet();
             refreshConfirmPlan();
@@ -3354,9 +3594,11 @@ window.__ModuleLoader__.load({
           }
           if (isCode) {
             if (err && err.code === 'config-conflict') {
+              // Direct code-modal submit (no confirm layer): reload the config and show change409 in the code modal.
               if (err.view) adoptConfig(err.view, { own: false }); else await refreshConfig({ force: true });
               await refreshStatusQuiet();
-              setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('change409') }) : prev; });
+              setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('change409'), invalid: false }) : prev; });
+              focusById('rc-code-error');
               return;
             }
             if (confirmRef.current) commitConfirm(null);
@@ -3364,15 +3606,17 @@ window.__ModuleLoader__.load({
               await refreshConfig({ force: true });
               await refreshStatusQuiet();
               setCodeModal(function (prev) {
-                return prev ? Object.assign({}, prev, { error: tr('codeSaveFailed', { error: humanErrorFor(err, tr) }) }) : prev;
+                return prev ? Object.assign({}, prev, { error: tr('codeSaveFailed', { error: humanErrorFor(err, tr) }), invalid: false }) : prev;
               });
+              focusById('rc-code-error');
               return;
             }
             const msg = err && err.code === 'access-code-invalid'
               ? tr('codeInvalidLen')
               : tr('codeSaveFailed', { error: humanErrorFor(err, tr) });
-            setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: msg }) : prev; });
-            focusCodeInput();
+            setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: msg, invalid: false }) : prev; });
+            if (err && err.code === 'access-code-invalid') focusCodeInput();
+            else focusById('rc-code-error');
             return;
           }
           if (confirmRef.current) commitConfirm(null);
@@ -3402,12 +3646,12 @@ window.__ModuleLoader__.load({
         }
       }
 
-      async function executeLanWrite(nextOn, confirmFields) {
-        return runWrite('lan', { nextOn: !!nextOn }, confirmFields);
+      async function executeLanWrite(nextOn, confirmFields, focusReturn) {
+        return runWrite('lan', { nextOn: !!nextOn }, confirmFields, focusReturn);
       }
 
-      async function executeAccessWrite(nextEnabled, confirmFields) {
-        return runWrite('access', { nextEnabled: !!nextEnabled }, confirmFields);
+      async function executeAccessWrite(nextEnabled, confirmFields, focusReturn) {
+        return runWrite('access', { nextEnabled: !!nextEnabled }, confirmFields, focusReturn);
       }
 
       async function executeApply(confirmFields) {
@@ -3426,12 +3670,12 @@ window.__ModuleLoader__.load({
         if (!modal) return;
         const code = modal.code;
         if (!/^\d{6}$/.test(code)) {
-          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeInvalidLen') }) : prev; });
+          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeInvalidLen'), invalid: true }) : prev; });
           focusCodeInput();
           return;
         }
         if (statusRef.current && statusRef.current.accessCode && statusRef.current.accessCode === code) {
-          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeSame') }) : prev; });
+          setCodeModal(function (prev) { return prev ? Object.assign({}, prev, { error: tr('codeSame'), invalid: true }) : prev; });
           focusCodeInput();
           return;
         }
@@ -3442,12 +3686,14 @@ window.__ModuleLoader__.load({
         if (busyRef.current) return;
         const m = modelNow();
         if (!m.canWrite || m.lanCustom) return;
+        rememberToggleTarget('lan');
         executeLanWrite(!!next, null);
       }
       function onToggleAccess(next) {
         if (busyRef.current) return;
         const m = modelNow();
         if (!m.canWrite) return;
+        rememberToggleTarget('access');
         executeAccessWrite(!!next, null);
       }
       function onApplyPending() {
@@ -3534,14 +3780,29 @@ window.__ModuleLoader__.load({
       function onViewConflict() {
         pendingConflictFocusRef.current = true;
         setAdvancedOpen(true);
+        let tries = 0;
+        function focusDiscard() {
+          tries += 1;
+          const btn = document.getElementById('rc-adv-discard');
+          if (!btn) {
+            if (tries < 8) window.setTimeout(focusDiscard, 0);
+            return;
+          }
+          pendingConflictFocusRef.current = false;
+          try { if (btn.focus) btn.focus(); } catch (ignore) { /* ignore */ }
+          if (advancedCardRef.current && advancedCardRef.current.scrollIntoView) {
+            try { advancedCardRef.current.scrollIntoView({ block: 'nearest' }); } catch (ignore) { /* ignore */ }
+          }
+        }
+        focusDiscard();
       }
       function openChangeCode() {
         if (busyRef.current) return;
-        setCodeModal({ code: randomAccessCode(), error: '', seq: 1 });
+        setCodeModal({ code: randomAccessCode(), error: '', invalid: false, seq: 1 });
       }
       function regenerateCodeCandidate() {
         if (busyRef.current) return;
-        setCodeModal(function (prev) { return prev ? { code: randomAccessCode(), error: '', seq: (prev.seq || 1) + 1 } : prev; });
+        setCodeModal(function (prev) { return prev ? { code: randomAccessCode(), error: '', invalid: false, seq: (prev.seq || 1) + 1 } : prev; });
       }
       function closeCodeModal() {
         if (busyRef.current === 'code') return;
@@ -3549,14 +3810,16 @@ window.__ModuleLoader__.load({
       }
       function closeConfirm() {
         if (busyRef.current) return;
+        toggleReturnRef.current = null;
         commitConfirm(null);
       }
       function onConfirmContinue() {
         const c = confirmRef.current;
         if (!c || busyRef.current) return;
         const fields = c.fields || [];
-        if (c.kind === 'lan') executeLanWrite(!!(c.changes && c.changes.lanAccess === 'auto'), fields);
-        else if (c.kind === 'access') executeAccessWrite(!!(c.changes && c.changes.accessCodeEnabled), fields);
+        const returnTarget = toggleReturnRef.current || undefined;
+        if (c.kind === 'lan') executeLanWrite(!!(c.changes && c.changes.lanAccess === 'auto'), fields, returnTarget);
+        else if (c.kind === 'access') executeAccessWrite(!!(c.changes && c.changes.accessCodeEnabled), fields, returnTarget);
         else if (c.kind === 'advanced') executeAdvancedSave(c.changes, fields);
         else if (c.kind === 'apply') executeApply(fields);
         else if (c.kind === 'code') runWrite('code', { code: (c.changes && c.changes.code) || (codeModal && codeModal.code) }, fields);
@@ -3564,6 +3827,7 @@ window.__ModuleLoader__.load({
       }
       function closeRemoveModal() {
         if (busyRef.current === 'revoke') return;
+        setRemoveError('');
         setPendingRemove(null);
       }
 
@@ -3589,17 +3853,20 @@ window.__ModuleLoader__.load({
         if (!device || busyRef.current) return;
         startBusy('revoke');
         setNote('');
+        setRemoveError('');
         try {
           const data = await configApi.revokeDevice(device.id);
           if (alive.current) {
             commitStatus(data);
             setError('');
+            setRemoveError('');
             setPendingRemove(null);
+            showToast(tr('deviceRemoved'));
           }
         } catch (err) {
           if (alive.current) {
-            setNote(tr('removeFailed', { error: humanErrorFor(err, tr) }));
-            setPendingRemove(null);
+            setRemoveError(tr('removeFailed', { error: humanErrorFor(err, tr) }));
+            focusById('rc-remove-error');
           }
         } finally {
           if (busyRef.current === 'revoke') endBusy();
@@ -3883,9 +4150,11 @@ window.__ModuleLoader__.load({
           if (!parseStable) return null;
           const parts = parseErrorParts(model.parseError);
           const cfgPath = (config && config.configPath) || status.configPath || '';
+          const runningNow = model.running;
           const desc = parts.line !== null && parts.column !== null
-            ? tx('parseErrorDesc', { line: parts.line, column: parts.column, reason: parts.reason || '—' })
-            : tx('parseErrorNoPos') + (parts.reason ? ' ' + parts.reason : '');
+            ? tx(runningNow ? 'parseErrorDescRunning' : 'parseErrorDescStopped', { line: parts.line, column: parts.column, reason: parts.reason || '—' })
+            : tx(runningNow ? 'parseErrorNoPosRunning' : 'parseErrorNoPosStopped')
+              + (parts.reason ? (lang === 'zh' ? '' : ' ') + tx('parseErrorReason', { reason: parts.reason }) : '');
           return h('div', { className: 'rc-pending is-error', role: 'alert', 'aria-busy': busy === 'reload' ? 'true' : undefined },
             h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'error' })),
             h('div', { className: 'rc-pending-text' },
@@ -4027,7 +4296,7 @@ window.__ModuleLoader__.load({
                 variant: 'outline', onClick: function () { onToggleLan(true); },
                 disabled: busy !== '' || !model.canWrite, title: disableTitle,
               }, busy === 'lan' ? (slowBusy ? tx('pendingRecovering') : tx('pendingApplying')) : tx('enableLan')) : null,
-              h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+              model.runNotices.length ? null : h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
             ),
           );
         } else {
@@ -4059,7 +4328,7 @@ window.__ModuleLoader__.load({
           body = h(React.Fragment, null,
             h('div', { className: 'rc-hint-row' },
               h('p', { id: 'rc-scan-hint', className: 'rc-hint rc-scan-hint' }, tx('scanHint')),
-              h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
+              model.runNotices.length ? null : h(RcButton, { variant: 'ghost', size: 'sm', onClick: openDiag, disabled: busy !== '' }, tx('diagRun')),
             ),
             h('div', { className: 'rc-entry-slot' }, slot),
             h('div', Object.assign({ className: 'rc-entry' }, panelProps),
@@ -4093,7 +4362,7 @@ window.__ModuleLoader__.load({
         const rowBusy = busy === 'lan';
         const lanErr = writeError && writeError.scope === 'lan' ? writeError : null;
         const blockedNote = model.blocked && !model.lanPending;
-        const descKey = rowBusy ? (slowBusy ? 'pendingRecovering' : 'lanBusyDesc') : model.lanDescKey;
+        const descKey = model.lanDescKey;
         const showInline = model.lanPending && model.canApply;
         const describedBy = 'rc-lan-desc' + (blockedNote ? ' rc-lan-blocked' : '');
         const checked = model.lanCustom ? model.lanReachable : model.lanDiskOn;
@@ -4105,9 +4374,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rc-row-text' },
             h('div', { className: 'rc-row-head' },
               h('span', { className: 'rc-row-label' }, tx('lanLabel')),
-              model.lanPending ? pendingTagNode() : null,
+              rowBusy
+                ? h('span', { className: 'rc-row-status', role: 'status', 'aria-live': 'polite', title: slowBusy ? tx('busyStillWorking') : undefined },
+                    h(RcDot, { state: 'ongoing', size: 12 }),
+                    h('span', null, tx('lanApplyBusy')),
+                  )
+                : (model.lanPending ? pendingTagNode() : null),
             ),
-            h('div', { id: 'rc-lan-desc', className: 'rc-row-desc rc-lan-desc rc-desc-inline', 'aria-live': 'polite' },
+            h('div', { id: 'rc-lan-desc', className: 'rc-row-desc rc-lan-desc rc-desc-inline' },
               h('span', null, tx(descKey)),
               showInline ? inlineApplyNode() : null,
             ),
@@ -4115,14 +4389,16 @@ window.__ModuleLoader__.load({
             lanErr ? renderWriteError(lanErr, !model.recoveryMode) : null,
             h('div', { className: 'rc-lan-address' + (model.showAddressLine && !model.lanAddress ? ' is-missing' : '') },
               model.showAddressLine
-                ? (model.lanAddress ? tx('lanAddress', { address: model.lanAddress }) : tx('lanNoAddress'))
+                ? (model.lanAddress
+                  ? tx(model.lanAddressKind === 'tailscale' ? 'tailscaleAddress' : 'lanAddress', { address: model.lanAddress })
+                  : tx('lanNoAddress'))
                 : '',
             ),
           ),
           h(RcSwitch, {
             checked: checked, disabled: disabled, label: tx('lanLabel'), title: switchTitle,
             describedBy: describedBy,
-            onChange: function (next) { onToggleLan(next); },
+              onChange: function (next) { onToggleLan(next); },
           }),
         );
       }
@@ -4131,7 +4407,7 @@ window.__ModuleLoader__.load({
         const rowBusy = busy === 'access';
         const accessErr = writeError && writeError.scope === 'access' ? writeError : null;
         const blockedNote = model.blocked && !model.accessPending;
-        const descKey = rowBusy ? (slowBusy ? 'pendingRecovering' : 'accessSaveBusy') : model.accessDescKey;
+        const descKey = model.accessDescKey;
         const showInline = model.accessPending && model.canApply && !model.showM2;
         const describedBy = 'rc-access-desc' + (blockedNote ? ' rc-access-blocked' : '');
         const disabled = busy !== '' || !model.canWrite;
@@ -4141,9 +4417,14 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rc-row-text' },
             h('div', { className: 'rc-row-head' },
               h('span', { className: 'rc-row-label' }, tx('accessLabel')),
-              (model.accessPending || model.codePending) ? pendingTagNode() : null,
+              rowBusy
+                ? h('span', { className: 'rc-row-status', role: 'status', 'aria-live': 'polite', title: slowBusy ? tx('busyStillWorking') : undefined },
+                    h(RcDot, { state: 'ongoing', size: 12 }),
+                    h('span', null, tx('accessSaveBusy')),
+                  )
+                : ((model.accessPending || model.codePending) ? pendingTagNode() : null),
             ),
-            h('div', { id: 'rc-access-desc', className: 'rc-row-desc rc-desc-inline', 'aria-live': 'polite' },
+            h('div', { id: 'rc-access-desc', className: 'rc-row-desc rc-desc-inline' },
               h('span', null, tx(descKey)),
               showInline ? inlineApplyNode() : null,
             ),
@@ -4164,10 +4445,15 @@ window.__ModuleLoader__.load({
         }
         if (model.showM2) {
           const m2Inline = model.canApply && (model.accessPending || model.codePending);
+          let m2DescKey = 'accessM2LanOff';
+          if (!model.accessCodeApplied) m2DescKey = model.readOnly ? 'configReadonly' : 'accessM2NoCode';
+          else if (model.lanCustom && !model.lanAppliedOn) m2DescKey = 'accessM2LanCustom';
+          else if (model.lanAppliedOn) m2DescKey = 'accessM2NoAddr';
+          else if (model.lanPending) m2DescKey = 'accessM2LanPending';
           parts.push(h('div', { key: 'm2', className: 'rc-note-block', role: 'status' },
             h('p', { className: 'rc-note-title' }, tx('accessM2Title')),
             h('p', { className: 'rc-note-desc rc-desc-inline' },
-              h('span', null, tx(model.lanAppliedOn ? 'accessM2NoAddr' : (model.lanPending ? 'accessM2LanPending' : 'accessM2LanOff'))),
+              h('span', null, tx(m2DescKey)),
               m2Inline ? inlineApplyNode() : null,
             ),
           ));
@@ -4208,7 +4494,7 @@ window.__ModuleLoader__.load({
             allowChange ? h(RcButton, {
               variant: 'ghost', className: 'rc-change',
               'aria-label': tx('changeCodeAria'), disabled: changeDisabled,
-              title: model.blocked ? tx('pendingBlocked') : undefined,
+              title: model.blocked ? tx('pendingBlocked') : tx('changeTitle'),
               onClick: openChangeCode,
             }, tx('changeCode')) : null,
           ),
@@ -4220,7 +4506,7 @@ window.__ModuleLoader__.load({
         if (model.accessEnabledApplied && model.accessCodeApplied) {
           return renderCodeBlock(false);
         }
-        return h('p', { className: 'rc-hint' }, tx('accessOffDesc'));
+        return h('p', { className: 'rc-hint' }, tx('accessDesc'));
       }
 
       function renderLanAccessCard() {
@@ -4237,6 +4523,11 @@ window.__ModuleLoader__.load({
           h('div', { className: 'rc-card-head' }, h('h3', { className: 'rc-card-title' }, cardTitle)),
           children,
         );
+      }
+
+      function deviceNameText(device) {
+        const raw = device && device.name !== undefined && device.name !== null ? String(device.name).trim() : '';
+        return raw && raw !== '设备' ? raw : tx('deviceFallback');
       }
 
       function renderDevicesCard() {
@@ -4257,7 +4548,7 @@ window.__ModuleLoader__.load({
                 tx('lastUsed', { time: formatWhen(d.lastSeenAt, lang) }) || '',
                 tx('pairedOn', { date: formatDate(d.createdAt, lang) }) || '',
               ].filter(Boolean).join(' · ');
-              const name = d.name || tx('deviceFallback');
+              const name = deviceNameText(d);
               return h('li', { className: 'rc-device', key: d.id },
                 h('div', { className: 'rc-device-info' },
                   h('div', { className: 'rc-device-name' }, name),
@@ -4267,7 +4558,7 @@ window.__ModuleLoader__.load({
                   variant: 'ghost', className: 'rc-danger',
                   'aria-label': tx('removeAria', { name: name }),
                   disabled: busy !== '',
-                  onClick: function () { if (!busyRef.current) setPendingRemove(d); },
+                  onClick: function () { if (!busyRef.current) { setRemoveError(''); setPendingRemove(d); } },
                 }, tx('remove')),
               );
             })),
@@ -4388,7 +4679,7 @@ window.__ModuleLoader__.load({
           children.push(h('section', { key: 'pub', className: 'rc-adv-group', 'aria-label': tx('advPublicGroup') },
             h('div', { className: 'rc-adv-group-head' },
               h('h4', { className: 'rc-adv-group-title' }, tx('advPublicGroup')),
-              h(RcButton, { variant: 'ghost', size: 'sm', className: 'rc-adv-add', disabled: disabled, onClick: addPublicEntry }, tx('advAdd')),
+              h(RcButton, { variant: 'ghost', size: 'sm', className: 'rc-adv-add', 'aria-label': tx('advAddAria'), disabled: disabled, onClick: addPublicEntry }, tx('advAdd')),
             ),
             h('div', { className: 'rc-adv-url-list' },
               entries.length ? urlItems : h('p', { className: 'rc-hint' }, tx('advPublicEmpty')),
@@ -4403,6 +4694,12 @@ window.__ModuleLoader__.load({
           const hintId = inputId + '-hint';
           const errId = inputId + '-err';
           const describedBy = hintId + (err ? ' ' + errId : '');
+          let unitText = '';
+          if (unitKey) {
+            const rawUnit = editableDraft[valueKey] === undefined || editableDraft[valueKey] === null ? '' : String(editableDraft[valueKey]).trim();
+            const singularKey = unitKey === 'advUnitDays' ? 'advUnitDay' : (unitKey === 'advUnitMinutes' ? 'advUnitMinute' : '');
+            unitText = tx(singularKey && rawUnit !== '' && Number(rawUnit) === 1 ? singularKey : unitKey);
+          }
           return h('div', { className: 'rc-adv-field-block', key: valueKey },
             h('div', { className: 'rc-adv-field' },
               h('div', { className: 'rc-adv-text' },
@@ -4422,7 +4719,7 @@ window.__ModuleLoader__.load({
                     setDraftField(valueKey, raw.replace(/\D+/g, '').slice(0, 5));
                   },
                 }),
-                unitKey ? h('span', { className: 'rc-adv-unit' }, tx(unitKey)) : null,
+                unitText ? h('span', { className: 'rc-adv-unit' }, unitText) : null,
               ),
             ),
             extraNode || null,
@@ -4439,7 +4736,7 @@ window.__ModuleLoader__.load({
           const approx = estimateExpiredDevices(model.devices, ageVal, Date.now());
           ageWarn = h('div', { className: 'rc-warn-line' },
             h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'warning' })),
-            h('span', { className: 'rc-warn-text' }, tx('advDeviceMaxAgeWarn', { n: ageVal })
+            h('span', { className: 'rc-warn-text' }, tx(ageVal === 1 ? 'advDeviceMaxAgeWarnOne' : 'advDeviceMaxAgeWarn', { n: ageVal })
               + (approx !== null && approx > 0 ? (lang === 'zh' ? '' : ' ') + tx('advDeviceMaxAgeApprox', { k: approx }) : '')),
           );
         }
@@ -4605,21 +4902,25 @@ window.__ModuleLoader__.load({
       function renderRemoveDialog() {
         if (!pendingRemove) return null;
         const revokingNow = busy === 'revoke';
-        const name = pendingRemove.name || tx('deviceFallback');
+        const name = deviceNameText(pendingRemove);
         return h(RcModal, {
           open: true,
           onClose: closeRemoveModal,
           title: tx('removeTitle'),
           closeLabel: tx('close'),
+          tone: 'warning',
+          className: 'rc-modal-shell',
+          contentClassName: 'rc-modal-content',
           footer: [
             h(RcButton, {
               key: 'cancel', variant: 'outline', 'data-modal-autofocus': '',
               disabled: revokingNow,
-              onClick: function () { if (!revokingNow) setPendingRemove(null); },
+              onClick: closeRemoveModal,
             }, tx('cancel')),
             h(RcButton, {
               key: 'remove', variant: 'primary', className: 'rc-confirm-danger',
               disabled: revokingNow,
+              'aria-busy': revokingNow ? 'true' : undefined,
               onClick: function () { onRevoke(pendingRemove); },
             }, revokingNow ? tx('removingDevice') : tx('remove')),
           ],
@@ -4632,6 +4933,11 @@ window.__ModuleLoader__.load({
               tx('pairedOn', { date: formatDate(pendingRemove.createdAt, lang) }) || '',
             ].filter(Boolean).join(' · ')),
           ),
+          h('div', { className: 'rc-confirm-notes' },
+            h('p', { className: 'rc-confirm-note' }, tx('removeStillPair')),
+            h('p', { className: 'rc-confirm-note' }, tx('removeAlsoChange')),
+          ),
+          removeError ? h('p', { id: 'rc-remove-error', className: 'rc-confirm-note is-error', role: 'alert', tabIndex: -1 }, removeError) : null,
         );
       }
 
@@ -4639,11 +4945,14 @@ window.__ModuleLoader__.load({
         if (!codeModal) return null;
         const codeBusy = busy === 'code';
         const err = codeModal.error;
+        const localErr = !!(err && codeModal.invalid);
         return h(RcModal, {
           open: true,
           onClose: closeCodeModal,
           title: tx('changeTitle'),
           closeLabel: tx('close'),
+          className: 'rc-modal-shell',
+          contentClassName: 'rc-modal-content',
           footer: [
             h(RcButton, { key: 'cancel', variant: 'outline', disabled: codeBusy, onClick: closeCodeModal }, tx('cancel')),
             h(RcButton, {
@@ -4662,13 +4971,13 @@ window.__ModuleLoader__.load({
                 type: 'text', inputMode: 'numeric', autoComplete: 'off', spellCheck: false,
                 maxLength: 6, placeholder: tx('newCodePlaceholder'), value: codeModal.code || '',
                 'aria-label': tx('newCodeLabel'),
-                'aria-invalid': err ? 'true' : undefined,
-                'aria-describedby': err ? 'rc-code-error' : 'rc-code-hint',
-                'data-modal-autofocus': '', disabled: codeBusy, invalid: !!err,
+                'aria-invalid': localErr ? 'true' : undefined,
+                'aria-describedby': 'rc-code-hint rc-code-prefill' + (err ? ' rc-code-error' : ''),
+                'data-modal-autofocus': '', disabled: codeBusy, invalid: localErr,
                 onChange: function (e) {
                   const raw = e && e.target ? String(e.target.value) : '';
                   const nextCode = raw.replace(/\D+/g, '').slice(0, 6);
-                  setCodeModal(function (prev) { return prev ? { code: nextCode, error: '', seq: prev.seq } : prev; });
+                  setCodeModal(function (prev) { return prev ? { code: nextCode, error: '', invalid: false, seq: prev.seq } : prev; });
                 },
                 onKeyDown: function (e) {
                   if (e && e.key === 'Enter') {
@@ -4680,24 +4989,44 @@ window.__ModuleLoader__.load({
               h(RcButton, { variant: 'ghost', size: 'sm', onClick: regenerateCodeCandidate, disabled: codeBusy }, tx('regenerate')),
             ),
             h('p', { id: 'rc-code-hint', className: 'rc-field-hint' }, tx('changeHint')),
-            err ? h('p', { id: 'rc-code-error', className: 'rc-field-error', role: 'alert' }, err) : null,
+            h('p', { id: 'rc-code-prefill', className: 'rc-field-hint' }, tx('changePrefillNote')),
+            err ? h('p', { id: 'rc-code-error', className: 'rc-field-error', role: 'alert', tabIndex: -1 }, err) : null,
           ),
         );
       }
 
+      function confirmTitleKey() {
+        if (confirm.kind === 'lan') return (confirm.changes && confirm.changes.lanAccess === 'loopback') ? 'confirmTitleLanOff' : 'confirmTitleLanOn';
+        if (confirm.kind === 'access') return (confirm.changes && confirm.changes.accessCodeEnabled) ? 'confirmTitleAccessOn' : 'confirmTitleAccessOff';
+        if (confirm.kind === 'code') return 'confirmTitleCode';
+        if (confirm.kind === 'recover') return 'confirmTitleRecover';
+        return 'confirmTitle';
+      }
+      function confirmPrimaryLabel(applying) {
+        if (applying) return busy === 'code' ? tx('savingCode') : (slowBusy ? tx('pendingRecovering') : tx('pendingApplying'));
+        if (confirm.kind === 'code') return tx('changeCode');
+        if (confirm.kind === 'recover') return tx('safeModeRecover');
+        return tx('confirmContinue');
+      }
+
       function renderConfirmDialog() {
         if (!confirm) return null;
-        const items = confirmFieldItems(
+        const baseItems = confirmFieldItems(
           (confirm.fields || []).concat(confirm.pending || []),
           status, config, confirm.changes, appliedSnapRef.current
         );
+        const items = confirm.kind === 'code'
+          ? [{ field: 'accessCode', key: 'cCodeNew', params: {} }].concat(baseItems.filter(function (it) { return it.field !== 'accessCode'; }))
+          : baseItems;
         const applying = busy === 'apply' || busy === 'advanced' || busy === 'lan' || busy === 'access' || busy === 'recover' || busy === 'code';
         const pendingNote = confirm.kind !== 'apply' && (confirm.pending || []).length > 0;
         return h(RcModal, {
           open: true,
           onClose: closeConfirm,
-          title: tx('confirmTitle'),
+          title: tx(confirmTitleKey()),
           closeLabel: tx('close'),
+          className: 'rc-modal-shell',
+          contentClassName: 'rc-modal-content',
           footer: [
             h(RcButton, {
               key: 'cancel', variant: 'outline', 'data-modal-autofocus': '',
@@ -4707,96 +5036,171 @@ window.__ModuleLoader__.load({
               key: 'ok', variant: 'primary', disabled: busy !== '',
               'aria-busy': applying ? 'true' : undefined,
               onClick: onConfirmContinue,
-            }, applying
-              ? (busy === 'code' ? tx('savingCode') : (slowBusy ? tx('pendingRecovering') : tx('pendingApplying')))
-              : tx('confirmContinue')),
+            }, confirmPrimaryLabel(applying)),
           ],
         },
           items.length ? h('ul', { className: 'rc-confirm-list' }, items.map(function (it, i) {
             return h('li', { key: it.field + '-' + i }, tx(it.key, it.params));
           })) : null,
           pendingNote ? h('p', { className: 'rc-confirm-note' }, tx('confirmNote')) : null,
-          confirm.note ? h('p', { className: 'rc-confirm-note is-error', role: 'alert' }, confirm.note) : null,
+          confirm.note ? h('p', { id: 'rc-confirm-note', className: 'rc-confirm-note is-error', role: 'alert', tabIndex: -1 }, confirm.note) : null,
         );
       }
 
       function renderDiagDialog() {
         if (!diag || !diag.open) return null;
-        const body = [];
-        body.push(h('p', { key: 'hint', className: 'rc-modal-desc' }, tx('diagHint')));
+        const dictTable = (DICT[lang] && DICT[lang].diagItems) || DICT.en.diagItems;
+        const fallbackDiagDef = DICT.en.diagItems;
+        const nodes = [];
+        nodes.push(h('p', { key: 'hint', className: 'rc-modal-desc' }, tx('diagHint')));
         if (diag.loading) {
-          body.push(h('div', { key: 'loading', className: 'rc-diag-loading' },
+          nodes.push(h('div', { key: 'loading', className: 'rc-diag-loading', role: 'status', 'aria-busy': 'true' },
             h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: 'ongoing' })),
             h('span', null, tx('diagBusy')),
           ));
         } else if (diag.error) {
-          body.push(h('p', { key: 'err', className: 'rc-field-error', role: 'alert' }, tx('diagFailed', { error: diag.error })));
-        } else if (!diag.items || !diag.items.length) {
-          body.push(h('p', { key: 'empty', className: 'rc-hint' }, tx('diagEmpty')));
-        } else {
-          const counts = { fail: 0, warn: 0, ok: 0 };
-          diag.items.forEach(function (it) {
-            if (it && it.status === 'fail') counts.fail += 1;
-            else if (it && it.status === 'warn') counts.warn += 1;
-            else counts.ok += 1;
-          });
-          const sumKey = counts.fail ? 'diagFail' : (counts.warn ? 'diagWarn' : 'diagOk');
-          const sumCount = counts.fail || counts.warn;
-          const sumState = counts.fail ? 'error' : (counts.warn ? 'warning' : 'done');
-          const dictTable = (DICT[lang] && DICT[lang].diagItems) || DICT.en.diagItems;
-          body.push(h('div', { key: 'sum', className: 'rc-diag-summary', role: 'status' },
-            h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: sumState })),
-            h('span', null, tx(sumKey, { count: sumCount })),
-            (counts.ok > 0 && (counts.fail || counts.warn))
-              ? h('span', { className: 'rc-diag-summary-rest' }, tx('diagRest', { count: counts.ok }))
-              : null,
+          nodes.push(h('div', { key: 'err', className: 'rc-diag-verdict', 'data-tone': 'fail', role: 'alert' },
+            h('span', { className: 'rc-diag-verdict-icon', 'aria-hidden': 'true' }, h(RcIcon, { name: 'errorCircle', size: 20 })),
+            h('div', { className: 'rc-diag-verdict-text' },
+              h('div', { className: 'rc-diag-verdict-title' }, tx('diagErrorTitle')),
+              h('div', { className: 'rc-diag-verdict-sub' }, tx('diagFailed', { error: diag.error })),
+            ),
           ));
-          body.push(h('ul', { key: 'list', className: 'rc-diag' }, diag.items.map(function (item, i) {
+          nodes.push(h('p', { key: 'err-next', className: 'rc-diag-next' }, tx('diagErrorNext')));
+        } else if (!diag.items || !diag.items.length) {
+          nodes.push(h('div', { key: 'empty', className: 'rc-diag-verdict', 'data-tone': 'info' },
+            h('span', { className: 'rc-diag-verdict-icon', 'aria-hidden': 'true' }, h(RcIcon, { name: 'infoCircle', size: 20 })),
+            h('div', { className: 'rc-diag-verdict-text' },
+              h('div', { className: 'rc-diag-verdict-title' }, tx('diagEmptyTitle')),
+            ),
+          ));
+          nodes.push(h('p', { key: 'empty-note', className: 'rc-diag-next' }, tx('diagEmpty')));
+        } else {
+          const counts = { fail: 0, warn: 0, info: 0, ok: 0, unknown: 0 };
+          const rank = { fail: 0, warn: 1, info: 2, unknown: 3, ok: 4 };
+          const keyed = diag.items.map(function (item, i) {
+            const rawStatus = item && item.status;
+            const bucket = rawStatus === 'ok' || rawStatus === 'warn' || rawStatus === 'fail' || rawStatus === 'info' ? rawStatus : 'unknown';
+            counts[bucket] += 1;
+            return { item: item, i: i, bucket: bucket };
+          });
+          keyed.sort(function (a, b) { return (rank[a.bucket] - rank[b.bucket]) || (a.i - b.i); });
+          const remoteOff = keyed.length === 1 && keyed[0].item && keyed[0].item.code === 'remote.stopped';
+          const allOk = !remoteOff && counts.fail === 0 && counts.warn === 0 && counts.info === 0 && counts.unknown === 0 && counts.ok > 0;
+          let tone = 'ok';
+          let iconName = 'checkCircle';
+          let title = '';
+          let sub = '';
+          if (remoteOff) {
+            tone = 'off';
+            iconName = 'power';
+            const def = dictTable['remote.stopped'] || fallbackDiagDef['remote.stopped'];
+            title = fillTemplate(def.title, {});
+            sub = tx('diagChecksSkipped');
+          } else if (counts.fail > 0) {
+            tone = 'fail';
+            iconName = 'errorCircle';
+            title = tx('diagFail', { count: counts.fail });
+          } else if (counts.warn > 0) {
+            tone = 'warn';
+            iconName = 'warningTriangle';
+            title = tx('diagWarn', { count: counts.warn });
+          } else if (counts.info > 0 && counts.unknown === 0) {
+            tone = 'info';
+            iconName = 'infoCircle';
+            title = tx('diagNoProblems');
+          } else if (!allOk) {
+            tone = 'info';
+            iconName = 'infoCircle';
+            title = tx('diagPartial');
+          } else {
+            tone = 'ok';
+            iconName = 'checkCircle';
+            title = tx('diagOk');
+          }
+          if (!remoteOff) {
+            if (allOk) {
+              sub = tx('diagAllCounts', { count: counts.ok });
+            } else {
+              const segs = [];
+              if (counts.ok > 0) segs.push(tx('diagPassedCount', { count: counts.ok }));
+              if (counts.fail > 0) segs.push(tx('diagFailedCount', { count: counts.fail }));
+              if (counts.warn > 0) segs.push(tx('diagNeedsCount', { count: counts.warn }));
+              if (counts.info > 0) segs.push(tx('diagOptionalCount', { count: counts.info }));
+              if (counts.unknown > 0) segs.push(tx('diagUnrecognizedCount', { count: counts.unknown }));
+              sub = segs.join(' · ');
+            }
+          }
+          nodes.push(h('div', { key: 'sum', className: 'rc-diag-verdict', 'data-tone': tone, role: 'status' },
+            h('span', { className: 'rc-diag-verdict-icon', 'aria-hidden': 'true' }, h(RcIcon, { name: iconName, size: 20 })),
+            h('div', { className: 'rc-diag-verdict-text' },
+              h('div', { className: 'rc-diag-verdict-title' }, title),
+              sub ? h('div', { className: 'rc-diag-verdict-sub' }, sub) : null,
+            ),
+          ));
+          nodes.push(h('div', { key: 'list-head', className: 'rc-diag-list-head' },
+            h('span', { className: 'rc-diag-list-label' }, tx('diagListLabel')),
+            h('span', { className: 'rc-diag-list-count' }, tx('diagItemsCount', { count: keyed.length })),
+          ));
+          const itemNodes = keyed.map(function (entry, i) {
+            const item = entry.item;
+            const bucket = entry.bucket;
             const code = item && item.code;
             let def = code ? dictTable[code] : null;
-            if (!def && code && DICT.en.diagItems[code]) def = DICT.en.diagItems[code];
+            if (!def && code && fallbackDiagDef[code]) def = fallbackDiagDef[code];
             const params = Object.assign({}, (item && item.params) || {});
-            if (code === 'pairing.ok' && params.code === undefined && params.accessCode !== undefined) {
-              params.code = tx(params.accessCode ? 'diagAccessOn' : 'diagAccessOff');
+            if (typeof code === 'string' && code.indexOf('public.') === 0) {
+              params.label = entryLabel(params.label || params.address || '', params.address || '', lang);
             }
-            const title = def ? fillTemplate(def.title, params) : ((item && (item.id || item.code)) || tx('diagUnknownTitle'));
+            if (code === 'pairing.ok' && params.code === undefined && params.accessCode !== undefined) {
+              params.code = !params.accessCode
+                ? tx('diagAccessOff')
+                : (params.accessCodeUsable === false ? tx('diagAccessOnUnusable') : tx('diagAccessOn'));
+            }
+            const itemTitle = def ? fillTemplate(def.title, params) : tx('diagUnknownTitle');
             const detail = def ? fillTemplate(def.detail, params) : tx('diagUnknownDetail');
-            const hint = def && def.hint ? def.hint : '';
-            const st = item && item.status === 'ok' ? 'done'
-              : item && item.status === 'warn' ? 'warning'
-                : item && item.status === 'fail' ? 'error' : 'idle';
-            const stateLabel = item && item.status === 'ok' ? tx('diagStateOk')
-              : item && item.status === 'warn' ? tx('diagStateWarn')
-                : item && item.status === 'fail' ? tx('diagStateFail') : tx('diagStateUnknown');
-            return h('li', { className: 'rc-diag-item', key: (item && (item.id || item.code)) || ('diag-' + i) },
-              h('span', { className: 'rc-dot-slot' }, h(RcDot, { state: st })),
+            const hint = def && def.hint ? fillTemplate(def.hint, params) : (def ? '' : tx('diagUnknownHint'));
+            const itemIcon = bucket === 'ok' ? 'checkCircle' : bucket === 'warn' ? 'warningTriangle' : bucket === 'fail' ? 'errorCircle' : 'infoCircle';
+            const pillKey = bucket === 'warn' ? 'diagStateWarn' : bucket === 'fail' ? 'diagStateFail' : bucket === 'info' ? 'diagStateInfo' : bucket === 'unknown' ? 'diagStateUnknown' : '';
+            return h('li', {
+              className: 'rc-diag-item', key: (item && (item.id || item.code)) || ('diag-' + i), 'data-status': bucket,
+            },
+              h('span', { className: 'rc-diag-icon', 'aria-hidden': 'true' }, h(RcIcon, { name: itemIcon, size: 16 })),
               h('div', { className: 'rc-diag-body' },
                 h('div', { className: 'rc-diag-title' },
                   h('div', { className: 'rc-diag-main' },
-                    h('div', { className: 'rc-diag-name' }, title),
+                    h('div', { className: 'rc-diag-name' }, itemTitle),
                     detail ? h('div', { className: 'rc-diag-detail' }, detail) : null,
                     hint ? h('div', { className: 'rc-diag-hint' }, hint) : null,
                   ),
-                  h('span', { className: 'rc-diag-state' }, stateLabel),
+                  bucket === 'ok'
+                    ? h('span', { className: 'rc-sr-only' }, tx('diagStateOk'))
+                    : h('span', { className: 'rc-diag-pill', 'data-tone': bucket }, tx(pillKey)),
                 ),
               ),
             );
-          })));
+          });
+          nodes.push(h('ul', { key: 'list', className: 'rc-diag', role: 'list', 'aria-label': tx('diagListLabel') }, itemNodes));
+          if (!remoteOff) nodes.push(h('p', { key: 'caveat', className: 'rc-diag-footnote' }, tx('diagCaveat')));
+        }
+        const footer = [
+          h(RcButton, { key: 'close', variant: 'outline', onClick: closeDiag }, tx('close')),
+        ];
+        if (!diag.loading) {
+          footer.push(h(RcButton, {
+            key: 'again', variant: 'primary', onClick: runDoctor,
+            disabled: diag.loading, 'aria-busy': diag.loading ? 'true' : undefined,
+          }, tx('diagRerun')));
         }
         return h(RcModal, {
           open: true,
           onClose: closeDiag,
           title: tx('diagTitle'),
           closeLabel: tx('close'),
-          className: 'rc-diag-modal',
-          footer: [
-            h(RcButton, { key: 'close', variant: 'outline', onClick: closeDiag }, tx('close')),
-            h(RcButton, {
-              key: 'again', variant: 'primary', onClick: runDoctor,
-              disabled: diag.loading, 'aria-busy': diag.loading ? 'true' : undefined,
-            }, diag.loading ? tx('diagBusy') : tx('diagRerun')),
-          ],
-        }, body);
+          className: 'rc-diag-modal rc-modal-shell',
+          contentClassName: 'rc-modal-content',
+          footer: footer,
+        }, h('div', { className: 'rc-diag-pane' }, nodes));
       }
 
       return h(React.Fragment, null,
@@ -5008,6 +5412,20 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   cursor: pointer;
   touch-action: manipulation;
 }
+[data-dsh-remote-dir-picker] .rcp-close-glyph { position: relative; display: block; width: 18px; height: 18px; }
+[data-dsh-remote-dir-picker] .rcp-close-glyph::before,
+[data-dsh-remote-dir-picker] .rcp-close-glyph::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 1.75px;
+  border-radius: 2px;
+  background: currentColor;
+}
+[data-dsh-remote-dir-picker] .rcp-close-glyph::before { transform: translate(-50%, -50%) rotate(45deg); }
+[data-dsh-remote-dir-picker] .rcp-close-glyph::after { transform: translate(-50%, -50%) rotate(-45deg); }
 [data-dsh-remote-dir-picker] .rcp-path-row {
   flex: 0 0 auto;
   display: flex;
@@ -5181,7 +5599,6 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
 }
 [data-dsh-remote-dir-picker] .rcp-row:last-child { border-bottom: 0; }
 [data-dsh-remote-dir-picker] .rcp-row.is-hidden { opacity: 0.6; }
-[data-dsh-remote-dir-picker] .rcp-row-icon { flex: none; font-size: 16px; }
 [data-dsh-remote-dir-picker] .rcp-row-name {
   flex: 1 1 auto;
   min-width: 0;
@@ -5191,7 +5608,12 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
 }
 [data-dsh-remote-dir-picker] .rcp-row-chev {
   flex: none;
-  color: var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+  width: 8px;
+  height: 8px;
+  margin-right: 2px;
+  border-right: 1.5px solid var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+  border-bottom: 1.5px solid var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+  transform: rotate(-45deg);
 }
 [data-dsh-remote-dir-picker] .rcp-empty {
   padding: 24px 14px;
@@ -5444,10 +5866,13 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
 
       const head = node('div', 'rcp-head');
       head.appendChild(node('span', 'rcp-title', PICKER_TEXT.title));
-      const close = node('button', 'rcp-icon-btn', '×');
+      const close = node('button', 'rcp-icon-btn');
       close.type = 'button';
       close.setAttribute('aria-label', PICKER_TEXT.cancel);
       close.setAttribute('data-rcp-close', '1');
+      const closeGlyph = node('span', 'rcp-close-glyph');
+      closeGlyph.setAttribute('aria-hidden', 'true');
+      close.appendChild(closeGlyph);
       close.addEventListener('click', () => finish({ ok: true, value: null }));
       head.appendChild(close);
       panel.appendChild(head);
@@ -5543,11 +5968,8 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
             const row = node('button', 'rcp-row' + (entry.hidden ? ' is-hidden' : ''));
             row.type = 'button';
             row.setAttribute('data-rcp-entry', '1');
-            const folder = node('span', 'rcp-row-icon', '📁');
-            folder.setAttribute('aria-hidden', 'true');
-            row.appendChild(folder);
             row.appendChild(node('span', 'rcp-row-name', entry.name));
-            const chev = node('span', 'rcp-row-chev', '›');
+            const chev = node('span', 'rcp-row-chev');
             chev.setAttribute('aria-hidden', 'true');
             row.appendChild(chev);
             row.addEventListener('click', () => load(entry.path));
