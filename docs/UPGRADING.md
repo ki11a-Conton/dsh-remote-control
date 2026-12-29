@@ -21,6 +21,7 @@
 
 ## 本版行为变化
 
+- **只读 home 的配置迁移（v3.7.1）**：当 `$DSH_HOME` 对内核只读（受限令牌/沙箱启动）而写回退目录可写时，内核首次启动会把已存在的有效 `remote-control-config.json` 原样复制到 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json` 并改用该副本。之后面板保存、备份与 `.rejected-*` 都写在这个副本旁，状态 `configPath` 显示实际路径，手改也要改该副本；home 原文件不改动，后续也不再被读取。home 配置整份无效时不复制，仍在只读 home 上进入安全模式以便修复原文件。已有的 `keepAwake` 只读覆盖会在迁移后自动写入副本并清除。
 - 以前改配置后要重启 DSH；现在面板保存：live 字段（`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`、`keepAwake`）即时生效，不重启、不断连。
 - 面板可保存的 restart 字段（`lanAccess` 对应 `bind`、`port`）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发重启；失败自动恢复上次成功配置，恢复未完成时提示「远程服务当前不可用」，按面板提示点「重试恢复」或「运行诊断」并显示 `configPath`/`rejectedPath`。
 - 访问码：默认仅局域网/本机入口可用，`allowPublicAccessCode=true` 时公网入口也可用（风险较高、不建议）；关闭或更换后已配对设备不受影响；无可用局域网入口且未允许公网用码时访问码暂时没有可用入口。

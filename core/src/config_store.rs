@@ -685,6 +685,33 @@ pub fn probe_writable(config_path: &Path) -> bool {
     crate::state::probe_writable_dir(dir)
 }
 
+/// Pick the config file in effect. With a writable home this is always the
+/// home file. When the DSH home is read-only for this process (`data_dir`
+/// differs), a config already in the writable data directory wins; otherwise
+/// an existing valid home config is copied there once as the seed so panel
+/// saves keep working. Invalid home configs are left in place as the
+/// effective read-only path (admin-only safe mode) so the user can repair the
+/// original. The home file itself is never modified.
+pub fn resolve_effective_config_path(home: &Path, data_dir: &Path) -> PathBuf {
+    let home_config = home.join(CONFIG_FILE_NAME);
+    if data_dir == home {
+        return home_config;
+    }
+    let data_config = data_dir.join(CONFIG_FILE_NAME);
+    if data_config.exists() {
+        return data_config;
+    }
+    match read_disk(&home_config).kind {
+        DiskKind::Valid(doc) => match create_new_file(&data_config, &doc.raw_bytes) {
+            Ok(()) => data_config,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => data_config,
+            Err(_) => home_config,
+        },
+        DiskKind::Missing => data_config,
+        DiskKind::Invalid(_) => home_config,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // views
 // ---------------------------------------------------------------------------
@@ -1608,6 +1635,91 @@ mod tests {
         let backup = list_backups(&path).pop().unwrap();
         assert_eq!(fs::read(&backup).unwrap(), raw.as_bytes());
         fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn effective_config_path_seeds_writable_data_dir_from_valid_home() {
+        let root = temp_dir("cfg-seed");
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let raw = valid_doc(18888, 45);
+        let home_config = write_doc(&home, &raw);
+        let data_config = data.join(CONFIG_FILE_NAME);
+
+        let picked = resolve_effective_config_path(&home, &data);
+
+        assert_eq!(picked, data_config);
+        assert_eq!(fs::read(&picked).unwrap(), raw.as_bytes());
+        assert_eq!(fs::read(&home_config).unwrap(), raw.as_bytes(), "home seed must not be modified");
+        assert!(probe_writable(&picked));
+
+        // The migrated copy is a normal writable startup config: a prior
+        // read-only keepAwake override is adopted and then removed.
+        let override_path = data.join(crate::config::KEEP_AWAKE_OVERRIDE_FILE);
+        crate::config::write_keep_awake_override(&override_path, true).unwrap();
+        let startup = load_startup_config(&picked, &override_path, probe_writable(&picked));
+        assert!(startup.config.keep_awake);
+        assert!(!startup.keep_awake_override_active);
+        assert!(!override_path.exists());
+        assert!(startup.warnings.is_empty(), "{:?}", startup.warnings);
+        let saved: Value = serde_json::from_slice(&fs::read(&picked).unwrap()).unwrap();
+        assert_eq!(saved["config"]["keepAwake"], true);
+        assert_eq!(saved["config"]["accessCode"], "123456");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn effective_config_path_prefers_existing_data_copy_and_leaves_home_alone() {
+        let root = temp_dir("cfg-keep-data");
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let home_raw = valid_doc(18888, 45);
+        let data_raw = valid_doc(19999, 60);
+        write_doc(&home, &home_raw);
+        let data_config = write_doc(&data, &data_raw);
+
+        let picked = resolve_effective_config_path(&home, &data);
+
+        assert_eq!(picked, data_config);
+        assert_eq!(fs::read(&data_config).unwrap(), data_raw.as_bytes());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn effective_config_path_does_not_seed_invalid_or_missing_home() {
+        let root = temp_dir("cfg-no-seed");
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let home_config = write_doc(&home, "{ not json");
+
+        let picked = resolve_effective_config_path(&home, &data);
+        assert_eq!(picked, home_config, "invalid home config stays the effective path");
+        assert!(!data.join(CONFIG_FILE_NAME).exists());
+
+        fs::remove_file(&home_config).unwrap();
+        let picked = resolve_effective_config_path(&home, &data);
+        assert_eq!(picked, data.join(CONFIG_FILE_NAME));
+        assert!(!picked.exists(), "missing config is created by startup in the data dir");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn effective_config_path_uses_home_when_data_dir_is_home() {
+        let root = temp_dir("cfg-same-home");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let raw = valid_doc(18765, 30);
+        let home_config = write_doc(&home, &raw);
+
+        assert_eq!(resolve_effective_config_path(&home, &home), home_config);
+        assert_eq!(fs::read(&home_config).unwrap(), raw.as_bytes());
+        fs::remove_dir_all(&root).ok();
     }
 }
 

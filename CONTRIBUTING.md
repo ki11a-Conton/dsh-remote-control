@@ -137,7 +137,7 @@ dsh-remote-control/
 - **配对 token**：高熵随机值，一次有效（长度与默认有效期见 [README → 配置说明](README.md#配置说明) 的契约常量）；链接使用 `/pair#t=<token>` fragment，浏览器不会把 fragment 发给服务器；配对页 JS 读取后以 POST 提交，因此不落入反代访问日志或 Referer。旧式 `?t=` 仍兼容，但会进入访问日志，不建议分享。
 - **同源检查**：代理拒绝 `Origin` 与当前 Host 不一致、或 `Sec-Fetch-Site: cross-site` 的请求，WebSocket 同样检查。Chromium 在 no-referrer 页面做同源表单 POST 会发送 `Origin: null`，仅在 `Sec-Fetch-Site: same-origin` 时放行；兼容 WebKit 在 no-referrer 表单下缺少 Sec-Fetch 元数据的配对；从聊天 App/扫码器跳入站点时不被误判为跨站。DSH 会话 Cookie（`dsh-auth-*`）的 `SameSite=Strict` 在换票重定向时会被改写为 `SameSite=Lax`，避免循环。
 - **设备 Cookie**：`dsh_rc_device`（HttpOnly、SameSite=Lax，默认有效期见 [README → 配置说明](README.md#配置说明) 的契约常量，期间活跃使用滑动续期）；服务端只保存设备 secret 的 SHA-256 哈希；移除设备后立即拒绝其 Cookie。
-- **状态回退**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh` 或 `$DSH_HOME`。若该目录对内核不可写（例如 DSH 以受限令牌启动插件子进程），内核改用 `DSH_REMOTE_DATA_DIR/.runtime/`（即插件目录 `.runtime/`），仍不可写则回退系统临时目录 `dsh-remote-control`；下次启动时合并主目录与回退目录两处状态，避免"刚配对好、重启后又失效"。实际路径以状态接口 `statePath` 为准。
+- **状态与配置回退**：`remote-control-state.json` 正常情况下写入 `%USERPROFILE%\.dsh` 或 `$DSH_HOME`。若该目录对内核不可写（例如 DSH 以受限令牌启动插件子进程），内核改用 `DSH_REMOTE_DATA_DIR/.runtime/`（即插件目录 `.runtime/`），仍不可写则回退系统临时目录 `dsh-remote-control`；下次启动时合并主目录与回退目录两处状态，避免"刚配对好、重启后又失效"。配置同理但在回退目录使用独立可写副本：`config_store::resolve_effective_config_path` 在 home 有有效 `remote-control-config.json` 时把它按字节复制为 `.runtime/remote-control-config.json` 并改用该副本（home 原文件不动，之后以副本为准）；home 无配置时直接在回退目录创建；home 配置无效时不复制，仍在只读 home 上进入安全模式。实际路径以状态接口 `statePath` 与 `configPath` 为准。
 
 ### PDF 画布预算与前端依赖
 

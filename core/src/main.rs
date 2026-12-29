@@ -314,15 +314,10 @@ async fn main() {
     }
     let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
 
-    // Pick the config file in effect: an existing home config wins; when the
-    // home is read-only and has none, the writable data directory is used.
-    let home_config = home.join(config_store::CONFIG_FILE_NAME);
-    let data_config = data_dir.join(config_store::CONFIG_FILE_NAME);
-    let config_path = if home_config.exists() || data_dir == home {
-        home_config.clone()
-    } else {
-        data_config.clone()
-    };
+    // A writable home keeps using its own config; when the home is read-only
+    // for this process, a valid home config is seeded once into the writable
+    // data directory so panel saves continue to work there.
+    let config_path = config_store::resolve_effective_config_path(&home, &data_dir);
     let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
     let writable_initial = config_store::probe_writable(&config_path);
 

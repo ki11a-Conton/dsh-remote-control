@@ -72,8 +72,8 @@ Node 薄包装 relay.js（DSH 宿主插件）
 
 ## 配置说明
 
-配置文件位置：默认是用户主目录下的 `.dsh\remote-control-config.json`（Windows：`%USERPROFILE%\.dsh\remote-control-config.json`；Linux：`~/.dsh/remote-control-config.json`）；若设置了环境变量 `DSH_HOME`，两个平台都以 `$DSH_HOME/remote-control-config.json` 为准。首次启动自动生成；字段都在顶层 `config` 对象里。
-面板「高级与部署」与手改编辑同一份文件：`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels` 及 `keepAwake` 保存即时生效（不重启、不断连）；面板可保存的 restart 字段 `lanAccess`（对应 `bind`）、`port` 保存后按需重启内核（约 1 秒，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配，失败自动恢复上次成功配置）；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发内核重启。
+配置文件位置：默认是用户主目录下的 `.dsh\remote-control-config.json`（Windows：`%USERPROFILE%\.dsh\remote-control-config.json`；Linux：`~/.dsh/remote-control-config.json`）；若设置了环境变量 `DSH_HOME`，两个平台都以 `$DSH_HOME/remote-control-config.json` 为准。首次启动自动生成；字段都在顶层 `config` 对象里。若 `$DSH_HOME` 对内核只读（受限令牌/沙箱启动）而插件目录可写，内核会把已有的有效 home 配置原样复制到插件目录 `.runtime\remote-control-config.json` 并改用该副本（原 home 文件不改动）；之后面板保存、备份都写在这个副本旁，实际生效路径以状态 `configPath` 为准，手改也要改该路径。
+面板「高级与部署」与手改编辑同一份生效文件（以 `configPath` 为准）：`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels` 及 `keepAwake` 保存即时生效（不重启、不断连）；面板可保存的 restart 字段 `lanAccess`（对应 `bind`）、`port` 保存后按需重启内核（约 1 秒，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配，失败自动恢复上次成功配置）；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发内核重启。
 手改文件后在面板点「应用更改」：BOM 可直接读取；整份无效时不覆盖文件、进入仅本机安全模式并给出行列/路径与只读副本，修正后先点「重新读取」，若处于安全模式再点「应用修复并重启远程服务」（仅重新读取不会重启恢复）。详见[总览 · 修改配置的标准流程](docs/README.md#41-修改配置的标准流程) 与 [docs/UPGRADING.md](docs/UPGRADING.md)。
 字段默认值与逐字段生效例外见下表；备份、恢复、回退与 Agent 升级清单见 [docs/UPGRADING.md](docs/UPGRADING.md)。
 
@@ -95,7 +95,7 @@ Node 薄包装 relay.js（DSH 宿主插件）
 | `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`。旧字段名 `hkTunnelPwsh` 仍兼容 |
 | `tunnels` | `[]` | 额外的独立隧道监督器列表，每项 `{name, script, pwsh}`，与主隧道同时运行、各自重启、插件退出时统一回收；`script` 为空的项忽略 |
 | `publicLabels` | `{}` | 可选，公网入口显示名映射，键为主机名（如 `"dsh.example.com"`），值为短标签；未命中时 `*.ts.net` 显示「Tailscale Funnel」、`*.sslip.io` 显示「自建服务器」，其它显示主机名；修改保存即时生效 |
-| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠（Power Request），屏幕照常熄灭；在面板切换「保持电脑唤醒」即时生效（一般无需手改本项）。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠。配置文件对内核只读（沙箱启动）时，开关状态存于可写数据目录的 `remote-control-keep-awake.json`，启动时优先于本项 |
+| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠（Power Request），屏幕照常熄灭；在面板切换「保持电脑唤醒」即时生效（一般无需手改本项）。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠。生效配置仍对内核只读时，开关状态存于可写数据目录的 `remote-control-keep-awake.json`，启动时优先于本项；配置可写后会自动采纳并清除该覆盖文件 |
 
 **契约常量**（代码中的默认值，仅此处为权威说明）：配对 token 为 32 字节随机值（base64url，43 字符）、一次有效、默认 30 分钟过期，配对成功后立即轮换；设备 Cookie 默认 30 天滑动续期；访问码 6 位数字，同一客户端 IP 10 分钟内连续输错 5 次锁定 10 分钟；请求体上限 128 MiB；默认访问端口 18765，示例 SSH 隧道远端端口 18766；设备 secret 只以 SHA-256 哈希形式保存。
 
@@ -103,8 +103,8 @@ Node 薄包装 relay.js（DSH 宿主插件）
 
 - `remote-control-state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳与设备 secret 的哈希）。**不要外传**；删除它会让所有设备需要重新配对。
 - `remote-control-url.txt`：启动时写入的人读状态（管理页地址、另一台设备的访问入口、配置文件与状态文件路径、诊断信息）。不含访问码与配对 token，但仍包含入口地址，谨慎分享。
-- 若 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）对内核不可写，内核改用插件目录的 `.runtime/` 保存状态与配置（仍不可写时回退系统临时目录 `dsh-remote-control`）；状态接口的 `statePath` 显示实际路径，下次启动会合并两处设备。
-- `remote-control-keep-awake.json`：仅当配置目录对内核只读时出现在可写数据目录，内容为 `{"enabled": true|false}`，保存「保持电脑唤醒」开关状态；启动时优先于配置文件里的 `keepAwake`。配置可写时不会生成此文件。
+- 若 `%USERPROFILE%\.dsh`（或 `$DSH_HOME`）对内核不可写，内核改用插件目录的 `.runtime/` 保存状态与配置（仍不可写时回退系统临时目录 `dsh-remote-control`）：状态会合并两处设备；配置则是首次启动时把 home 里已有的**有效**配置按字节复制为 `.runtime/remote-control-config.json`，之后以该可写副本为唯一生效文件（home 原文件不动、后续手改 home 不再生效；home 配置无效时不复制，仍在只读 home 上进入安全模式以便修复原文件）。状态接口的 `statePath` 与 `configPath` 显示实际路径。
+- `remote-control-keep-awake.json`：仅在生效配置文件仍不可写（例如可写数据目录也不可用）时出现在可写数据目录，内容为 `{"enabled": true|false}`，保存「保持电脑唤醒」开关状态；启动时优先于配置文件里的 `keepAwake`。配置可写时启动会把它采纳进配置并删除，不会常驻。
 - 配置文件包含访问码与隧道脚本路径，请视为敏感文件（已在 `.gitignore` 中排除）。
 
 **重置**：
