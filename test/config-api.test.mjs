@@ -4,7 +4,8 @@
  * Uses a fake DSH host and an isolated temporary DSH_HOME like the existing
  * wrapper tests. New kernel admin endpoints are exercised against a small
  * mock core script written into the temp directory (DSH_REMOTE_CORE pointing
- * at a .mjs file); the old-kernel compatibility case uses the shipped binary.
+ * at a .mjs file); the old-kernel compatibility case uses the mock core's
+ * legacy mode, not the shipped binary.
  * No real DSH profile, config or state is touched.
  */
 import test from 'node:test';

@@ -10,15 +10,9 @@
 
 ## 1. 它是怎么工作的
 
-```text
-另一台设备的浏览器（任意网络，蜂窝/Wi-Fi 都行）
-   │ HTTPS
-   ▼
-https://<机器名>.<你的 tailnet>.ts.net   ← Tailscale Funnel（公网边缘）
-   │ 加密隧道（电脑主动外连，无需公网 IP / 端口映射）
-   ▼
-电脑的 Tailscale 客户端 ──> 127.0.0.1:18765（插件 Rust 内核）──> DSH 网页端
-```
+- 另一台设备的浏览器（任意网络，蜂窝/Wi-Fi 都行）→ HTTPS → `https://<机器名>.<你的 tailnet>.ts.net`（Tailscale Funnel，公网边缘）。
+- Tailscale Funnel → 加密隧道（电脑主动外连，无需公网 IP / 端口映射）→ 电脑的 Tailscale 客户端。
+- 电脑的 Tailscale 客户端 → `127.0.0.1:18765`（插件 Rust 内核）→ DSH 网页端。
 
 - 电脑不需要公网 IP，也不需要在路由器上开端口；只要电脑能上网、Tailscale 在线即可。
 - 电脑必须开机、不睡眠，DSH 必须运行；Tailscale 客户端必须在线。
@@ -141,7 +135,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 
 - 这是片段，不是整份文件：保留已有的其它公网入口和 `accessCode`、`tunnels` 等字段。
 - `publicLabels` 不需要配：`*.ts.net` 会自动显示为「公网入口 · Tailscale Funnel」。
-- 字段含义见 [README → 配置说明](../README.md#配置说明)。
+- 字段含义见 [CONFIG → 配置说明](CONFIG.md#配置说明)。
 
 保存/应用后在 **设置 → 远程控制** 应出现 **公网入口 · Tailscale Funnel**（`publicBaseUrls` 保存即时生效；手改点「应用更改」）。
 
@@ -186,7 +180,7 @@ https://my-pc.your-tailnet.ts.net (Funnel on)
 - **插件端口变了**：端口回退不改写 `config.port`，实际监听看面板 `effectivePort`；若实际端口变化，重新执行 `tailscale funnel --bg <实际端口>`，否则 Funnel 仍指向旧端口；建议给 18765 留出空闲或把 `port` 固定为空闲端口后应用。仅换端口不需要重新配对（Cookie 按主机名）。
 - **更新插件/DSH**：重启 DSH 后 Funnel 通常不受影响；若地址改变（如改了机器名），按上面步骤更新配置并重新配对。
 - **关闭本次入口**：按开启时的参数在末尾加 `off`，例如 `tailscale funnel --bg --https=443 18765 off`（与开启时的 `--bg` 或其它 flags 保持一致；以 `tailscale funnel --help` 为准）；也可以在 Tailscale 控制台关闭该节点 Funnel 权限。`tailscale funnel reset` 会清空该节点**全部** Funnel 配置，只有在确认没有其它 Serve/Funnel 服务并征得用户同意时才用。必要时移除配置里的 URL 并点「应用更改」（`publicBaseUrls` 保存即时生效）。重新开启后需要重新验证 URL。
-- 不需要在插件里配置 `tunnelScript`/`tunnels`：Funnel 由 Tailscale 服务自身维护；`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常）。
+- 不需要在插件里配置 `tunnelScript`/`tunnels`：Funnel 由 Tailscale 服务自身维护。
 
 ---
 

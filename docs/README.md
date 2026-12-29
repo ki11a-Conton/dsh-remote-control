@@ -30,9 +30,11 @@
 | **公网入口 · Cloudflare Tunnel** | 有自己的域名，且 DNS 托管在 Cloudflare；想要固定 HTTPS 地址 | 域名 + Cloudflare 账号（免费套餐即可） | ★★★ | [04 · Cloudflare Tunnel](04-cloudflare-tunnel.md) |
 | **公网入口 · 自建服务器** | 有自己的云服务器（VPS）+ 域名，想完全控制链路 | VPS + 域名 + 会 SSH + nginx / 证书 | ★★★★ | [03 · 自建 VPS + SSH 反向隧道 + nginx](03-vps-ssh-nginx.md) |
 
+Cloudflare Tunnel / 自建服务器 两个显示名由示例配置的 `publicLabels` 指定；未配置时自定义域名默认显示「公网入口 · <主机名>」；`*.ts.net`/`*.sslip.io` 有各自默认标签。
+
 一般建议先配局域网，出门再用时选一个公网入口；学生/宿舍等无公网条件的场景可以先试 Tailscale Funnel。四个入口各自有独立的地址，**同一台设备在每个入口都要单独配对一次**（设备 Cookie 按主机名隔离，不是插件故障）；仅换端口通常不需要。
 
-各入口的链路与命令见对应手册；配置字段含义见 [README → 配置说明](../README.md#配置说明)。
+各入口的链路与命令见对应手册；配置字段含义见 [CONFIG → 配置说明](CONFIG.md#配置说明)。
 
 ---
 
@@ -106,7 +108,8 @@ DSH_HOME="$HOME/.dsh" dsh web --no-open --host 127.0.0.1 --port 3994   # 3994 �
 
 ```powershell
 $repo = 'C:\src\dsh-remote-control'
-$rf = Join-Path $env:USERPROFILE '.dsh\remote-control-url.txt'
+$dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
+$rf = Join-Path $dshHome 'remote-control-url.txt'
 if (-not (Test-Path -LiteralPath $rf)) { $rf = Join-Path $repo '.runtime\remote-control-url.txt' }
 Get-Content -LiteralPath $rf
 
@@ -129,6 +132,8 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 - `"running": true`（`version` 为当前安装的版本）
 - `addresses` 里有你期望的入口（局域网 IP，或你配置好的 HTTPS 地址）
 
+**接口不可达 vs 未监听**：核心进程未启动或不可达时，`/status` 与 `/doctor` 返回 HTTP 503，响应 `error` 为 `rust-core-unavailable`；核心存活但未监听（`enabled: false`、端口绑定失败或安全模式）时 `/status` 返回 `running: false`，`/doctor` 只报 `remote.stopped`。
+
 **`active` 的权威含义**：`tunnel.active` / `tunnels[].active` **只表示监督脚本进程存活，不代表 SSH/cloudflared 已连通**，也不适用于不由插件管理的入口。判断方式：
 
 | 入口 | 是否由插件管理 | 看什么 |
@@ -141,7 +146,7 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 **不要**把完整 `status` 输出发到公开场合：里面有访问码和带一次性 token 的配对链接。
 
-**连接不通时**：在设置面板点「运行诊断」打开「诊断」弹窗，按「全部通过 / 需注意 / 未通过 / 可选 / 未识别」分级展示 DSH 网页服务、局域网、配对、公网隧道、每个公网入口与保持唤醒的检查结果（公网入口实际发起 HTTPS 探测；未设置公网入口或尚未配对设备记为「可选」，不计需注意；远程服务未运行时只报「远程服务未运行」并跳过其余检查）。仅本机可用，另一台设备（已配对）不可访问，也可在本机访问 `http://127.0.0.1:<DSH 端口>/__remote_control__/doctor`。
+**连接不通时**：在设置面板点「运行诊断」打开「诊断」弹窗，按「全部通过 / 需注意 / 未通过 / 可选 / 未识别」分级展示 DSH 网页服务、局域网、配对、公网隧道、每个公网入口与保持唤醒的检查结果。公网入口按入口配置的 http/https 对公网入口 origin 发起实际探测（公网强烈建议 HTTPS）；未设置公网入口或尚未配对设备记为「可选」，不计需注意；核心存活但未监听（`running: false`）时只报 `remote.stopped` 并跳过其余检查；核心进程未启动或不可达时接口返回 503 `rust-core-unavailable`。仅本机可用，另一台设备（已配对）不可访问，也可在本机访问 `http://127.0.0.1:<DSH 端口>/__remote_control__/doctor`。
 
 **保持电脑唤醒是否生效？** 面板里的开关只代表已开启；`status.keepAwake.active: true` 只表示内核已经申请到电源请求，不能证明系统当前没有撤销它。真正的确认方式是 Windows 管理员终端执行 `powercfg /requests`：打开后应在 `SYSTEM`（以及 `执行`）下看到 `dsh-remote-core.exe`，并带有「DSH Remote Control: keeping this computer awake…」；关闭开关或退出 DSH 后该行消失。`DISPLAY` 下为「无」是正常的——插件有意不申请保持屏幕常亮，屏幕仍按系统设置熄灭。电池供电、主动睡眠或合盖后，请求可能被系统撤销，需要关一下再开（或重启 DSH）重新生效。
 
@@ -149,11 +154,11 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 ## 3. 所有入口共用：二维码、链接与配对规则
 
-1. **二维码就是「一次性配对链接」**，形如 `https://<入口地址>/__remote_control__/pair#t=<token>`。token 仅在有效期内一次性使用（默认有效期见 README 契约常量），配对成功立即轮换；**用过一次就作废**。面板上点「刷新」会生成新 token，旧二维码/旧链接随即失效。
+1. **二维码就是「一次性配对链接」**，形如 `https://<入口地址>/__remote_control__/pair#t=<token>`。token 仅在有效期内一次性使用（默认有效期见 [CONFIG · 契约常量](CONFIG.md#契约常量)），配对成功立即轮换；**用过一次就作废**。面板上点「刷新」会生成新 token，旧二维码/旧链接随即失效。
 2. **不要直接打开光秃秃的公网入口网址**：公网入口默认只接受一次性二维码/链接，直接打开根地址会显示「这台设备尚未配对」，这是正常的配对提示。回电脑面板刷新该入口二维码再扫。
 3. **优先用系统相机或浏览器扫码**。通过微信/QQ 等聊天软件转发一次性链接时，有的 App 会丢掉 `#t=` 后面整段导致失效；确实要发链接，必须确认 `#t=` 后的 token 完整，且接收方用另一台设备的浏览器打开。
 4. **局域网和 Tailscale 入口**可以扫码自动配对，访问码登录启用时也可以手动输入面板上的访问码；**公网入口默认不接受访问码**（`allowPublicAccessCode: false`），只能扫码/一次性链接。
-5. 配对成功后，另一台设备的浏览器保存设备 Cookie（有效期内活跃使用会滑动续期，默认值见 README 契约常量）。之后直接打开该入口的首页或书签即可，不需要再扫同一个码；浏览器清站点数据或状态文件被删后需要重新配对。
+5. 配对成功后，另一台设备的浏览器保存设备 Cookie（有效期内活跃使用会滑动续期，默认值见 [CONFIG · 契约常量](CONFIG.md#契约常量)）。之后直接打开该入口的首页或书签即可，不需要再扫同一个码；浏览器清站点数据或状态文件被删后需要重新配对。
 6. **每个入口/主机名单独配对**：Cookie 按主机名隔离，不按端口隔离。换域名或换 IP 需要重新配对；**仅换端口通常不需要**（前提是 Cookie 还在且设备未被移除）。
 7. 一台电脑可以配多台设备；在面板「已配对设备」里点「移除」并在确认框中确认，该设备下一次请求即被拒绝，需要重新配对。服务端只保存设备 secret 的哈希，不需要改访问码。
 
@@ -163,23 +168,30 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 ### 4.1 修改配置的标准流程
 
-配置文件位置、字段与默认值见 [README → 配置说明](../README.md#配置说明)；面板与手改编辑同一份生效文件（以状态 `configPath` 为准；`$DSH_HOME` 对内核只读且插件目录可写时，是首次从 home 有效配置复制出的 `.runtime/remote-control-config.json` 副本）。
-- **面板**：`keepAwake` 即时；live 字段（`accessCodeEnabled`、`accessCode`、`allowPublicAccessCode`（面板/API 只读，手改后应用）、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`）保存即时生效，不重启、不断连；面板可保存的 restart 字段（`lanAccess` 对应 `bind`、`port`）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配（切换「局域网访问」前确认框会告知远程服务重启、连接短暂中断；关闭后已配对局域网设备会断开，但配对保留，重新开启后无需重配）；`enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发内核重启。
+配置字段、默认值、生效分类（即时 / 需重启）与契约常量见 [CONFIG · 配置说明](CONFIG.md#配置说明)；面板与手改编辑同一份生效文件（以状态 `configPath` 为准；`$DSH_HOME` 对内核只读且插件目录可写时，是首次从 home 有效配置复制出的 `.runtime/remote-control-config.json` 副本）。
+
+- **面板**：`keepAwake` 与 live 字段保存即时生效，不重启、不断连；面板可保存的 restart 字段（`lanAccess` 对应 `bind`、`port`）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配（切换「局域网访问」前确认框会告知远程服务重启、连接短暂中断；关闭后已配对局域网设备会断开，但配对保留，重新开启后无需重配）。
+- **`allowPublicAccessCode`**：面板/API 只读；手改文件后点「应用更改」即时生效，不重启。
+- **`enabled`、`upstream` 与隧道参数**（`tunnelScript`/`tunnelPwsh`/`tunnels`）：面板/API 只读；手改后点「应用更改」触发内核重启。各字段的生效方式以 [CONFIG · 配置说明](CONFIG.md#配置说明) 为准。
 - 应用失败时：`rolledBack=true` 显示「未能应用更改：…。已恢复原配置，未生效。」；`rolledBack=false` 显示「应用失败，自动恢复也未完成：…。远程服务当前不可用；配置文件可能仍是未生效的新版本（被拒绝的副本已保留）。」并按面板提示点「重试恢复」或「运行诊断」，状态中显示可复制的 `configPath`/`rejectedPath`。
 - 影响类改动应用前先确认：改 `lanAccess`/`port`/`enabled`、`allowPublicAccessCode`→true、调小 `deviceMaxAgeDays`、`accessCodeEnabled`→false；`deviceMaxAgeDays` 调小后超龄设备只在下一次内核启动时清理（本次保存若触发内核重启则立即移除），需重新配对。
-- **手改文件**：先备份；改完在面板点「应用更改」（不自动重启），确认影响类提示；合并 JSON 而不是整份覆盖，保留未知字段与旧别名，不要把 `upstream` 的自动探测值写回文件。
-- **备份与恢复**：面板保存自动生成同目录 `.bak-<YYYYMMDD-HHMMSS>`（保留最近 5 份）；应用失败时被拒内容另存 `.rejected-<YYYYMMDD-HHMMSS>.json` 并自动恢复上次成功配置；手动恢复先完全退出 DSH，再替换配置文件并重启；备份含访问码，勿外传。
-- **BOM/无效/只读**：带 BOM 可直接读取（保存写无 BOM + 备份）；整份无效时不覆盖原文件，进入仅本机安全模式（不监听/不写盘/不生成访问码），错误给出行列/路径与只读副本；修正文件后先点「重新读取」，若处于安全模式再点主按钮「重启并恢复」（仅重新读取不会重启恢复）；若 `$DSH_HOME` 对内核只读但写回退目录可用，首次启动会把有效 home 配置原样复制到 `.runtime/remote-control-config.json` 并改用该可写副本（home 无效配置不复制）；只有生效配置仍只读时写控件才禁用并显示原因，此时 `keepAwake` 仍走可写回退。
+- **手改文件**：先备份；改完在面板点「应用更改」（不自动重启），确认影响类提示；合并 JSON 而不是整份覆盖，未知字段保留；读取兼容旧别名，写回时迁移为规范字段；不要把 `upstream` 的自动探测值写回文件。
+- **备份与恢复**：面板保存自动生成同目录 `.bak-<YYYYMMDD-HHMMSS>`（保留最近 5 份）。应用失败时被拒内容另存同目录 `.rejected-<YYYYMMDD-HHMMSS>.json`；仅存在可信回滚缓存（`in-sync` 且修订与字节哈希吻合）时自动恢复上次成功配置，无缓存或缓存校验不过时不改盘并保留拒绝副本。手动恢复先完全退出 DSH，再替换配置文件并重启；备份含访问码，勿外传。
+- **BOM/无效/只读**：带 BOM 可直接读取（保存写无 BOM + 备份）。
+  - 整份无效时不覆盖原文件，进入仅本机安全模式：不监听、不写配置/状态文件、不生成访问码；损坏原文另存为原样参考副本（不参与启动，副本路径只记内核 stderr 日志），错误给出行列与配置文件路径（`configPath`）。
+  - 修正文件后先点「重新读取」，若处于安全模式再点主按钮「重启并恢复」（仅重新读取不会重启恢复）。
+  - 若 `$DSH_HOME` 对内核只读但写回退目录可用，首次启动会把有效 home 配置原样复制到 `.runtime/remote-control-config.json` 并改用该可写副本（home 无效配置不复制）。
+  - 只有生效配置仍只读时写控件才禁用并显示原因，此时 `keepAwake` 仍走可写回退。
 - **端口回退**：`config.port` 不会被改写；实际监听端口看面板/状态 `effectivePort`（`requestedPort`/`portFallback`），地址/二维码/诊断与外部防火墙、隧道、`config.yml` 都要指向实际端口；示例隧道脚本优先读 `DSH_REMOTE_EFFECTIVE_PORT`/`DSH_REMOTE_CONFIG_PATH`，旧脚本需更新或固定空闲端口。
 - **访问码无可用入口**：默认仅局域网和 Tailscale 等非公网入口可输访问码；没有已应用的局域网入口且未允许公网用码时，访问码暂时没有可用入口（开「局域网访问」或用二维码）；`allowPublicAccessCode=true` 时公网也可用（风险较高，不建议）。
 - **旧内核/旧 relay**：编辑区隐藏并提示更新插件/重启 DSH；旧功能不受影响。
-- 升级/回退/备份恢复/Agent 升级清单见 [docs/UPGRADING.md](UPGRADING.md)；状态文件、`.runtime/` 回退与重置见 [README → 配置说明](../README.md#配置说明)。
+- 升级/回退/备份恢复/Agent 升级清单见 [docs/UPGRADING.md](UPGRADING.md)；状态文件与 `.runtime/` 回退见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)，重置步骤见 [CONFIG · 重置](CONFIG.md#重置)。
 
 ### 4.2 安全默认值（通用规则）
 
 - 公网入口必须走 **HTTPS**（Tailscale Funnel、Cloudflare Tunnel，或你自己 VPS 上的 nginx + 证书）。**不要**把 18765 端口用明文 HTTP 直接端口映射到公网。
 - `allowPublicAccessCode` 保持 `false`：公网只接受高熵、一次性的二维码 token。
-- 默认访问码只用于局域网和 Tailscale 等非公网入口（`allowPublicAccessCode=true` 为例外，不建议）；同一 IP 连续输错达到上限会被临时锁定（阈值见 README 契约常量），不影响一次性二维码链接。
+- 默认访问码只用于局域网和 Tailscale 等非公网入口（`allowPublicAccessCode=true` 为例外，不建议）；同一 IP 连续输错达到上限会被临时锁定（阈值见 [CONFIG · 契约常量](CONFIG.md#契约常量)），不影响一次性二维码链接。
 - **不要转发**含 token 的二维码/链接截图；不要把完整 `status` 输出、`remote-control-state.json`、`remote-control-url.txt` 发到公开场合。
 - **不要公开或提交** `accessCode`、`remote-control-config.json`、设备 Cookie、SSH 私钥、Cloudflare 凭据/连接器 token、任何验证码或 2FA 码。
 - 不用时关闭 DSH，或把配置里 `"enabled": false` 后点「应用更改」；已配置的公网隧道也按各手册停掉（插件不是系统服务）。
@@ -207,9 +219,9 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 1. 确认用户的**操作系统与 DSH 形态**（Windows DSH Desktop 还是 Linux DSH CLI）、DSH 版本与已装插件；不要假设路径或端口；查看是否已有 `nginx` / Cloudflare / Tailscale Serve/Funnel 等在用配置。
 2. 让用户选入口（默认先做局域网；外出可选 Tailscale Funnel），把对应手册读完再动手。**任何修改路由器、DNS 注册商、云安全组、系统防火墙或删除/覆盖服务器配置的操作前，必须先得到用户明确确认。**
 3. 需要用户本人交互的步骤（Tailscale 登录、Cloudflare `tunnel login` 浏览器授权、域名注册商改 NS、另一台设备扫码/输码、SSH 密码/密钥设置）**必须让用户自己做**；你只给准确链接和等待确认，不索要密码、私钥、token 或 2FA 验证码。
-4. 修改配置前备份，使用 JSON 合并而不是整份覆盖；手改后在面板点「应用更改」并实际验证（restart 类自动重启内核约 1 秒，无需重启 DSH；controller 未就绪才重启 DSH）；保留未知字段与旧别名，不写回 upstream 自动探测值。
+4. 修改配置前备份，使用 JSON 合并而不是整份覆盖；手改后在面板点「应用更改」并实际验证：restart 类自动重启内核约 1 秒，无需重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH；未知字段保留，旧别名读取兼容、写回迁移为规范字段；不写回 upstream 自动探测值。
 5. 绝不打印、回显或提交 `accessCode`、配对 token、设备 Cookie、私钥、Cloudflare 凭据；不要在公开文档/示例/提交中写入用户的真实域名/IP。
-6. 升级已有安装：先读 [docs/UPGRADING.md](UPGRADING.md) 并备份；手改文件后让用户在面板点「应用更改」（不要假设自动生效）；保留未知字段与旧别名，不要把 `upstream` 的自动探测值写回文件。
+6. 升级已有安装：先读 [docs/UPGRADING.md](UPGRADING.md) 并备份；手改文件后让用户在面板点「应用更改」（不要假设自动生效）；未知字段保留，旧别名读取兼容、写回迁移为规范字段；不要把 `upstream` 的自动探测值写回文件。
 
 ### 5.2 执行顺序
 
@@ -252,7 +264,7 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
    + 公网 URL + 另一台设备的浏览器蜂窝配对来验收；
 6. 每一步告诉我实际验证到了什么（状态接口、URL、设备列表），不要编造成功；
    卡住就停在具体步骤并告诉我缺什么。
-7. 升级已有安装时先读 docs/UPGRADING.md 并备份现有配置；手改文件后在面板点「应用更改」（不自动生效），保留未知字段与旧别名，不写回 upstream 自动探测值。
+7. 升级已有安装时先读 docs/UPGRADING.md 并备份现有配置；手改文件后在面板点「应用更改」（不自动生效）；未知字段保留，旧别名读取兼容、写回迁移为规范字段；不写回 upstream 自动探测值。
 
 我确认后你再开始。完成后告诉我：入口地址、怎么扫码、怎么撤销设备、日志/备份/回退位置。
 ```
@@ -274,9 +286,9 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
 | 公网入口 502 / 连不上 | 隧道没起来、DSH 没开、隧道目标端口不是实际插件端口；Tailscale 查 `tailscale funnel status`，Cloudflare 查后台连接器，VPS 查脚本日志与 `18766` 监听；见对应手册排查表 |
 | 二维码扫不出来 | 用系统相机或 Safari/Chrome 扫，不要用会二次压缩/裁剪的 App；也可复制一次性链接到另一台设备的浏览器打开（保留完整 `#t=`） |
 | 忘记访问码 / 访问码被锁 | 看面板，或读配置文件的 `accessCode`（不要公开）；在面板「更换访问码」即时生效（旧码立即失效，已配对设备不受影响），手改 `accessCode` 后点「应用更改」；连续输错达上限会临时锁定一段时间，等一会或改用二维码 |
-| 想撤销某台设备 | 在面板「已配对设备」里移除（推荐）；只有要清空**全部**配对时才按 `statePath` 删除状态文件，见 [README → 配置说明](../README.md#配置说明) |
-| 面板改了设置什么时候生效？失败怎么办？ | live 字段保存即时生效（不重启、不断连）；LAN/端口等面板字段保存后自动应用（约 1 秒内核重启，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配）；启停/上游/隧道参数等只读字段需手改后点「应用更改」触发重启；失败自动恢复上次成功配置，恢复未完成时按 [§4.1](#41-修改配置的标准流程) 点「重试恢复」或「运行诊断」并显示 `configPath`/`rejectedPath`。 |
-| 手改配置后没生效 / 提示无法解析或只读怎么办？ | 先看状态 `configPath` 确认手改的是当前生效文件（`$DSH_HOME` 只读时生效的是 `.runtime` 下的可写副本）；手改后须在面板点「应用更改」才生效；BOM 可直接读取；整份无效时不覆盖文件，按 [§4.1](#41-修改配置的标准流程) 给出行列/路径与只读副本；修正后先点「重新读取」，安全模式下再点「重启并恢复」（仅重新读取不会重启恢复）；生效配置仍只读时显示原因且 `keepAwake` 仍可切换。升级/回退/备份恢复见 [UPGRADING.md](UPGRADING.md)。 |
+| 想撤销某台设备 | 在面板「已配对设备」里移除（推荐）；只有要清空**全部**配对时才按 `statePath` 删除状态文件，见 [CONFIG · 重置](CONFIG.md#重置) |
+| 面板改了设置什么时候生效？失败怎么办？ | `keepAwake` 与面板可编辑的 live 字段保存即时生效（不重启、不断连）；`allowPublicAccessCode` 面板/API 只读，手改后点「应用更改」即时生效、不重启；LAN/端口等面板字段保存后自动应用（约 1 秒内核重启，不重启 DSH；远程连接与隧道短暂中断、已配对设备无需重配）；启停/上游/隧道参数等只读字段需手改后点「应用更改」触发重启；字段级分类见 [CONFIG · 配置说明](CONFIG.md#配置说明)；存在可信回滚缓存时失败自动恢复上次成功配置，否则保留拒绝副本且不改盘；恢复未完成时按 [§4.1](#41-修改配置的标准流程) 点「重试恢复」或「运行诊断」并显示 `configPath`/`rejectedPath`。 |
+| 手改配置后没生效 / 提示无法解析或只读怎么办？ | 先看状态 `configPath` 确认手改的是当前生效文件（`$DSH_HOME` 只读时生效的是 `.runtime` 下的可写副本）；手改后须在面板点「应用更改」才生效；BOM 可直接读取；整份无效时不覆盖文件，按 [§4.1](#41-修改配置的标准流程) 给出行列与 `configPath`（损坏原文另存为原样参考副本，副本路径只记内核 stderr 日志）；修正后先点「重新读取」，安全模式下再点「重启并恢复」（仅重新读取不会重启恢复）；生效配置仍只读时显示原因且 `keepAwake` 仍可切换。升级/回退/备份恢复见 [UPGRADING.md](UPGRADING.md)。 |
 | 把设备登录有效期改小后设备少了？ | 超过新期限的已配对设备会在下一次内核启动时移除（本次保存若触发内核重启则立即移除），需要重新配对；应用前会先确认并显示提醒。详见 [§4.1](#41-修改配置的标准流程)。 |
 | 上传大文件报 413 / 流式输出卡住 | 见对应渠道手册排查表（反代需关闭缓冲、放宽请求体上限与读超时） |
 | 另一台设备的浏览器一直转圈 / 很慢 | 公网链路取决于隧道和所在网络；先测局域网是否正常；再看对应渠道手册 |
@@ -290,7 +302,17 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
 
 四本入口手册见上文[选入口](#1-先选入口)的表格。其他文档：
 
-- 插件功能、配置权威表与本机管理接口：[README.md](../README.md)
-- 构建、测试与实现要点：[CONTRIBUTING.md](../CONTRIBUTING.md)
-- 示例脚本与 nginx 模板：[examples/](../examples/)
-- 问题反馈：<https://github.com/ki11a-Conton/dsh-remote-control/issues>
+**用户文档**
+
+- [根 README](../README.md)：插件功能与快速上手。
+- [升级与迁移](UPGRADING.md)：兼容承诺、备份/恢复/回退与升级清单。
+- [配置与状态参考](CONFIG.md)：配置字段、默认值、状态文件与本机管理接口。
+- [架构说明](ARCHITECTURE.md)：设计取舍与隧道监督脚本契约。
+
+**开发与维护**
+
+- [贡献与开发](../CONTRIBUTING.md)：构建、测试与贡献流程。
+- [示例说明](../examples/README.md)：示例脚本与 nginx 模板。
+- [Node 宿主说明](NODE-HOST.md)：`relay.js`、`client.js` 与浏览器端模块。
+
+问题反馈：<https://github.com/ki11a-Conton/dsh-remote-control/issues>

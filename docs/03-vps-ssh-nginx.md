@@ -6,12 +6,10 @@
 
 ## 1. 架构与前提
 
-```text
-另一台设备的浏览器 ── HTTPS（443）──> https://remote.example.com（你的域名，A 记录指向 VPS）
-   └─> VPS（nginx + Let's Encrypt，TLS 终止）── proxy_pass http://127.0.0.1:18766
-          └─> sshd ← SSH 反向隧道（电脑主动建立：ssh -N -T -R 127.0.0.1:18766:127.0.0.1:18765 my-vps）
-                 └─> 电脑 127.0.0.1:18765（插件 Rust 内核）──> 本机 DSH 网页端
-```
+- 另一台设备浏览器 → HTTPS（443）→ `https://remote.example.com`（你的域名，A 记录指向 VPS）。
+- → VPS（nginx + Let's Encrypt，TLS 终止）→ `proxy_pass http://127.0.0.1:18766`。
+- → sshd ← SSH 反向隧道（电脑主动建立：`ssh -N -T -R 127.0.0.1:18766:127.0.0.1:18765 my-vps`）。
+- → 电脑 `127.0.0.1:18765`（插件 Rust 内核）→ 本机 DSH 网页端。
 
 - 另一台设备只访问你的 HTTPS 域名，不需要 VPN 或 App；VPS 只做 TLS 终止与转发，DSH 和插件仍跑在电脑上。
 - **VPS 的 18766 只绑定回环，不能对公网开放**；公网只开 22（SSH，建议限来源/仅密钥）、80、443。
@@ -100,7 +98,7 @@ sudo nano /etc/nginx/sites-available/dsh-remote.conf
 
 需要改的地方：
 
-- 所有 `remote.example.com` → 你的域名（`server_name` 两处、证书路径两处）；`proxy_pass http://127.0.0.1:18766;` 若改过隧道远端端口一起改；`client_max_body_size` 按需调整（插件请求体上限见 [README → 配置说明](../README.md#配置说明) 的契约常量）。
+- 所有 `remote.example.com` → 你的域名（`server_name` 两处、证书路径两处）；`proxy_pass http://127.0.0.1:18766;` 若改过隧道远端端口一起改；`client_max_body_size` 按需调整（插件请求体上限见 [CONFIG → 配置说明](CONFIG.md#配置说明) 的契约常量）。
 - 若 `nginx -t` 报找不到 **`options-ssl-nginx.conf` 或 `ssl-dhparams.pem`**：把包含它们的两行删除，换成 `ssl_protocols TLSv1.2 TLSv1.3;`（这些文件通常由 `python3-certbot-nginx` 提供）。
 
 启用站点（Debian/Ubuntu 默认只加载 `sites-enabled/*`；若同名软链已被其它站点占用，先核对或换唯一站点文件名并同步改命令）：
@@ -158,7 +156,10 @@ ssh -N -T my-vps              # 应静默挂起、不报错；按 Ctrl+C 结束
 
 ### 3.2 复制并修改隧道监督脚本
 
-插件启动时拉起这个脚本，只传 `-ParentPid <内核 PID>` 并注入 `DSH_REMOTE_EFFECTIVE_PORT` / `DSH_REMOTE_CONFIG_PATH`（契约见 [CONTRIBUTING · 隧道监督脚本契约](../CONTRIBUTING.md#隧道监督脚本契约)）；示例脚本优先读环境变量（旧轮询 `config.port` 仅 fallback），保持 SSH 隧道、断线自动重连，并在 DSH/插件退出时一起退出。**旧复制脚本若只轮询 `config.port`，遇到端口回退会连错端口：请更新脚本或固定空闲端口（见 [UPGRADING.md](UPGRADING.md)）。不需要手动常驻运行。**
+插件启动时拉起这个脚本，只传 `-ParentPid <内核 PID>` 并注入 `DSH_REMOTE_EFFECTIVE_PORT` / `DSH_REMOTE_CONFIG_PATH`；契约见 [ARCHITECTURE · 隧道监督脚本契约](ARCHITECTURE.md#隧道监督脚本契约)。
+示例脚本优先读环境变量（旧轮询 `config.port` 仅 fallback），保持 SSH 隧道、断线自动重连，并在 DSH/插件退出时一起退出；不需要手动常驻运行。
+**旧复制脚本若只轮询 `config.port`，遇到端口回退会连错端口：请更新脚本或固定空闲端口（见 [UPGRADING.md](UPGRADING.md)）。**
+脚本清单与模板说明见 [examples/README.md](../examples/README.md)。
 
 **Windows**：
 
@@ -168,7 +169,9 @@ Copy-Item "C:\src\dsh-remote-control\examples\start-tunnel.ps1" C:\dsh-remote\st
 notepad C:\dsh-remote\start-tunnel.ps1
 ```
 
-把文件顶部设置改成你的：`$SshTarget = 'my-vps'`（与 `~/.ssh/config` 的 Host 一致，或 `user@host`）、`$RemotePort = 18766`（与 nginx `proxy_pass` 一致）、`$LocalHost = '127.0.0.1'`（一般不改）。保存后用 `(Get-Command pwsh).Source` 确认 PowerShell 路径（常见 `C:\Program Files\PowerShell\7\pwsh.exe`）。脚本要求 PowerShell 7.x（`#requires -Version 7.0`），**不要用 Windows 自带的 powershell.exe 5.1**；日志写到同目录 `logs\tunnel.log` 与 `logs\ssh-*.out.log` / `ssh-*.err.log`（即 `C:\dsh-remote\logs\`）。
+把文件顶部设置改成你的：`$SshTarget = 'my-vps'`（与 `~/.ssh/config` 的 Host 一致，或 `user@host`）、`$RemotePort = 18766`（与 nginx `proxy_pass` 一致）、`$LocalHost = '127.0.0.1'`（一般不改）。
+保存后用 `(Get-Command pwsh).Source` 确认 PowerShell 路径（常见 `C:\Program Files\PowerShell\7\pwsh.exe`）。
+脚本要求 PowerShell 7.x（`#requires -Version 7.0`），**不要用 Windows 自带的 powershell.exe 5.1**；日志写到同目录 `logs\tunnel.log` 与 `logs\ssh-*.out.log` / `ssh-*.err.log`（即 `C:\dsh-remote\logs\`）。
 
 **Linux**：
 
@@ -183,7 +186,10 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 nano /opt/dsh-remote/start-tunnel.sh
 ```
 
-不用 `/opt` 时可放到运行 DSH 的用户自己的目录（如 `~/.local/share/dsh-remote/`），并把 `tunnelScript` 改成对应绝对路径；关键是**该用户对脚本目录及 `logs/` 可写**。改文件开头的 `SSH_TARGET="${DSH_TUNNEL_SSH_TARGET:-my-vps}"` 与 `REMOTE_PORT="${DSH_TUNNEL_REMOTE_PORT:-18766}"`（也可用环境变量覆盖）。日志位于脚本旁 `logs/tunnel-linux.log`、`logs/ssh-*.out.log`、`logs/ssh-*.err.log`；**`logs/` 不存在或为空时先查权限/属主**。脚本需要 `bash` 和 `node`（读取插件端口；没有 node 时回退 18765）。
+不用 `/opt` 时可放到运行 DSH 的用户自己的目录（如 `~/.local/share/dsh-remote/`），并把 `tunnelScript` 改成对应绝对路径；关键是**该用户对脚本目录及 `logs/` 可写**。
+改文件开头的 `SSH_TARGET="${DSH_TUNNEL_SSH_TARGET:-my-vps}"` 与 `REMOTE_PORT="${DSH_TUNNEL_REMOTE_PORT:-18766}"`（也可用环境变量覆盖）。
+日志位于脚本旁 `logs/tunnel-linux.log`、`logs/ssh-*.out.log`、`logs/ssh-*.err.log`；**`logs/` 不存在或为空时先查权限/属主**。
+脚本必需 `bash`，`node` 可选：仅在 `DSH_REMOTE_EFFECTIVE_PORT` 缺失（旧内核未注入）时用于从配置读取 `port` 回退，新内核注入后不调用；`node` 不可用或读取失败时回退 18765。
 
 ### 3.3 修改插件配置
 
@@ -215,7 +221,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 }
 ```
 
-本渠道注意点（字段含义见 [README → 配置说明](../README.md#配置说明)）：
+本渠道注意点（字段含义见 [CONFIG → 配置说明](CONFIG.md#配置说明)）：
 
 - `publicBaseUrls` 已有其它入口就保留并追加这个域名。
 - **已有主隧道在用 `tunnelScript`**（例如同时配了别的渠道）：把本 VPS 隧道放进 `tunnels` 数组（`{name, script, pwsh}`），不要覆盖主隧道；只配这一个时直接用 `tunnelScript`。
@@ -223,9 +229,9 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 
 ### 3.4 启动并确认隧道被插件拉起
 
-应用或重启 DSH Desktop / `dsh web`（手改点「应用更改」；restart 类自动重启内核约 1 秒，controller 未就绪才重启 DSH），等 10–15 秒，依次检查：
+应用或重启 DSH Desktop / `dsh web`（手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒，依次检查：
 
-1. **面板**：设置 → 远程控制出现 **公网入口 · 自建服务器**（未配 `publicLabels` 时自定义域名可能显示其它标签，二维码仍可用）；已配对的局域网入口仍在。
+1. **面板**：设置 → 远程控制出现 **公网入口 · 自建服务器**（示例配置用 `publicLabels` 指定该名称；未配时自定义域名按默认规则显示「公网入口 · <主机名>」，二维码仍可用）；已配对的局域网入口仍在。
 2. **插件状态接口**：`running: true`、`addresses` 含 `https://remote.example.com`；若用了插件管理的隧道，看 `tunnel.active` / `tunnels[]` 对应项（含义见[总览 · active 的权威含义](README.md#24-安装后的自检)）。
 3. **VPS 上**：`sudo ss -lntp | grep 18766` 应看到 `sshd` 监听 `127.0.0.1:18766`（不是 `0.0.0.0`）。
 4. **公网验证**：`curl -I https://remote.example.com/` 应返回 `HTTP/2 200`（或 200）并显示配对页/跳转；502 见排查表。
@@ -235,7 +241,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 
 ## 4. 配对与使用
 
-按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **公网入口 · 自建服务器**，点刷新后用系统相机扫码（直接打开根网址会提示需一次性配对链接或二维码，属正常）；配对成功后把 `https://remote.example.com/` 加入书签；每个入口 Cookie 独立，局域网/这个域名/其它入口各自扫码；验收时另一台设备关闭 Wi-Fi 用蜂窝数据，确认走的是公网链路。
+按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到对应公网入口（示例配置写了 `publicLabels`，显示为「公网入口 · 自建服务器」；未配置时显示「公网入口 · <主机名>」），点刷新后用系统相机扫码（直接打开根网址会提示需一次性配对链接或二维码，属正常）；配对成功后把 `https://remote.example.com/` 加入书签；每个入口 Cookie 独立，局域网/这个域名/其它入口各自扫码；验收时另一台设备关闭 Wi-Fi 用蜂窝数据，确认走的是公网链路。
 
 ## 5. 日常维护
 
@@ -268,11 +274,11 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 | **SSH/隧道** `Host key verification failed` | 第一次连接或重装系统后主机密钥变化 | 首次交互执行 `ssh my-vps` 接受指纹；确认确实是自己的服务器后再处理 `known_hosts` |
 | **SSH/隧道** 电脑端 `tunnel.active: false` | 脚本未拉起/路径不对/`tunnelPwsh` 不对/脚本执行失败 | 检查字段路径（Windows JSON 双反斜杠）；`tunnelPwsh` 指向存在的 pwsh.exe；手动运行脚本看报错；看 `logs/`；重启 DSH；确认配置在正确用户/DSH_HOME 下 |
 | **SSH/隧道** 手动跑脚本报“禁止运行脚本” / 不是 pwsh 7 | 执行策略或用了 powershell 5.1 | 用 PowerShell 7；插件会自己用 `-ExecutionPolicy Bypass -File` 拉起；不要用 powershell.exe 5.1 |
-| **SSH/隧道** Linux 脚本报 `\r`/bad interpreter/权限不足 | Windows 换行符、没 chmod、没有 bash/node | 重新从 git 复制脚本（保持 LF）；`chmod +x`；确保 `bash` 和 `node` 可用；安装 nodejs 或使用 DSH Node |
+| **SSH/隧道** Linux 脚本报 `\r`/bad interpreter/权限不足 | Windows 换行符、没 chmod、没有 `bash`（或旧内核未注入 `DSH_REMOTE_EFFECTIVE_PORT` 且无 `node` 读取配置端口） | 重新从 git 复制脚本（保持 LF）；`chmod +x`；确保 `bash` 可用；`node` 可选：仅在 `DSH_REMOTE_EFFECTIVE_PORT` 缺失（旧内核未注入）时用于从配置读取 `port` 回退，新内核注入后不调用；需要时安装 nodejs 或使用 DSH Node |
 | **SSH/隧道** 改了插件端口后隧道断 | 端口回退不改写 `config.port`；新脚本读 env 自动重连，旧脚本只轮询 `config.port` 可能连错 | 等几秒看 `tunnel.log`；旧脚本按 UPGRADING 更新或固定空闲端口；确认面板 `effectivePort` 与脚本实际目标一致 |
 | **SSH/隧道** 状态 `active: true` 但日志为空/公网 502（Linux） | 脚本目录归 root，运行 DSH 的用户不能创建 `logs/` 或写日志，ssh 未真正启动 | `sudo chown -R "$USER:$USER" /opt/dsh-remote`（换成运行 DSH 的用户，或放到用户目录），确认 `logs/` 可写后重启 DSH；看 `tunnel-linux.log` 与 `ssh-*.err.log` |
 | **插件** 403 Forbidden / 重定向太多次 | 插件版本旧（早期版本有 iPhone WebKit / SameSite 问题）；旧 Cookie | 升级到最新版并重启 DSH；清除该设备该域名的旧 Cookie，刷新二维码重新扫 |
-| **插件** 上传文件 413 | nginx `client_max_body_size` 或插件请求体上限 | 调大 nginx 的 `client_max_body_size`（并重启 nginx）；插件上限见 [README → 配置说明](../README.md#配置说明) |
+| **插件** 上传文件 413 | nginx `client_max_body_size` 或插件请求体上限 | 调大 nginx 的 `client_max_body_size`（并重启 nginx）；插件上限见 [CONFIG → 配置说明](CONFIG.md#配置说明) |
 | **插件** 昨天能用今天不行 | 电脑睡眠/重启后 DSH 没启动；VPS 重启后 nginx 没自启；网络/IP 变化；证书到期 | 检查 DSH 是否运行；面板/状态；VPS `systemctl status nginx`；`certbot certificates`；看日志与 `tunnel.active` |
 
 通用问题（「这台设备尚未配对」、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
@@ -295,7 +301,9 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 1. 收集参数：域名、VPS SSH 别名（或 `user@host`）、服务器系统、端口（默认 18766）、是否已有 nginx 站点/证书；**不要索要 VPS 密码或私钥内容**；让用户自己配好 SSH 密钥，或把用户电脑上 `ssh my-vps "echo ok"` 验证通过作为前置。
 2. 确认域名 A 记录指向 VPS，`dig +short` 能解析；确认安全组允许 80/443/SSH，**不要**允许 18766。DNS 未生效就停下等用户/域名生效，不要盲目签证书。
 3. 服务器端：按需安装 nginx/certbot；**先检查 `sudo nginx -T`、现有站点与证书**；用独立站点文件，同名已存在则备份或换唯一名称；用临时 HTTP 配置或既有方式拿证书；套用 `examples/nginx-dsh-remote.conf`（替换域名/证书路径/端口），`nginx -t` 通过后再 reload；不要对不熟悉的现状直接 `rm -rf` 或覆盖整个 nginx 配置。
-4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1`/`.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`；Windows 查 `pwsh.exe` 绝对路径并检查 `tunnelPwsh`；Linux `chmod +x`，把脚本目录 chown 给运行 DSH 的用户并确认 `logs/` 可写。先备份配置，合并 `publicBaseUrls`、`publicLabels`：已有 `tunnelScript` 时不覆盖，把本次 VPS 隧道追加进 `tunnels`（`{name:"vps", script:"...", pwsh:"..."}`）；还没有主隧道时可用 `tunnelScript` + `tunnelPwsh`（或同样用 `tunnels` 项）；保留其它字段，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
+4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1`/`.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`。
+   Windows 查 `pwsh.exe` 绝对路径并检查 `tunnelPwsh`；Linux `chmod +x`，把脚本目录 chown 给运行 DSH 的用户并确认 `logs/` 可写。
+   先备份配置，合并 `publicBaseUrls`、`publicLabels`：已有 `tunnelScript` 时不覆盖，把本次 VPS 隧道追加进 `tunnels`（`{name:"vps", script:"...", pwsh:"..."}`）；还没有主隧道时可用 `tunnelScript` + `tunnelPwsh`（或同样用 `tunnels` 项）；保留其它字段，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
 5. 应用/重启后读 `remote-control-url.txt`/状态接口（`running:true`、`addresses` 含域名）。插件管理的隧道需 `tunnel.active`/`tunnels[]` 对应项为 `true` **且**看日志确认 SSH 实际连接、VPS `sudo ss -lntp | grep 18766` 只见回环监听；`active: true` 本身不代表连通。
 6. 验证 `curl -I https://<域名>/` 应显示配对页（2xx）；WebSocket 不能只靠 `curl` 证明，需让另一台设备的浏览器实际打开会话看实时输出，或至少确认 nginx 含 Upgrade/SSE/关闭 buffering 的配置。
 7. 让用户刷新面板二维码，用另一台设备的浏览器蜂窝数据扫码；首次在该域名配对时确认设备数增加；只撤销测试设备。

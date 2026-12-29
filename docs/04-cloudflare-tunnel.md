@@ -1,6 +1,6 @@
 # 04 · Cloudflare Tunnel 部署手册
 
-> 面板名称：**公网入口 · Cloudflare Tunnel**
+> 面板名称：**公网入口 · Cloudflare Tunnel**（示例配置在 `publicLabels` 中写入该名称；未配置 `publicLabels` 时按默认规则显示「公网入口 · <主机名>」）
 > 难度：★★★ ｜ 成本：免费 Cloudflare 套餐 + 一个你自己的域名（域名本身可能要花钱）｜ 耗时：15–30 分钟
 > 适合**已经有域名、并且域名 DNS 托管在 Cloudflare** 的人。没有域名或不想折腾 DNS，直接用 [Tailscale Funnel](02-tailscale-funnel.md)。
 
@@ -8,12 +8,9 @@ Cloudflare Tunnel 让你**不用公网 IP、不用在路由器开端口**，就�
 
 ## 1. 它是怎么工作的
 
-```text
-另一台设备的浏览器（蜂窝/Wi-Fi） ── HTTPS ──> https://dsh.example.com（DNS 托管在 Cloudflare，CNAME 指向隧道）
-   └─> Cloudflare 边缘（TLS 终止）
-        └─> cloudflared（电脑上的连接器，主动出站，无需公网 IP）
-             └─> 127.0.0.1:18765（插件 Rust 内核）──> DSH 网页端
-```
+- 另一台设备的浏览器（蜂窝/Wi-Fi）→ HTTPS → `https://dsh.example.com`（DNS 托管在 Cloudflare，CNAME 指向隧道）。
+- → Cloudflare 边缘（TLS 终止）→ cloudflared（电脑上的连接器，主动出站，无需公网 IP）。
+- → `127.0.0.1:18765`（插件 Rust 内核）→ DSH 网页端。
 
 - 电脑只需能**出站**访问 Cloudflare；家庭路由器不需要端口映射。
 - 域名 DNS 必须托管在 Cloudflare（nameserver 改成 Cloudflare 分配的两台，状态变为 Active）。
@@ -105,7 +102,9 @@ cloudflared tunnel route dns dsh-remote-control dsh.example.com
 
 > **先不要覆盖已有配置！** 如果这台电脑之前已配置过 Cloudflare Tunnel：先 `cloudflared tunnel list` 看已有隧道（不要删除或复用其它业务的隧道）；查看 `%USERPROFILE%\.cloudflared\config.yml`（Windows）或 `~/.cloudflared/config.yml`（Linux）是否存在、里面是否还有其它 `hostname`/`service`。
 >
-> 若已有配置且还服务其它主机名：先备份原文件（Windows：`Copy-Item "$env:USERPROFILE\.cloudflared\config.yml" "$env:USERPROFILE\.cloudflared\config.yml.bak"`；Linux：`cp ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak-$(date +%F-%H%M%S)`），把本入口写到**单独的配置文件**（如 `%USERPROFILE%\.cloudflared\dsh-remote-config.yml` 或 `~/.cloudflared/dsh-remote-config.yml`），并修改复制后监督脚本里的默认配置路径（Windows 改 ps1 的 `param()` 中 `-ConfigPath` 的默认值；Linux 改 sh 的 `CF_CONFIG` 默认值；插件只传 `-ParentPid`，不会传 `-ConfigPath`）；或者保留原 `ingress` 项，仅追加本入口并确保最后一条仍是 `http_status:404`。
+> 若已有配置且还服务其它主机名：先备份原文件（Windows：`Copy-Item "$env:USERPROFILE\.cloudflared\config.yml" "$env:USERPROFILE\.cloudflared\config.yml.bak"`；Linux：`cp ~/.cloudflared/config.yml ~/.cloudflared/config.yml.bak-$(date +%F-%H%M%S)`）。
+> 把本入口写到**单独的配置文件**（如 `%USERPROFILE%\.cloudflared\dsh-remote-config.yml` 或 `~/.cloudflared/dsh-remote-config.yml`），并修改复制后监督脚本里的默认配置路径：Windows 改 ps1 脚本内 `$ConfigPath` 的默认赋值（`param()` 中 `-ConfigPath` 默认为空串，默认值在脚本体内 settings 段，不在 `param()` 默认值里；插件只传 `-ParentPid`，不会传 `-ConfigPath`），Linux 改 sh 的 `CF_CONFIG` 默认值。
+> 或者保留原 `ingress` 项，仅追加本入口并确保最后一条仍是 `http_status:404`。
 
 默认位置（示例脚本也默认读这里；仅适用于该文件尚不存在、或只服务本入口的情况）：Windows `%USERPROFILE%\.cloudflared\config.yml`（例如 `C:\Users\你\.cloudflared\config.yml`）；Linux `~/.cloudflared/config.yml`。
 
@@ -129,7 +128,7 @@ Linux 把 `credentials-file` 换成 `'/home/<you>/.cloudflared/<TUNNEL_UUID>.jso
 - `service:` 填**插件实际监听端口**（默认 `18765`，以面板 `effectivePort` 为准）。端口回退不改写 `config.port`；被占用回退时把本项与插件 `port`（请求值）按实际端口对齐，或把插件 `port` 固定为空闲端口后应用。
 - 最后的 `- service: http_status:404` 是兜底规则，不能删。
 - 改完可先用前台方式手动测试（可选）：`cloudflared tunnel --config "<config.yml 的完整路径>" run`，看到日志出现 `Registered tunnel connection` 即成功；按 `Ctrl+C` 停止，再交给插件管理（不要让两个实例抢同一份配置）。
-- 配置文件/凭据不想放默认位置时：复制 `examples/start-cloudflare-tunnel.ps1` / `.sh` 后改脚本默认值——Windows 改 ps1 的 `param()` 中 `-ConfigPath` 默认值，Linux 改 sh 的 `CF_CONFIG` 默认值（或设环境变量 `DSH_CF_CONFIG`）；插件只传 `-ParentPid`。
+- 配置文件/凭据不想放默认位置时：复制 `examples/start-cloudflare-tunnel.ps1` / `.sh` 后改脚本默认值——Windows 改 ps1 脚本内 `$ConfigPath` 的默认赋值（在脚本体内 settings 段，`param()` 中默认为空串；插件只传 `-ParentPid`），Linux 改 sh 的 `CF_CONFIG` 默认值（或设环境变量 `DSH_CF_CONFIG`）。
 
 ## 6. 第四步：把隧道交给插件托管，并配置入口 URL
 
@@ -142,7 +141,7 @@ New-Item -ItemType Directory -Force C:\dsh-remote | Out-Null
 Copy-Item "C:\src\dsh-remote-control\examples\start-cloudflare-tunnel.ps1" C:\dsh-remote\start-cloudflare-tunnel.ps1
 ```
 
-- 脚本默认读取 `%USERPROFILE%\.cloudflared\config.yml`；如果第 5.3 节用了独立配置文件，或 `cloudflared.exe` 装在非常规位置，需改复制后脚本里的默认值（ps1 的 `param()` 中 `-ConfigPath` 默认值 / cloudflared 查找候选；sh 的 `CF_CONFIG` / `DSH_CF_CONFIG`、`DSH_CF_CLOUDFLARED`），或确保 `cloudflared` 在 PATH 中。插件只传 `-ParentPid`，不会传 `-ConfigPath`。
+- 脚本默认读取 `%USERPROFILE%\.cloudflared\config.yml`；如果第 5.3 节用了独立配置文件，或 `cloudflared.exe` 装在非常规位置，需改复制后脚本里的默认值（ps1 脚本内 `$ConfigPath` 默认赋值 / `$Cloudflared` 查找候选；sh 的 `CF_CONFIG` / `DSH_CF_CONFIG`、`DSH_CF_CLOUDFLARED`），或确保 `cloudflared` 在 PATH 中。插件只传 `-ParentPid`，不会传 `-ConfigPath`。
 - 脚本以 `cloudflared tunnel --no-autoupdate --config "<config>" run` 启动，失败后自动重连；日志写到脚本同目录的 `logs\cf-tunnel.log`、`cf-run-*.out.log` / `.err.log`（即 `C:\dsh-remote\logs\`）。
 - 需要 PowerShell 7（`pwsh.exe`）；不要用内置的 Windows PowerShell 5.1。
 
@@ -198,7 +197,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 }
 ```
 
-本渠道注意点（字段含义见 [README → 配置说明](../README.md#配置说明)）：
+本渠道注意点（字段含义见 [CONFIG → 配置说明](CONFIG.md#配置说明)）：
 
 - 这里用 `tunnels` 数组添加**附加隧道**。已经用 `tunnelScript` 配了 VPS 隧道时两者可并存、互不冲突；只配这一条时也可直接用 `tunnelScript` + `tunnelPwsh`。
 - `pwsh` 用 `(Get-Command pwsh).Source` 查到的绝对路径；Windows JSON 路径反斜杠双写。
@@ -206,9 +205,9 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 ### 6.3 应用并检查
 
-按配置修改方式应用或重启 DSH Desktop / `dsh web`（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，controller 未就绪才重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
+按配置修改方式应用或重启 DSH Desktop / `dsh web`（`publicBaseUrls`/`publicLabels` 面板保存即时生效；`tunnels` 手改点「应用更改」；restart 类自动重启内核约 1 秒，不重启 DSH；controller/旧 relay 或旧内核不可用时只读降级并提示更新插件/重启 DSH，仓库内不会自动重启 DSH），等 10–15 秒（cloudflared 首次连接可能需要几秒）：
 
-1. **设置 → 远程控制**：出现 **公网入口 · Cloudflare Tunnel** 条目和二维码。
+1. **设置 → 远程控制**：出现公网入口条目和二维码（示例配置写了 `publicLabels` 时显示「公网入口 · Cloudflare Tunnel」；未配置时按默认规则显示「公网入口 · <主机名>」）。
 2. **插件状态接口**：`tunnels` 数组里有一项 `name: "cloudflare"`、`active: true`、`pid` 有效；`addresses` 包含 `https://dsh.example.com`。**`active` 只表示监督脚本进程存在，不代表 cloudflared 已连上 Cloudflare**（见[总览 · active 的权威含义](README.md#24-安装后的自检)）。Token 服务模式（第 8 节）没有 `tunnels` 项和 `active`，直接看 Cloudflare 后台连接器状态。
 3. **Cloudflare 后台**：Zero Trust → Networks → Tunnels → 你的隧道显示 **Healthy**；DNS 里 `dsh.example.com` 的 CNAME 指向 `<UUID>.cfargotunnel.com` 且已代理。
 4. **日志**：`C:\dsh-remote\logs\cf-tunnel.log` / `cf-run-*.err.log`（或 `/opt/dsh-remote/logs/`）应看到正常注册连接的日志（例如 `Registered tunnel connection`）。Linux 上目录归 root、日志为空但 `active:true` 时见排查表。
@@ -217,7 +216,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 ## 7. 第五步：另一台设备配对
 
-按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到 **公网入口 · Cloudflare Tunnel**，点刷新后用系统相机扫码（直接打开 `https://dsh.example.com/` 会提示需一次性配对链接或二维码，属正常）；配对成功后把地址加入书签；每个入口 Cookie 独立，局域网、Tailscale、Cloudflare、VPS 域名分别配对；建议用蜂窝数据验收。
+按[总览 · 配对规则](README.md#3-所有入口共用二维码链接与配对规则)操作。本渠道要点：在面板找到对应公网入口（示例配置下显示为「公网入口 · Cloudflare Tunnel」；未配置时为「公网入口 · <主机名>」），点刷新后用系统相机扫码（直接打开 `https://dsh.example.com/` 会提示需一次性配对链接或二维码，属正常）；配对成功后把地址加入书签；每个入口 Cookie 独立，局域网、Tailscale、Cloudflare、VPS 域名分别配对；建议用蜂窝数据验收。
 
 ## 8. 备选方案：Zero Trust 面板的 Token 隧道（不随 DSH 启停）
 
@@ -262,7 +261,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 | **运行** 使用 `trycloudflare.com` 临时地址 | quick tunnel 会被限流/每次地址变化 | 不要用于长期；按本手册创建命名隧道并绑定自己的域名 |
 | **应用** 403 / 重定向太多次 | 插件版本旧（早期版本的 iOS/WebKit 问题）；SSL 模式/重定向规则异常；缓存 | 升级到最新版并重启 DSH；清除该设备该域名 Cookie 后重扫；Cloudflare SSL/TLS 设为 **Full / Full (strict)**（不要 Flexible）；检查是否有 Page Rules / Redirect Rules / Always Use HTTPS 造成循环；关闭 Rocket Loader/自动压缩测试 |
 | **应用** 页面加载但 JS 报错/无法交互 | Rocket Loader / Auto Minify / WAF 干扰；缓存了旧资源 | 针对该 hostname 关闭 Rocket Loader、Auto Minify；创建 WAF/Bot 跳过规则；清除 Cloudflare 缓存；确认 WebSocket 没被拦截 |
-| **应用** 上传文件失败（413 / 请求体过大） | 第三方入口请求体上限或插件上限 | 大文件改走局域网/自建 VPS；压缩文件；第三方限额以 Cloudflare 当前规则为准；插件上限见 [README → 配置说明](../README.md#配置说明) |
+| **应用** 上传文件失败（413 / 请求体过大） | 第三方入口请求体上限或插件上限 | 大文件改走局域网/自建 VPS；压缩文件；第三方限额以 Cloudflare 当前规则为准；插件上限见 [CONFIG → 配置说明](CONFIG.md#配置说明) |
 
 通用问题（「这台设备尚未配对」、二维码失效、各入口 Cookie 隔离）见[总览 · 常见问题](README.md#6-常见问题快速版)。
 
@@ -285,7 +284,10 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 2. 确认电脑已安装 `cloudflared`（`cloudflared --version`）；若没有，按官网安装（Windows `winget install --id Cloudflare.cloudflared -e`，Linux 用官方包）；确保 `cloudflared.exe` 在 PATH 或 `C:\Program Files\cloudflared\`。
 3. **需要用户本人完成的交互**：`cloudflared tunnel login` 浏览器授权（让用户执行，或获同意后运行并给出 URL）；不要索要账号密码/验证码/2FA。
 4. 先盘点、再创建/复用：`cloudflared tunnel list`；查看现有 `.cloudflared/config.yml` 以及插件配置里已有的 `tunnelScript`/`tunnels`。已有隧道时只有确认它没承载其它服务且用户同意才复用；不要删除或修改无关隧道。`cloudflared tunnel route dns <隧道> <主机名>` 若记录已存在，先核对归属，冲突时优先换专用子域名，不要直接删旧记录；记下 UUID 与 credentials JSON 路径。
-5. 写配置（默认路径只在文件不存在或仅服务本入口时使用）：已有 `.cloudflared/config.yml` 且含其它 hostname 时先备份，把本入口写入独立文件（如 `dsh-remote-config.yml`），并修改复制后脚本的默认配置路径（Windows ps1 的 `param()` 中 `-ConfigPath` 默认值；Linux sh 的 `CF_CONFIG` 默认值或 `DSH_CF_CONFIG` 环境变量；插件只传 `-ParentPid`）；或保留原 `ingress` 项，仅追加本入口并保持最后一条 `http_status:404`。从零开始时写 `tunnel: <UUID>`、`credentials-file`、`ingress`（本入口 + `http_status:404`），确认 YAML 缩进/引号，可先手动 `cloudflared tunnel --config <path> run` 验证注册连接后停止。
+5. 写配置（默认路径只在文件不存在或仅服务本入口时使用）：已有 `.cloudflared/config.yml` 且含其它 hostname 时先备份，把本入口写入独立文件（如 `dsh-remote-config.yml`）。
+   修改复制后脚本的默认配置路径：Windows 改 ps1 脚本内 `$ConfigPath` 的默认赋值（在脚本体内 settings 段，`param()` 中默认为空串），Linux 改 sh 的 `CF_CONFIG` 默认值或设 `DSH_CF_CONFIG` 环境变量；插件只传 `-ParentPid`。
+   或者保留原 `ingress` 项，仅追加本入口并保持最后一条 `http_status:404`。
+   从零开始时写 `tunnel: <UUID>`、`credentials-file`、`ingress`（本入口 + `http_status:404`），确认 YAML 缩进/引号，可先手动 `cloudflared tunnel --config <path> run` 验证注册连接后停止。
 6. 复制 `examples/start-cloudflare-tunnel.ps1`/`.sh` 到固定路径（Windows `C:\dsh-remote\`、Linux `/opt/dsh-remote/` 并 chown 给运行 DSH 的用户，确认该用户能写 `logs/`）；确认脚本默认配置路径与第 5 步一致。先备份插件配置，合并 `publicBaseUrls`、`publicLabels` 和 `tunnels` 项：已有 `tunnelScript` 时不覆盖，把 Cloudflare 作为新项追加进 `tunnels`；没有其它隧道时可用 `tunnels` 新项，或用 `tunnelScript` + `tunnelPwsh`；Windows JSON 路径双反斜杠，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
 7. 验证：命名隧道（config.yml，插件管理）需 `tunnels[].active: true` **且**日志有 `Registered tunnel connection`、Cloudflare 后台 Healthy、`curl -I https://<主机名>/` 返回 2xx；Token 服务模式没有 `tunnels[].active`（`tunnel.active` 为 `false` 正常），查 Cloudflare 后台 Healthy、DNS/公网 URL、另一台设备的浏览器；`active:true` 但日志为空（尤其 Linux）先查脚本目录/logs 属主与写权限；失败按错误码（1033/502/1016/404）定位，不要反复重建隧道。
 8. 另一台设备的浏览器用蜂窝数据下扫面板 Cloudflare 入口二维码；首次在该主机名配对时确认 `devices` 增加；只撤销测试设备；提醒用户每个入口分别配对。
