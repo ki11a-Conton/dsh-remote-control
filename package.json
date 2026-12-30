@@ -1,6 +1,6 @@
 {
   "name": "dsh-remote-control",
-  "version": "3.7.3",
+  "version": "3.7.4",
   "description": "Remote Control for DSH: use DSH on this computer from another device's browser.",
   "type": "module",
   "license": "MIT",
@@ -39,6 +39,7 @@
     "client.js",
     "locale",
     "lib/pages.js",
+    "lib/dirs.js",
     "bin/dsh-remote-core.exe",
     "bin/dsh-remote-core-linux-x64",
     "core/Cargo.toml",

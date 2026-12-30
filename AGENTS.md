@@ -48,7 +48,6 @@
 
 ## 待办
 
-- [ ] 打包清单：`package.json` 的 `files` 在 `lib/` 下只列了 `lib/pages.js`，遗漏 `relay.js` 导入的 `lib/dirs.js`；`npm pack` 产物会缺文件。当前未发布 npm 包、靠源码分发；修复后用 `npm pack --dry-run` 验证。
 - [ ] Linux 可执行位：`bin/dsh-remote-core-linux-x64` 在 git 中登记为 `100644`，而 `relay.js` 直接 spawn；需核实源码包解压后的可执行性并决定改 `100755` 或启动前 chmod。
 - [ ] 自动化配套：当前无本地 pre-commit 钩子与只读 CI；`package-lock.json` 未跟踪且内容陈旧；无 `.node-version`、lint/format 配置。补齐前需维护者确认范围。
 - [ ] 大文件治理：按[拆分决策](.agents/notes/2026-12-30-large-files-modularity.md)暂不跨文件拆生产代码；新增或修改的函数保持 ≤50 行，触碰既有超限函数时原位提取子函数并补测试（例外：词典、CSS、模板数据字符串与必须源码自包含的兼容层函数）。

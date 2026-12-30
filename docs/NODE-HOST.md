@@ -15,7 +15,7 @@
 | [client.js](../client.js) | 浏览器端单文件模块：兼容层、管理面板、远程目录选择器 | `__ModuleLoader__.load` 注册 `dsh-remote-control` | 由 DSH 客户端模块管线直接下发，无构建步骤 |
 | [locale/en.json](../locale/en.json) · [locale/zh.json](../locale/zh.json) | 插件市场元数据 | `meta.title`、`meta.description` | 不是界面词典；界面词典在 `client.js` 的 `DICT` |
 | [cordis.patch.yml](../cordis.patch.yml) | bundle patch，插入宿主半边 | `insert` 项 `id` / `name` 均为 `dsh-remote-control` | 客户端半边由 `package.json` 的 `dsh.client` 声明 |
-| [package.json](../package.json) | 包清单、导出、bundle 与脚本入口 | `exports`、`files`、`dsh.bundle`、`dsh.client`、`scripts` | 见 §3；`files` 当前遗漏 `lib/dirs.js`，见根 AGENTS 待办 |
+| [package.json](../package.json) | 包清单、导出、bundle 与脚本入口 | `exports`、`files`、`dsh.bundle`、`dsh.client`、`scripts` | 见 §3；发布清单含 `lib/pages.js` 与 `lib/dirs.js` |
 
 ### relay.js
 
@@ -146,7 +146,7 @@
 - 其余会读取请求体的管理 POST（`/revoke`、`/keep-awake`、`/__remote_ui__/dirs`）上限 16 KiB；`/refresh` 不读请求体。
 - `baseRevision` 取值为 `sha256:<64 位十六进制>` 或 `missing`；写路由请求体键受白名单校验：`/config` 为 `baseRevision`、`changes`、`confirm`，`/config/apply` 为 `baseRevision`、`confirm`，`/access-code` 为 `baseRevision`、`action`、`value`、`confirm`。
 - 配置视图、状态字段、请求体上限与回滚语义的权威定义见 [CONFIG.md](CONFIG.md)；`baseRevision` 取值格式、写路由请求体键白名单与 relay 错误码以 `relay.js` 的 `validateConfigPayload` 与错误映射实现为准，本页仅摘要。
-- 新增 `lib/` 模块必须同步 `package.json` 的 `files`；当前 `files` 只列 `lib/pages.js`，遗漏被 `relay.js` 导入的 `lib/dirs.js`，是已知待办（见 [../AGENTS.md](../AGENTS.md)）。
+- 新增 `lib/` 模块必须同步 `package.json` 的 `files`；`lib/pages.js` 与 `lib/dirs.js` 由 `wrapper.compat.test.mjs` 的发布清单用例守着。
 
 ## 4. 改动影响路由与必测测试矩阵
 
@@ -159,13 +159,13 @@
 | client.js 配置模型、i18n、面板 CSS、Panel 状态机、API 归一 | `test/panel-config.test.mjs` | 卡片与文案、待应用 / 确认 / 409 / 422 / 回滚 / 恢复、旧内核降级、诊断、注入安全、DICT 与 locale 镜像 |
 | client.js 目录选择器与主题 | `test/picker-theme.test.mjs` | token 与深色回退、当前项高亮/不可点、chevron 分隔符、初始 loading block、主按钮点名当前目录与 CSS 省略号、`$` 序列名称、脏草稿拦截与提示、导航 stale 禁用与滚动/焦点恢复、空目录/失败/重试焦点回退、visualViewport 同步与清理、POSIX 根/深面包屑、本地化错误与重试、单实例、提交守卫、关闭路径、焦点陷阱、仅远程页安装、英文回退 |
 | relay.js 路由、QR、管理页、核心生命周期、dispose | `test/wrapper.smoke.test.mjs` | 拉起内核、`/status` + QR、`/admin`、`/refresh` 守卫、退出关闭监听 |
-| relay.js 票据提供者、DSH 版本兼容、manifest 不变量 | `test/wrapper.compat.test.mjs` | `connection.authenticatedUrl` 与 `webserver/entry-url` 两条路径、无 `engines.dsh` / peer 不变量 |
+| relay.js 票据提供者、DSH 版本兼容、manifest 不变量 | `test/wrapper.compat.test.mjs` | `connection.authenticatedUrl` 与 `webserver/entry-url` 两条路径、无 `engines.dsh` / peer 不变量、发布清单含 `lib/pages.js` 与 `lib/dirs.js` |
 | relay.js 配置路由门禁、写锁、修订比对、回滚、恢复、缓存 | `test/config-api.test.mjs` | 路由声明、透传、409、重启回滚、无缓存不假回滚、M2 / M5 缓存校验、apply 恢复、旧内核 501 |
 | lib/dirs.js | `test/dirs.test.mjs` | 仅目录、排序、隐藏标记、符号链接、错误码、路径解析、面包屑、1000 截断、盘符 |
 | 内核与宿主联动、管理 / 配置接口端到端 | `test/rust-core.smoke.test.mjs`；`config-api` 中可选真内核用例 | 内核 HTTP / WS 冒烟；设 `DSH_RC_REAL_CORE` 后启用真实内核回滚与恢复用例 |
-| `package.json` 兼容与依赖不变量 | `test/wrapper.compat.test.mjs` | 仅断言无 `engines.dsh`、无 `@deepseek-ai/dsh*` peer、运行时依赖只有 `qrcode` |
+| `package.json` 兼容、依赖与发布清单不变量 | `test/wrapper.compat.test.mjs` | 无 `engines.dsh`、无 `@deepseek-ai/dsh*` peer、运行时依赖只有 `qrcode`；发布清单含 `lib/pages.js` 与 `lib/dirs.js` |
 | `locale/*.json` 元数据镜像 | `test/panel-config.test.mjs` | `meta.title` / `meta.description` 与 `DICT` 的 `title` / `subtitle` 镜像 |
-| `cordis.patch.yml`、`package.json` 的 `exports` / `files` / `dsh.bundle` / `dsh.client` | 无自动化覆盖 | 需人工核对或补测试 |
+| `cordis.patch.yml`、`package.json` 的 `exports` / `dsh.bundle` / `dsh.client` | 无自动化覆盖 | 需人工核对或补测试；`files` 的宿主运行时模块已由 `wrapper.compat.test.mjs` 覆盖 |
 
 - 改 `lib/pages.js` 后必跑 `wrapper.smoke`；`/admin` 的 CSP 与 `X-Frame-Options` 目前无断言，改动时人工核对或补断言。
 - 改客户端文案、`DICT` 或 `locale/` 后必跑 `panel-config`（i18n 用例）。

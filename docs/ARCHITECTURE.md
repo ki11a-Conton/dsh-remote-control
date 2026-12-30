@@ -234,5 +234,5 @@
 - 配对页与错误页中英双语（按 `Accept-Language` q 值协商，未提供或非支持语言回退英文）；设置面板随 DSH 语言切换中英；本机管理页 `/__remote_control__/admin` 仅中文。
 - 隧道监督状态只代表监督进程存活；Tailscale Funnel、Cloudflare 用 token 的入口要靠 `/doctor` 端到端探测；`tunnel.active` 在未配置主隧道时为 `false` 属正常。
 - 保持唤醒仅 Windows、默认关闭，只防闲置睡眠（见「保持唤醒边界」）。
-- 未发布 npm 包，也无自动更新机制；升级靠拉取新源码或 Release 并重启 DSH；`package.json` 的 `files` 清单尚未包含 `lib/dirs.js`。
+- 未发布 npm 包，也无自动更新机制；升级靠拉取新源码或 Release 并重启 DSH。
 - 不支持 `/subpath` 子路径部署：Cookie 的 `Path` 为 `/`，管理页与配对路径按根路径设计。

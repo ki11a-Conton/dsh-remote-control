@@ -295,3 +295,11 @@ test('compat: manifest stays version-agnostic', () => {
   }
   assert.deepEqual(pkg.dependencies && Object.keys(pkg.dependencies), ['qrcode']);
 });
+
+test('manifest: published files include both host runtime modules', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(pluginDir, 'package.json'), 'utf8'));
+  assert.ok(Array.isArray(pkg.files), 'package.json must declare a files allowlist');
+  for (const file of ['lib/pages.js', 'lib/dirs.js']) {
+    assert.ok(pkg.files.includes(file), `published files must include ${file}`);
+  }
+});
