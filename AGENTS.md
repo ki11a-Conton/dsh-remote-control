@@ -27,6 +27,10 @@
 
 ## 验证快照
 
+- 2026-12-30，v3.7.4 发布产物修正：
+  - Windows GNU 与 Debian 12 两个平台内核重建，隔离启动均为 `ready=true`、`version=3.7.4`；Rust 各 110 passed / 0 failed。
+  - 带新内核的 Node 全量：101 项，100 passed / 0 failed / 1 skipped（Windows 符号链接）；包含目录选择器、打包与手机换行回归。
+  - `npm pack --dry-run --json`：69 个文件，包含 `lib/dirs.js` 与 `lib/pages.js`；文档 428 链接 / 26 文件通过，语法与 diff-check 通过。
 - 2026-12-30，基线 `f48261b` + 本轮远程目录选择器最小修复：
   - `node --test test/picker-theme.test.mjs`：19 passed / 0 failed。
   - `node --test test/dirs.test.mjs test/wrapper.smoke.test.mjs`：9 passed / 0 failed。
