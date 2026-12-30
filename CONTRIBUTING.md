@@ -44,7 +44,7 @@ npm test                                           # Node 集成/冒烟测试（
 
 ```powershell
 npm run test:rust     # Rust 单元测试：core/src 内嵌 #[cfg(test)]，经 scripts/run-rust-tests.mjs
-npm test              # Node 套件：package.json 显式列出的 8 个测试文件
+npm test              # Node 套件：package.json 显式列出的 9 个测试文件
 node scripts/check-doc-links.mjs   # 文档网络相对链接、锚点、围栏全量检查
 ```
 
@@ -61,7 +61,7 @@ node scripts/check-doc-links.mjs   # 文档网络相对链接、锚点、围栏�
 | `relay.js`、`client.js`、`lib/`、`locale/`、`package.json`、`cordis.patch.yml` | [docs/NODE-HOST.md](docs/NODE-HOST.md) |
 | Rust 内核 11 个模块的职责、导出、依赖与改动影响 | [core/README.md](core/README.md) |
 | 构建/测试/发布脚本与工具链 | [scripts/README.md](scripts/README.md) |
-| 8 个 Node 测试文件的覆盖映射 | [test/README.md](test/README.md) |
+| 9 个 Node 测试文件的覆盖映射 | [test/README.md](test/README.md) |
 | 隧道监督脚本与 nginx 反代模板 | [examples/README.md](examples/README.md) |
 | 决策与依据记录 | [.agents/notes/README.md](.agents/notes/README.md) |
 | 文档写作规则与校验 | [docs/AGENTS.md](docs/AGENTS.md) |

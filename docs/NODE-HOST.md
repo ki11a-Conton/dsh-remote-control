@@ -65,7 +65,7 @@
 - 路径解析：空输入为主机 home，`~` 展开为 home，其余按宿主 cwd 解析为绝对路径；客户端只传绝对路径。
 - 只列目录，不读文件内容；指向目录的符号链接会被跟随；以 `.` 开头的隐藏项只标记 `hidden: true`，不过滤。
 - 排序用 `localeCompare`；超过 1000 条截断并置 `truncated: true`；Windows 额外返回存在的盘符 `roots`。
-- 错误码：`not-found`、`not-directory`、`denied`，由 `/__remote_ui__/dirs` 分别映射为 404、400、403。
+- 错误码：`not-found`、`not-directory`、`denied`，由 `/__remote_ui__/dirs` 分别映射为 404、400、403，错误响应体为 `{error, message}`。
 - 没有白名单：这是宿主操作者自己的机器，已配对远程设备可枚举宿主目录。
 
 ### client.js
@@ -115,8 +115,17 @@
 - 只在远程页安装；通过 `ctx.inject(['remote', 'remote.directoryPicker'], ...)` 替换 `remote.directoryPicker.pick()`，并以 `__dshRemotePickerInstalled` 防重复补丁。
 - 后端只调 `POST /__remote_ui__/dirs`；选中绝对路径后交回 DSH 原有的添加工作区流程。
 - 单实例：`activePicker` 存在时复用当前会话与 Promise；关闭后再次打开为新会话。
-- 可访问性：焦点进入面板、背景 `inert`、拦截 Escape 与全部 Tab、关闭时恢复原焦点。
-- 提交守卫：导航请求进行中或失败后保持「选择当前文件夹」禁用，只提交当前已渲染的目录。
+- 主按钮：初始文案「选择文件夹」（英文 `Choose folder`）；渲染后点名当前文件夹「选择「{name}」」（英文 `Use “{name}”`），可见文本位于内层 `.rcp-btn-label`（单行 `text-overflow: ellipsis`），中文超过 8 字符、英文超过 16 字符时先截为 7 / 15 字符加 `…`，窄屏再由 CSS 省略号收口；`aria-label` 与 `title` 保留完整名称，目录名中的 `$` 序列按字面保留，不被模板替换改写。
+- 草稿拦截：`input` / `change` 后输入值不等于当前已渲染目录即视为 dirty，显示「路径已修改，按「前往」打开后再选择。」并禁用主按钮；点击处理器同样拒绝与当前目录不一致的草稿，导航开始时清空 dirty 状态与提示。
+- 加载态：首次加载在列表区显示居中 loading block（`.rcp-loading`、`aria-hidden` 的 spinner 与「正在读取…」）；已有列表时导航保留旧行并加 `.is-stale`（半透明、不可点击、逐行 disabled），不显示 loading block。
+- 提交守卫：导航进行中、失败后或草稿被修改时主按钮保持禁用，只提交与输入框一致的当前已渲染目录。
+- 错误态：`status` 以 `role="alert"` 显示「读取失败：」加本地化原因；后端 `not-found` / `not-directory` / `denied` 分别映射「文件夹不存在」「这不是文件夹」「没有权限访问」，其余错误（HTTP、非 JSON、网络失败）统一为「请检查网络连接后重试」；不直接显示后端 `message`。
+- 重试：错误态提供「重试」按钮，重新请求上次失败的目标路径；成功后清除 `is-error`、恢复 `role="status"` 并按新目录渲染。
+- 面包屑：当前项 `.rcp-crumb.is-current` 使用主文本色、`aria-current="location"` 且无下划线，不绑定点击并设 `tabindex="-1"`（避免 dirty 草稿被误丢）；祖先项用次文本色无下划线；相邻项之间是 `aria-hidden` 的空文本 `.rcp-crumb-sep`，由 CSS `::before` 绘制 chevron；渲染后滚动到最右显示当前项。
+- 滚动与焦点：新目录渲染后列表 `scrollTop` 归零；仅当焦点丢失（无焦点、在 `body`、已脱离文档或 disabled）时，成功渲染聚焦首行、空目录聚焦面板，失败聚焦重试按钮（重复失败聚焦新重试按钮），重试成功回到首行；Tab 陷阱在焦点移动时调用 `scrollIntoView({ block: 'nearest', inline: 'nearest' })`。
+- 可访问性：焦点进入面板、背景 `inert`、拦截 Escape 与全部 Tab、关闭时恢复原焦点；`prefers-reduced-motion: reduce` 下停用 spinner 动画与 stale 过渡。
+- 视口：通过 `visualViewport` 的 `resize` / `scroll` 同步遮罩高度与 `top`（整数像素），关闭时移除监听；无 `visualViewport` 时安全跳过。
+- 决策依据见[目录选择器最小 UX 修复决策](../.agents/notes/2026-12-30-directory-picker-minimal-ux.md)。
 
 ### apply 注册分流
 
@@ -141,14 +150,14 @@
 
 ## 4. 改动影响路由与必测测试矩阵
 
-`npm test` 是总入口，运行 `package.json` 中列出的 8 个 Node 测试文件；测试编写约束见 [../test/README.md](../test/README.md)。
+`npm test` 是总入口，运行 `package.json` 中列出的 9 个 Node 测试文件；测试编写约束见 [../test/README.md](../test/README.md)。
 
 | 改动区域 | 主要测试文件 | 覆盖重点 |
 |---|---|---|
 | client.js 兼容 IIFE、polyfill、URL、Worker | `test/browser-compat.test.mjs` | 缺失 API 补齐、原生不被覆盖、幂等、Worker prelude 自包含、`dsh-resource` hostname |
 | client.js PDF 画布预算（`__DSH_PDF_MAX_AREA__` / `__DSH_PDF_MAX_DIM__`） | 无自动化覆盖 | 当前测试零断言；靠真机验收或补 VM 用例 |
 | client.js 配置模型、i18n、面板 CSS、Panel 状态机、API 归一 | `test/panel-config.test.mjs` | 卡片与文案、待应用 / 确认 / 409 / 422 / 回滚 / 恢复、旧内核降级、诊断、注入安全、DICT 与 locale 镜像 |
-| client.js 目录选择器与主题 | `test/picker-theme.test.mjs` | token 与深色回退、导航、单实例、提交守卫、关闭路径、焦点陷阱、仅远程页安装、英文回退 |
+| client.js 目录选择器与主题 | `test/picker-theme.test.mjs` | token 与深色回退、当前项高亮/不可点、chevron 分隔符、初始 loading block、主按钮点名当前目录与 CSS 省略号、`$` 序列名称、脏草稿拦截与提示、导航 stale 禁用与滚动/焦点恢复、空目录/失败/重试焦点回退、visualViewport 同步与清理、POSIX 根/深面包屑、本地化错误与重试、单实例、提交守卫、关闭路径、焦点陷阱、仅远程页安装、英文回退 |
 | relay.js 路由、QR、管理页、核心生命周期、dispose | `test/wrapper.smoke.test.mjs` | 拉起内核、`/status` + QR、`/admin`、`/refresh` 守卫、退出关闭监听 |
 | relay.js 票据提供者、DSH 版本兼容、manifest 不变量 | `test/wrapper.compat.test.mjs` | `connection.authenticatedUrl` 与 `webserver/entry-url` 两条路径、无 `engines.dsh` / peer 不变量 |
 | relay.js 配置路由门禁、写锁、修订比对、回滚、恢复、缓存 | `test/config-api.test.mjs` | 路由声明、透传、409、重启回滚、无缓存不假回滚、M2 / M5 缓存校验、apply 恢复、旧内核 501 |

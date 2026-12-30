@@ -9,13 +9,13 @@
 
 | 命令 | 实际入口 | 说明 |
 |---|---|---|
-| `npm test` | `node --test` 后跟 8 个测试文件 | 直接执行 Node 测试，不调用 `scripts/` 文件 |
+| `npm test` | `node --test` 后跟 9 个测试文件 | 直接执行 Node 测试，不调用 `scripts/` 文件 |
 | `npm run test:rust` | `scripts/run-rust-tests.mjs` | 运行 `core/` 内嵌的 Rust 单元测试，不是 Node 测试 |
 | `npm run build:rust` | `scripts/build-rust.mjs` | 重建本机内核并写入 `bin/` |
 | `node scripts/check-doc-links.mjs` | `scripts/check-doc-links.mjs` | 只读校验文档网络 |
 | `node scripts/release.mjs <version> [--dry-run]` | `scripts/release.mjs` | 校验并发布 GitHub Release |
 
-- `npm scripts` 只对应 3 个 Node 入口：`test` 直接 `node --test` 显式列出 8 个文件，`test:rust` 调 `run-rust-tests.mjs`，`build:rust` 调 `build-rust.mjs`。
+- `npm scripts` 只对应 3 个 Node 入口：`test` 直接 `node --test` 显式列出 9 个文件，`test:rust` 调 `run-rust-tests.mjs`，`build:rust` 调 `build-rust.mjs`。
 - `build.sh` 与 `test-rust.sh` 是 Unix 手工入口，未被任何 npm script 调用。
 - `build-rust.mjs` 在 Unix 直接调用 Cargo 并复制产物，不转调 `build.sh`。
 - 正常使用插件不需要重建内核；仓库已带 Windows 与 Linux 预编译内核。

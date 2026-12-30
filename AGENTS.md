@@ -27,6 +27,12 @@
 
 ## 验证快照
 
+- 2026-12-30，基线 `f48261b` + 本轮远程目录选择器最小修复：
+  - `node --test test/picker-theme.test.mjs`：19 passed / 0 failed。
+  - `node --test test/dirs.test.mjs test/wrapper.smoke.test.mjs`：9 passed / 0 failed。
+  - `npm test`（未设 `DSH_RC_REAL_CORE`）：100 项，96 passed / 0 failed / 4 skipped（跳过的是可选真内核配置 API 用例）。
+  - 设 `DSH_RC_REAL_CORE` 指向本机 `bin/dsh-remote-core.exe` 后 `npm test`：100 passed / 0 failed / 0 skipped。
+  - `node scripts/check-doc-links.mjs`：`checked 429 local links across 26 files` / `ALL LINKS/ANCHORS OK`（exit 0）；`git diff --check` 通过，改动文档为 UTF-8 无 BOM、LF。
 - 2026-12-30，v3.7.3 移动消息换行适配：
   - `npm test`（设置 ASCII 临时路径的 `DSH_RC_REAL_CORE`）：94 项，93 passed / 0 failed / 1 skipped（Windows 符号链接）。
   - Windows GNU 与 Debian 12 重建内核，Rust 各 110 passed / 0 failed。
