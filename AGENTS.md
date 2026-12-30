@@ -16,7 +16,7 @@
 
 | 用途 | 命令 |
 |---|---|
-| Node 套件（8 个文件） | `npm test` |
+| Node 套件（9 个文件） | `npm test` |
 | 含可选真内核用例 | 先设 `DSH_RC_REAL_CORE` 指向本平台 `bin/` 内核，再运行 `npm test` |
 | Rust 单元测试 | `npm run test:rust` |
 | 重建内核到 `bin/` | `npm run build:rust`（Windows 工具链见 [scripts/README.md](scripts/README.md)） |
@@ -27,6 +27,11 @@
 
 ## 验证快照
 
+- 2026-12-30，v3.7.3 移动消息换行适配：
+  - `npm test`（设置 ASCII 临时路径的 `DSH_RC_REAL_CORE`）：94 项，93 passed / 0 failed / 1 skipped（Windows 符号链接）。
+  - Windows GNU 与 Debian 12 重建内核，Rust 各 110 passed / 0 failed。
+  - 隔离 Chromium 手机视口加载安装宿主实际 Lexical：Enter 生成换行节点、不触发发送，段落输入、撤销、光标中间换行和发送按钮通过；不等价真实手机输入法验收。
+  - 文档链接 427 / 25 通过，入口语法与 `git diff --check` 通过。
 - 2026-12-30，基线 `main` = `7956398`（v3.7.2）+ 本轮文档网络与测试模块外移：
   - `npm test`：84 个用例，80 passed / 0 failed / 4 skipped（跳过的是可选真内核用例）。
   - 设 `DSH_RC_REAL_CORE=bin/dsh-remote-core.exe` 后 `npm test`：84 passed / 0 failed / 0 skipped。

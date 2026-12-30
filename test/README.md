@@ -13,7 +13,7 @@ npm run test:rust
 ```
 
 - Node.js ≥ 22；`qrcode` 是运行时依赖，`ws` 是仅测试使用的 devDependency。
-- `npm test` 在 `package.json` 中直接调用 `node --test` 并显式列出 8 个测试文件，不依赖通配符。
+- `npm test` 在 `package.json` 中直接调用 `node --test` 并显式列出 9 个测试文件，不依赖通配符。
 - Node 测试运行器按文件隔离进程；每个文件内部再由各自的 harness 隔离临时目录、环境变量、端口与子进程。
 - `npm run test:rust` 不是 Node 测试：它运行 `core/` 内嵌的 Rust 单元测试，经 [../scripts/README.md](../scripts/README.md) 的跨平台入口执行 `cargo test --release`。
 - 未设置 `DSH_RC_REAL_CORE` 时，可选真实内核配置 API 用例显示 skip；其余 Node 用例照常运行。
@@ -41,6 +41,7 @@ npm run test:rust
 | `picker-theme.test.mjs` | 每个用例新建 VM 加载 `client.js`，配自建 FakeDOM、mock fetch 与 localStorage；按远端页面应用插件 | CSS 语义令牌/深浅回退/color-mix 回退/触控尺寸/紧凑布局；打开、标题、根目录、面包屑、隐藏项与逐级导航；Go/Enter 与空目录/截断状态；单实例、样式只注入一次、重开新状态；加载中禁止提交、失败保留旧列表并阻止提交；选择/取消/关闭/Escape/遮罩五条关闭路径只 resolve 一次；初始/HTTP/非 JSON/fetch 拒绝错误与重试；焦点进入/归还、背景 inert、Tab 陷阱；`pick` 只 patch 一次与 `installed` 标记；仅远端页面安装，本地保留 DSH 并挂面板；英文回退 | 全部默认运行；FakeDOM 选择器只支持有限语法，行为与真实浏览器布局/对比度仍需人工验收 |
 | `browser-compat.test.mjs` | VM 新建旧 WebView 上下文，删除现代标准 API 并模拟 `dsh-resource:` 的 `URL.hostname` 为空，再加载 `client.js`；另建原生上下文对照 | 缺失 API 补齐与 `dsh-resource:` hostname 修复；原生实现不被替换、不包装 Worker；重复安装幂等与 Worker prelude 自包含；逐项标准语义：`Map`/`WeakMap.getOrInsert*`、`Math.sumPrecise`、`RegExp.escape`、`Promise.try`/`withResolvers`、`AbortSignal.any`/`Array.prototype.toReversed`、`Uint8Array` base64/hex 编解码 | 全部默认运行；原生保留用例在宿主 Node 尚不提供任何新 API 时提前返回，不标记 skip |
 | `dirs.test.mjs` | 直接 import `../lib/dirs.js`；临时目录建在 `os.tmpdir()` | 子目录按 `localeCompare` 排序、隐藏项标记但保留、文件与更深层不列出、绝对路径与 home/crumb；目录符号链接被跟随；缺失/非目录错误码；`resolveTarget` 的 `~`、空串与相对路径；`ancestryCrumbs` 从根到目标的绝对路径；`MAX_ENTRIES` 截断；win32 才提供盘符根 | 符号链接用例在文件系统不支持时 skip；盘符断言按 `process.platform` 分支；其余默认运行 |
+| `mobile-newline.test.mjs` | 新 VM 加载 `client.js`，最小消息编辑器与 InputEvent 替身 | 远程移动端 Enter 转发一个标准换行事件、段落输入转换、原生换行放行、输入法保护、修饰键与只读/其它输入框隔离、幂等安装与清理、缺失浏览器能力时不丢弃原始输入 | 全部默认运行；真实 Lexical、光标与手机输入法需浏览器/设备验收 |
 
 ## 隔离与清理
 
@@ -78,6 +79,7 @@ npm run test:rust
 | `relay.js` 配置路由、回滚、访问码或诊断转发 | `node --test test/config-api.test.mjs`；改内核契约时设 `DSH_RC_REAL_CORE` 再跑 `npm test` |
 | `client.js` 面板、i18n、诊断或弹窗 | `node --test test/panel-config.test.mjs`；改共享顶层代码时加 `browser-compat` |
 | `client.js` 目录选择器或 `lib/dirs.js` | `node --test test/dirs.test.mjs test/picker-theme.test.mjs test/wrapper.smoke.test.mjs` |
+| `client.js` 移动消息换行 | `node --test test/mobile-newline.test.mjs`，再跑 `npm test`；验证实际编辑器换行节点、光标、撤销与发送按钮 |
 | `client.js` 顶层兼容层或 module loader | `node --test test/browser-compat.test.mjs test/panel-config.test.mjs test/picker-theme.test.mjs` |
 | `lib/pages.js` 管理页模板 | `node --test test/wrapper.smoke.test.mjs` |
 | `core/src/` 或 Rust 内核 | 重建本机内核；`npm run test:rust`；`npm test`，再用重建内核设 `DSH_RC_REAL_CORE` 复跑 |

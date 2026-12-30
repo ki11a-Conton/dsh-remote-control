@@ -72,6 +72,10 @@
 
 - 浏览器端单文件模块，逻辑分区见 §2。
 - 不通过打包器生成；顶层先执行兼容 IIFE，再向 `window.__ModuleLoader__.load` 注册工厂。
+- 远程移动端仅对可编辑的 `[data-composer-input]` 消息输入区处理普通 Enter 与 `beforeinput.insertParagraph`，转发标准 `beforeinput.insertLineBreak`，由宿主 Lexical 插入换行节点。
+- 本地页面、远程电脑、修饰键发送快捷键、其它输入框与输入法候选确认不接管；发送按钮沿用宿主行为。
+- 适配不读取私有编辑器属性，不直接修改 DOM 内容；输入法组合及结束短窗口不接管，监听经 `ctx.effect` 清理且重复安装幂等。
+- 浏览器需支持带 `getTargetRanges` 的 `InputEvent`；能力缺失时保留原始输入，不吞键；该兼容层依赖宿主消息输入标记和标准换行事件处理，新宿主版本与真实手机输入法仍需验收。
 
 ## 2. client.js 逻辑分区
 

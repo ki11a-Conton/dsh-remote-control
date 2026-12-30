@@ -2977,6 +2977,85 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
       } catch (err) { return false; }
     }
 
+    function isMobileComposerPage() {
+      const nav = window.navigator || {};
+      return /Android|iPhone|iPad|iPod|HarmonyOS|Mobile/i.test(nav.userAgent || '')
+        || (nav.platform === 'MacIntel' && nav.maxTouchPoints > 1);
+    }
+
+    function mobileComposerTarget(event) {
+      const root = event.target && event.target.closest && event.target.closest('[data-composer-input]');
+      return root && root.isContentEditable && root.getAttribute('aria-disabled') !== 'true' ? root : null;
+    }
+
+    function mobileComposerIsComposing(event, root, composing, ended) {
+      return event.isComposing || event.keyCode === 229 || composing.has(root)
+        || Date.now() - (ended.get(root) || 0) < 10
+        || root.hasAttribute('data-composer-composing');
+    }
+
+    function createMobileComposerNewlines(doc) {
+      const forwarded = new WeakSet();
+      const composing = new WeakSet();
+      const ended = new WeakMap();
+      function lineBreak(event, root) {
+        const ViewInputEvent = root.ownerDocument.defaultView && root.ownerDocument.defaultView.InputEvent;
+        if (!ViewInputEvent || event.cancelable === false) return;
+        let next;
+        try {
+          next = new ViewInputEvent('beforeinput', {
+            bubbles: true, cancelable: true, composed: true, inputType: 'insertLineBreak', data: null,
+          });
+          if (typeof next.getTargetRanges !== 'function') return;
+        } catch (err) { return; }
+        // The editor's own beforeinput handler dispatches its line-break command.
+        // No private Lexical expando, DOM rewrite, or synthetic Enter is needed.
+        forwarded.add(next);
+        root.setAttribute('enterkeyhint', 'enter');
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        root.dispatchEvent(next);
+      }
+      function onKeyDown(event) {
+        const root = mobileComposerTarget(event);
+        if (!root || event.key !== 'Enter' || event.ctrlKey || event.metaKey || event.altKey
+          || (event.getModifierState && event.getModifierState('AltGraph'))
+          || mobileComposerIsComposing(event, root, composing, ended)) return;
+        if (event.repeat) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+        lineBreak(event, root);
+      }
+      function onBeforeInput(event) {
+        const root = mobileComposerTarget(event);
+        if (!root || forwarded.has(event) || event.inputType !== 'insertParagraph'
+          || mobileComposerIsComposing(event, root, composing, ended)) return;
+        lineBreak(event, root);
+      }
+      function onComposition(event) {
+        const root = mobileComposerTarget(event);
+        if (!root) return;
+        if (event.type === 'compositionstart') composing.add(root);
+        else { composing.delete(root); ended.set(root, Date.now()); }
+      }
+      return { keydown: onKeyDown, beforeinput: onBeforeInput,
+        compositionstart: onComposition, compositionend: onComposition };
+    }
+
+    function installMobileComposerNewlines(ctx) {
+      if (!isMobileComposerPage() || document.__dshRemoteNewlines) return;
+      const doc = document;
+      const handlers = createMobileComposerNewlines(doc);
+      function install() {
+        doc.__dshRemoteNewlines = true;
+        Object.keys(handlers).forEach(type => doc.addEventListener(type, handlers[type], true));
+        return () => {
+          Object.keys(handlers).forEach(type => doc.removeEventListener(type, handlers[type], true));
+          delete doc.__dshRemoteNewlines;
+        };
+      }
+      if (typeof ctx.effect === 'function') ctx.effect(install);
+      else install();
+    }
+
     function Panel() {
       const lang = useLang();
       const tx = useCallback(function (key, params) { return translate(lang, key, params); }, [lang]);
@@ -6044,6 +6123,7 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
           // it. The phone layout switch (and its viewport rewrite) is gone —
           // it could leave a phone on the desktop 1280 layout, which is wrong.
           try { window.localStorage.removeItem('dsh-rc-layout'); } catch (err) { /* ignore */ }
+          installMobileComposerNewlines(ctx);
           installHostDirectoryPicker(ctx);
           return;
         }
