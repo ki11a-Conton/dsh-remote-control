@@ -5324,26 +5324,62 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
     const PICKER_TEXT = PICKER_ZH ? {
       title: '选择工作区文件夹',
       go: '前往',
-      select: '选择当前文件夹',
+      select: '选择文件夹',
+      selectNamed: '选择「{name}」',
       cancel: '取消',
       loading: '正在读取…',
       empty: '这个文件夹里没有子文件夹',
       failed: '读取失败：',
+      errNotFound: '文件夹不存在',
+      errNotDir: '这不是文件夹',
+      errDenied: '没有权限访问',
+      errGeneric: '请检查网络连接后重试',
+      retry: '重试',
+      dirtyHint: '路径已修改，按「前往」打开后再选择。',
       placeholder: '输入路径',
       drives: '盘符',
       tooMany: '条目太多，仅显示前 1000 个',
     } : {
       title: 'Choose a workspace folder',
       go: 'Go',
-      select: 'Use this folder',
+      select: 'Choose folder',
+      selectNamed: 'Use “{name}”',
       cancel: 'Cancel',
       loading: 'Loading…',
       empty: 'No subfolders here',
       failed: 'Failed: ',
+      errNotFound: 'folder not found',
+      errNotDir: 'not a folder',
+      errDenied: 'permission denied',
+      errGeneric: 'check the connection and try again',
+      retry: 'Retry',
+      dirtyHint: 'Path changed — press Go to open it first.',
       placeholder: 'Type a path',
       drives: 'Drives',
       tooMany: 'Too many entries; showing the first 1000',
     };
+
+    function pickerShortName(name) {
+      const chars = Array.from(String(name || ''));
+      const limit = PICKER_ZH ? 8 : 16;
+      return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : chars.join('');
+    }
+
+    function pickerSelectText(name) {
+      return PICKER_TEXT.selectNamed.replace('{name}', () => pickerShortName(name));
+    }
+
+    function pickerSelectAria(name) {
+      return PICKER_TEXT.selectNamed.replace('{name}', () => String(name || ''));
+    }
+
+    function pickerErrorText(error) {
+      const code = error && error.code;
+      if (code === 'not-found') return PICKER_TEXT.errNotFound;
+      if (code === 'not-directory') return PICKER_TEXT.errNotDir;
+      if (code === 'denied') return PICKER_TEXT.errDenied;
+      return PICKER_TEXT.errGeneric;
+    }
 
     // Folder picker styling lives in one scoped stylesheet so it can follow
     // DSH's theme at runtime. The host publishes semantic tokens on <body>
@@ -5364,7 +5400,6 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
   --rcp-line: rgba(0, 0, 0, 0.08);
   --rcp-border: rgba(0, 0, 0, 0.18);
   --rcp-hover: rgba(0, 0, 0, 0.05);
-  --rcp-link: #2563eb;
   --rcp-primary-bg: #0f1115;
   --rcp-primary-text: #ffffff;
   --rcp-primary-hover: #43454a;
@@ -5407,7 +5442,6 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
     --rcp-line: rgba(255, 255, 255, 0.08);
     --rcp-border: rgba(255, 255, 255, 0.18);
     --rcp-hover: rgba(255, 255, 255, 0.08);
-    --rcp-link: #7aaaff;
     --rcp-primary-bg: #f9fafb;
     --rcp-primary-text: #0f1115;
     --rcp-primary-hover: #ebeef2;
@@ -5430,7 +5464,6 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   --rcp-line: rgba(255, 255, 255, 0.08);
   --rcp-border: rgba(255, 255, 255, 0.18);
   --rcp-hover: rgba(255, 255, 255, 0.08);
-  --rcp-link: #7aaaff;
   --rcp-primary-bg: #f9fafb;
   --rcp-primary-text: #0f1115;
   --rcp-primary-hover: #ebeef2;
@@ -5594,24 +5627,49 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   border: 0;
   border-radius: var(--dsw-radius-xs, 4px);
   background: transparent;
-  color: var(--dsw-alias-link, var(--rcp-link));
-  color: color-mix(in srgb, var(--dsw-alias-link, var(--rcp-link)) 72%, var(--dsw-alias-label-primary, var(--rcp-text)));
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
+  font-weight: 500;
   line-height: 40px;
   text-align: left;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  text-decoration: underline;
-  text-underline-offset: 2px;
+  text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
 }
+[data-dsh-remote-dir-picker] .rcp-crumb.is-current {
+  color: var(--dsw-alias-label-primary, var(--rcp-text));
+  font-weight: 600;
+  cursor: default;
+}
+[data-dsh-remote-dir-picker] .rcp-hint {
+  flex: 0 0 auto;
+  padding: 0 16px 6px;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  font-size: 12.5px;
+  line-height: 18px;
+}
 [data-dsh-remote-dir-picker] .rcp-crumb-sep {
   flex: none;
-  padding: 4px 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 40px;
+  padding: 0;
   color: var(--dsw-alias-label-tertiary, var(--rcp-text-faint));
+}
+[data-dsh-remote-dir-picker] .rcp-crumb-sep::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  margin-left: -2px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(-45deg);
 }
 [data-dsh-remote-dir-picker] .rcp-roots {
   flex: 0 0 auto;
@@ -5660,6 +5718,11 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   border-top: 0.5px solid var(--dsw-alias-border-l2, var(--rcp-line));
   border-bottom: 0.5px solid var(--dsw-alias-border-l2, var(--rcp-line));
 }
+[data-dsh-remote-dir-picker] .rcp-list.is-stale {
+  opacity: 0.5;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
 [data-dsh-remote-dir-picker] .rcp-row {
   display: flex;
   align-items: center;
@@ -5676,6 +5739,7 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   cursor: pointer;
   touch-action: manipulation;
 }
+[data-dsh-remote-dir-picker] .rcp-row:disabled { cursor: default; }
 [data-dsh-remote-dir-picker] .rcp-row:last-child { border-bottom: 0; }
 [data-dsh-remote-dir-picker] .rcp-row.is-hidden { opacity: 0.6; }
 [data-dsh-remote-dir-picker] .rcp-row-name {
@@ -5700,6 +5764,26 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   font-size: 13px;
   text-align: center;
 }
+[data-dsh-remote-dir-picker] .rcp-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 180px;
+  padding: 32px 16px;
+  color: var(--dsw-alias-label-secondary, var(--rcp-text-muted));
+  font-size: 13px;
+}
+[data-dsh-remote-dir-picker] .rcp-spinner {
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--dsw-alias-border-l2, var(--rcp-line));
+  border-top-color: var(--dsw-alias-state-business-primary, var(--rcp-focus));
+  border-radius: 50%;
+  animation: rcp-spin 800ms linear infinite;
+}
+@keyframes rcp-spin { to { transform: rotate(360deg); } }
 [data-dsh-remote-dir-picker] .rcp-status {
   flex: 0 0 auto;
   min-height: 34px;
@@ -5711,6 +5795,13 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   overflow-wrap: anywhere;
 }
 [data-dsh-remote-dir-picker] .rcp-status.is-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+  line-height: 19px;
   color: var(--dsw-alias-state-error-primary, var(--rcp-danger));
   color: color-mix(in srgb, var(--dsw-alias-state-error-primary, var(--rcp-danger)) 78%, var(--dsw-alias-label-primary, var(--rcp-text)));
 }
@@ -5722,9 +5813,18 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
 }
 [data-dsh-remote-dir-picker] .rcp-foot .rcp-btn {
   flex: 1 1 0;
+  min-width: 0;
   min-height: 44px;
   padding: 0 12px;
   font-size: 15px;
+}
+[data-dsh-remote-dir-picker] .rcp-btn-label {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-dsh-remote-dir-picker] .rcp-crumb:focus-visible,
 [data-dsh-remote-dir-picker] .rcp-chip:focus-visible,
@@ -5744,7 +5844,6 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
 [data-dsh-remote-dir-picker] .rcp-row:active {
   background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
 }
-[data-dsh-remote-dir-picker] .rcp-crumb:active { text-decoration-thickness: 2px; }
 @media (hover: hover) {
   [data-dsh-remote-dir-picker] .rcp-icon-btn:hover {
     background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
@@ -5757,7 +5856,9 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   [data-dsh-remote-dir-picker] .rcp-btn-primary:hover {
     background: var(--dsw-alias-button-primary-hover, var(--rcp-primary-hover));
   }
-  [data-dsh-remote-dir-picker] .rcp-crumb:hover { text-decoration-thickness: 2px; }
+  [data-dsh-remote-dir-picker] .rcp-crumb:not(.is-current):hover {
+    color: var(--dsw-alias-label-primary, var(--rcp-text));
+  }
   [data-dsh-remote-dir-picker] .rcp-chip:hover {
     background: var(--dsw-alias-interactive-bg-hover, var(--rcp-hover));
     color: var(--dsw-alias-label-primary, var(--rcp-text));
@@ -5782,6 +5883,10 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
   [data-dsh-remote-dir-picker] .rcp-foot { padding-block: 0 8px; }
   [data-dsh-remote-dir-picker] .rcp-foot .rcp-btn { min-height: 40px; }
 }
+@media (prefers-reduced-motion: reduce) {
+  [data-dsh-remote-dir-picker] .rcp-spinner { animation: none; }
+  [data-dsh-remote-dir-picker] .rcp-list.is-stale { transition: none; }
+}
 `;
 
     function ensurePickerCss() {
@@ -5804,7 +5909,9 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
         credentials: 'same-origin',
       }).then((res) => res.json().catch(() => ({})).then((data) => {
         if (!res.ok || typeof data.path !== 'string') {
-          throw new Error(data.message || data.error || ('HTTP ' + res.status));
+          const error = new Error(data.message || data.error || ('HTTP ' + res.status));
+          if (data && typeof data.error === 'string') error.code = data.error;
+          throw error;
         }
         return data;
       }));
@@ -5836,6 +5943,12 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
       let settled = false;
       let seq = 0;
       let current = '';
+      let loading = false;
+      let lastTarget = '';
+      let viewportHandler = null;
+      const vv = (() => {
+        try { return (typeof window !== 'undefined' && window.visualViewport) || null; } catch (err) { return null; }
+      })();
       let overlay = null;
       let panel = null;
       const previousFocus = (() => {
@@ -5855,6 +5968,10 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
         try {
           if (el && typeof el.focus === 'function') el.focus({ preventScroll: true });
         } catch (err) { /* ignore */ }
+      };
+      const focusLost = () => {
+        const active = doc.activeElement;
+        return !active || active === doc.body || active.isConnected === false || active.disabled === true;
       };
       const setBackgroundInert = () => {
         try {
@@ -5923,10 +6040,21 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
             ? (e.shiftKey ? last : first)
             : focusables[(index + (e.shiftKey ? -1 : 1) + focusables.length) % focusables.length];
           focusEl(target);
+          try {
+            if (target && typeof target.scrollIntoView === 'function') {
+              target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            }
+          } catch (err) { /* ignore */ }
         } catch (err) { /* ignore */ }
       };
       cleanup = () => {
         try { doc.removeEventListener('keydown', onKeyDown, true); } catch (err) { /* ignore */ }
+        try {
+          if (vv && viewportHandler) {
+            vv.removeEventListener('resize', viewportHandler);
+            vv.removeEventListener('scroll', viewportHandler);
+          }
+        } catch (err) { /* ignore */ }
         restoreBackground();
         try { if (overlay) overlay.remove(); } catch (err) { /* ignore */ }
         focusEl(previousFocus && previousFocus.isConnected !== false ? previousFocus : null);
@@ -5970,10 +6098,21 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
       go.setAttribute('data-rcp-go', '1');
       const goTo = () => { load(input.value.trim()); };
       go.addEventListener('click', goTo);
-      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); goTo(); } });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); goTo(); }
+      });
       pathRow.appendChild(input);
       pathRow.appendChild(go);
       panel.appendChild(pathRow);
+
+      const hint = node('div', 'rcp-hint');
+      hint.setAttribute('data-rcp-hint', '1');
+      hint.hidden = true;
+      panel.appendChild(hint);
+      const hideHint = () => {
+        hint.hidden = true;
+        hint.textContent = '';
+      };
 
       const crumbs = node('div', 'rcp-crumbs');
       panel.appendChild(crumbs);
@@ -5992,12 +6131,24 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
       const cancelBtn = node('button', 'rcp-btn rcp-btn-secondary', PICKER_TEXT.cancel);
       cancelBtn.type = 'button';
       cancelBtn.setAttribute('data-rcp-cancel', '1');
-      const selectBtn = node('button', 'rcp-btn rcp-btn-primary', PICKER_TEXT.select);
+      const selectBtn = node('button', 'rcp-btn rcp-btn-primary');
       selectBtn.type = 'button';
       selectBtn.disabled = true;
       selectBtn.setAttribute('data-rcp-select', '1');
+      const selectLabel = node('span', 'rcp-btn-label', PICKER_TEXT.select);
+      selectBtn.appendChild(selectLabel);
+      const updateSelectionState = () => {
+        const dirty = !!current && input.value !== current;
+        hint.textContent = dirty ? PICKER_TEXT.dirtyHint : '';
+        hint.hidden = !dirty;
+        selectBtn.disabled = !current || loading || dirty;
+      };
+      input.addEventListener('input', updateSelectionState);
+      input.addEventListener('change', updateSelectionState);
       cancelBtn.addEventListener('click', () => finish({ ok: true, value: null }));
-      selectBtn.addEventListener('click', () => { if (current) finish({ ok: true, value: current }); });
+      selectBtn.addEventListener('click', () => {
+        if (current && !loading && input.value === current) finish({ ok: true, value: current });
+      });
       foot.appendChild(cancelBtn);
       foot.appendChild(selectBtn);
       panel.appendChild(foot);
@@ -6009,19 +6160,110 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
       doc.addEventListener('keydown', onKeyDown, true);
       focusEl(panel);
 
-      const render = (data) => {
-        current = data.path;
-        input.value = data.path;
+      const syncViewport = () => {
+        try {
+          const height = vv && typeof vv.height === 'number' ? vv.height : 0;
+          if (!overlay || !height) return;
+          overlay.style.height = Math.round(height) + 'px';
+          overlay.style.bottom = 'auto';
+          overlay.style.top = Math.round(vv.offsetTop || 0) + 'px';
+        } catch (err) { /* ignore */ }
+      };
+      viewportHandler = syncViewport;
+      if (vv) {
+        try { vv.addEventListener('resize', viewportHandler); vv.addEventListener('scroll', viewportHandler); } catch (err) { /* ignore */ }
+        syncViewport();
+      }
+
+      const renderCrumbs = (crumbList) => {
         crumbs.textContent = '';
-        const crumbList = Array.isArray(data.crumbs) ? data.crumbs : [];
         crumbList.forEach((crumb, index) => {
-          const b = node('button', 'rcp-crumb', crumb.name);
+          const isCurrent = index === crumbList.length - 1;
+          const b = node('button', 'rcp-crumb' + (isCurrent ? ' is-current' : ''), crumb.name);
           b.type = 'button';
           b.title = crumb.path;
-          b.addEventListener('click', () => load(crumb.path));
+          if (isCurrent) {
+            b.setAttribute('aria-current', 'location');
+            b.setAttribute('tabindex', '-1');
+          } else {
+            b.addEventListener('click', () => { if (!loading) load(crumb.path); });
+          }
           crumbs.appendChild(b);
-          if (index < crumbList.length - 1) crumbs.appendChild(node('span', 'rcp-crumb-sep', '/'));
+          if (!isCurrent) {
+            const sep = node('span', 'rcp-crumb-sep');
+            sep.setAttribute('aria-hidden', 'true');
+            crumbs.appendChild(sep);
+          }
         });
+        try { crumbs.scrollLeft = crumbs.scrollWidth; } catch (err) { /* ignore */ }
+      };
+
+      const renderRows = (entries) => {
+        list.textContent = '';
+        list.classList.remove('is-stale');
+        if (entries.length === 0) {
+          const emptyEl = node('div', 'rcp-empty', PICKER_TEXT.empty);
+          emptyEl.setAttribute('data-rcp-empty', '1');
+          list.appendChild(emptyEl);
+          return;
+        }
+        entries.forEach((entry) => {
+          const row = node('button', 'rcp-row' + (entry.hidden ? ' is-hidden' : ''));
+          row.type = 'button';
+          row.setAttribute('data-rcp-entry', '1');
+          row.appendChild(node('span', 'rcp-row-name', entry.name));
+          const chev = node('span', 'rcp-row-chev');
+          chev.setAttribute('aria-hidden', 'true');
+          row.appendChild(chev);
+          row.addEventListener('click', () => { if (!loading && current) load(entry.path); });
+          list.appendChild(row);
+        });
+      };
+
+      const showLoadingBlock = () => {
+        list.textContent = '';
+        list.classList.remove('is-stale');
+        const box = node('div', 'rcp-loading');
+        box.setAttribute('data-rcp-loading', '1');
+        const spinner = node('span', 'rcp-spinner');
+        spinner.setAttribute('aria-hidden', 'true');
+        box.appendChild(spinner);
+        box.appendChild(node('span', null, PICKER_TEXT.loading));
+        list.appendChild(box);
+      };
+
+      const showError = (error) => {
+        loading = false;
+        list.setAttribute('aria-busy', 'false');
+        status.classList.add('is-error');
+        status.setAttribute('role', 'alert');
+        status.textContent = '';
+        const text = node('span', null, PICKER_TEXT.failed + pickerErrorText(error));
+        text.setAttribute('data-rcp-error-text', '1');
+        status.appendChild(text);
+        const retry = node('button', 'rcp-btn rcp-btn-ghost', PICKER_TEXT.retry);
+        retry.type = 'button';
+        retry.setAttribute('data-rcp-retry', '1');
+        retry.addEventListener('click', () => { if (!settled) load(lastTarget); });
+        status.appendChild(retry);
+        if (!list.querySelector('[data-rcp-entry]')) list.textContent = '';
+        selectBtn.disabled = true;
+        hideHint();
+        if (focusLost()) focusEl(retry);
+      };
+
+      const render = (data) => {
+        loading = false;
+        current = data.path;
+        input.value = data.path;
+        hideHint();
+        const crumbList = Array.isArray(data.crumbs) ? data.crumbs : [];
+        const lastCrumb = crumbList[crumbList.length - 1];
+        const currentName = lastCrumb && lastCrumb.name ? lastCrumb.name : data.path;
+        selectLabel.textContent = pickerSelectText(currentName);
+        selectBtn.setAttribute('aria-label', pickerSelectAria(currentName));
+        selectBtn.title = pickerSelectAria(currentName);
+        renderCrumbs(crumbList);
         const oldRoots = panel.querySelector('[data-dsh-remote-dir-roots]');
         if (oldRoots) oldRoots.remove();
         if (Array.isArray(data.roots) && data.roots.length > 0) {
@@ -6031,54 +6273,54 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
           data.roots.forEach((root) => {
             const rb = node('button', 'rcp-chip', root);
             rb.type = 'button';
-            rb.addEventListener('click', () => load(root));
+            rb.addEventListener('click', () => { if (!loading) load(root); });
             rootsRow.appendChild(rb);
           });
           panel.insertBefore(rootsRow, list);
         }
-        list.textContent = '';
         const entries = Array.isArray(data.entries) ? data.entries : [];
-        if (entries.length === 0) {
-          const emptyEl = node('div', 'rcp-empty', PICKER_TEXT.empty);
-          emptyEl.setAttribute('data-rcp-empty', '1');
-          list.appendChild(emptyEl);
-        } else {
-          entries.forEach((entry) => {
-            const row = node('button', 'rcp-row' + (entry.hidden ? ' is-hidden' : ''));
-            row.type = 'button';
-            row.setAttribute('data-rcp-entry', '1');
-            row.appendChild(node('span', 'rcp-row-name', entry.name));
-            const chev = node('span', 'rcp-row-chev');
-            chev.setAttribute('aria-hidden', 'true');
-            row.appendChild(chev);
-            row.addEventListener('click', () => load(entry.path));
-            list.appendChild(row);
-          });
-        }
+        renderRows(entries);
+        list.scrollTop = 0;
         status.classList.remove('is-error');
+        status.setAttribute('role', 'status');
         status.textContent = data.truncated ? PICKER_TEXT.tooMany : '';
         list.setAttribute('aria-busy', 'false');
-        selectBtn.disabled = false;
+        updateSelectionState();
+        if (focusLost()) {
+          const firstRow = entries.length > 0 ? list.querySelector('[data-rcp-entry]') : null;
+          focusEl(firstRow || panel);
+        }
       };
 
       const load = (target) => {
         const mine = ++seq;
-        // The button only ever submits the folder whose listing is on screen;
-        // while a navigation is in flight (or after it fails) the old current
+        lastTarget = target;
+        loading = true;
+        const hadRows = list.querySelectorAll('[data-rcp-entry]').length > 0;
+        // The button only ever submits the folder whose listing is on screen
+        // and whose path still matches the input: while a navigation is in
+        // flight, after it fails, or while the draft is dirty, the old current
         // path must not be selectable.
         current = '';
+        hideHint();
         selectBtn.disabled = true;
         list.setAttribute('aria-busy', 'true');
         status.classList.remove('is-error');
+        status.setAttribute('role', 'status');
         status.textContent = PICKER_TEXT.loading;
+        if (hadRows) {
+          list.classList.add('is-stale');
+          const oldRows = list.querySelectorAll('[data-rcp-entry]');
+          for (let i = 0; i < oldRows.length; i++) oldRows[i].disabled = true;
+        } else {
+          showLoadingBlock();
+        }
         listHostDirs(target).then((data) => {
           if (settled || mine !== seq) return;
           render(data);
         }, (error) => {
           if (settled || mine !== seq) return;
-          list.setAttribute('aria-busy', 'false');
-          status.classList.add('is-error');
-          status.textContent = PICKER_TEXT.failed + (error && error.message ? error.message : String(error));
+          showError(error);
         });
       };
 

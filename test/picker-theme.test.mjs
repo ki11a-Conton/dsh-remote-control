@@ -9,12 +9,14 @@
  * remote browser does.
  *
  * Coverage: CSS theme contract (tokens/fallbacks/dark sets/no inline colors),
- * open/navigate flow, input + empty/truncated states, single instance and
- * style-once injection, B1 submit guard (loading/failure), five close paths
- * with resolve-once cleanup, error states and retry, focus/inert/Escape/Tab
- * accessibility, one-time pick patching, remote-only installation and the
- * English label fallback. Real-browser layout/contrast checks live outside
- * this file.
+ * open/navigate flow, input + dirty-draft guard, named action button and
+ * current crumb, empty/truncated states, loading block and stale rows, single
+ * instance and style-once injection, B1 submit guard (loading/failure),
+ * localized errors with retry focus, five close paths with resolve-once
+ * cleanup, focus/scroll restoration, inert/Escape/Tab accessibility,
+ * visualViewport sync and cleanup, POSIX/deep crumbs with chevron separators,
+ * one-time pick patching, remote-only installation and the English label
+ * fallback. Real-browser layout/contrast checks live outside this file.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -238,39 +240,78 @@ function* walkElements(root) {
 // ---------------------------------------------------------------------------
 
 const DRIVES = ['C:\\', 'D:\\'];
-const crumbsOf = (names) => names.map((name, i) => ({
-  name,
-  path: `${names[0]}\\${names.slice(1, i + 1).join('\\')}`,
-}));
+const crumbsOf = (root, ...parts) => {
+  const sep = root.includes('\\') ? '\\' : '/';
+  const crumbs = [{ name: root, path: root }];
+  let current = root;
+  for (const part of parts) {
+    current = current.endsWith(sep) ? current + part : current + sep + part;
+    crumbs.push({ name: part, path: current });
+  }
+  return crumbs;
+};
 const folder = (name, target, hidden = false) => ({ name, path: target, hidden });
 const listing = (target, names, entries, truncated = false) => ({
   path: target,
-  crumbs: crumbsOf(names),
+  crumbs: names,
   roots: DRIVES,
   entries,
   truncated,
 });
 
 const LISTINGS = {
-  'C:\\': listing('C:\\', ['C:'], [
+  'C:\\': listing('C:\\', crumbsOf('C:\\'), [
     folder('Users', 'C:\\Users'),
     folder('$Recycle.Bin', 'C:\\$Recycle.Bin', true),
     folder('empty', 'C:\\empty'),
     folder('huge', 'C:\\huge'),
   ]),
-  'C:\\Users': listing('C:\\Users', ['C:', 'Users'], [folder('alice', 'C:\\Users\\alice')]),
-  'C:\\Users\\alice': listing('C:\\Users\\alice', ['C:', 'Users', 'alice'], [
+  'C:\\Users': listing('C:\\Users', crumbsOf('C:\\', 'Users'), [folder('alice', 'C:\\Users\\alice')]),
+  'C:\\Users\\alice': listing('C:\\Users\\alice', crumbsOf('C:\\', 'Users', 'alice'), [
     folder('docs', 'C:\\Users\\alice\\docs'),
     folder('.config', 'C:\\Users\\alice\\.config', true),
   ]),
-  'C:\\empty': listing('C:\\empty', ['C:', 'empty'], []),
-  'C:\\huge': listing('C:\\huge', ['C:', 'huge'], [folder('d0001', 'C:\\huge\\d0001')], true),
-  'D:\\': listing('D:\\', ['D:'], [folder('Projects', 'D:\\Projects')]),
+  'C:\\Users\\alice\\docs': listing('C:\\Users\\alice\\docs', crumbsOf('C:\\', 'Users', 'alice', 'docs'), []),
+  'C:\\empty': listing('C:\\empty', crumbsOf('C:\\', 'empty'), []),
+  'C:\\huge': listing('C:\\huge', crumbsOf('C:\\', 'huge'), [folder('d0001', 'C:\\huge\\d0001')], true),
+  'D:\\': listing('D:\\', crumbsOf('D:\\'), [folder('Projects', 'D:\\Projects')]),
+};
+
+const POSIX_ROOT = {
+  path: '/',
+  home: '/home/alice',
+  crumbs: crumbsOf('/'),
+  roots: [],
+  entries: [folder('home', '/home')],
+  truncated: false,
+};
+const POSIX_DEEP = {
+  path: '/home/alice/projects',
+  home: '/home/alice',
+  crumbs: crumbsOf('/', 'home', 'alice', 'projects'),
+  roots: [],
+  entries: [folder('app', '/home/alice/projects/app')],
+  truncated: false,
 };
 
 function jsonResponse(data, options = {}) {
   const ok = options.ok === undefined ? true : !!options.ok;
   return { ok, status: options.status === undefined ? (ok ? 200 : 500) : options.status, json: async () => data };
+}
+
+function createVisualViewport(options = {}) {
+  const listeners = new Map();
+  const viewport = {
+    height: options.height === undefined ? 800 : options.height,
+    offsetTop: options.offsetTop === undefined ? 0 : options.offsetTop,
+    addEventListener(type, listener) { addListener(listeners, type, listener); },
+    removeEventListener(type, listener) { removeListener(listeners, type, listener); },
+    fire(type) {
+      for (const listener of (listeners.get(type) || []).slice()) listener.call(viewport, { type });
+    },
+    listenerCount(type) { return (listeners.get(type) || []).length; },
+  };
+  return viewport;
 }
 
 function errorResponse(status, payload) {
@@ -301,6 +342,7 @@ function createHarness(options = {}) {
   const document = new FakeDocument({ lang: options.lang });
   const navLang = options.navLang || (options.lang === 'en' ? 'en-US' : 'zh-CN');
   const fetchState = { requests: [], responder: options.responder || defaultResponder };
+  const visualViewport = options.visualViewport ? createVisualViewport(options.visualViewport) : null;
 
   async function fetchMock(url, init = {}) {
     let body = null;
@@ -319,6 +361,7 @@ function createHarness(options = {}) {
     navigator: { language: navLang, languages: [navLang], userAgent: '' },
     location: options.location || { protocol: 'https:', hostname: 'remote.example', host: 'remote.example' },
   };
+  if (visualViewport) sandbox.visualViewport = visualViewport;
   const context = vm.createContext(sandbox);
   vm.runInContext(
     'globalThis.window = globalThis; globalThis.__ModuleLoader__ = { load(registration) { globalThis.__registration = registration; } };',
@@ -358,6 +401,7 @@ function createHarness(options = {}) {
     fetchState,
     localStorage,
     state,
+    visualViewport,
     apply,
     flush: () => new Promise((resolve) => setImmediate(resolve)),
     get pickerNs() { return state.pickerNs; },
@@ -463,7 +507,6 @@ test('picker CSS: DSH tokens with fallbacks, dark parity, color-mix fallbacks, t
 
   // color-mix() declarations keep a solid color fallback before them.
   for (const [marker, token] of [
-    ['.rcp-crumb {', '--dsw-alias-link, var(--rcp-link)'],
     ['.rcp-status.is-error {', '--dsw-alias-state-error-primary, var(--rcp-danger)'],
   ]) {
     const block = extractBlock(css, `[data-dsh-remote-dir-picker] ${marker}`);
@@ -475,6 +518,13 @@ test('picker CSS: DSH tokens with fallbacks, dark parity, color-mix fallbacks, t
 
   // Touch targets, scrollable list, scrollable crumb/root rows and compact mode.
   assert.match(extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-crumb {'), /(?:^|\n)\s*(?:min-)?height:\s*40px;/);
+  const crumbBlock = extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-crumb {');
+  assert.match(crumbBlock, /color:\s*var\(--dsw-alias-label-secondary, var\(--rcp-text-muted\)\)/);
+  assert.match(crumbBlock, /text-decoration:\s*none;/);
+  assert.equal(crumbBlock.includes('text-decoration: underline'), false, 'ancestor crumbs are not underlined links');
+  const sepBlock = extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-crumb-sep::before {');
+  assert.match(sepBlock, /border-right:\s*1px solid currentColor;/);
+  assert.match(sepBlock, /transform:\s*rotate\(-45deg\)/);
   assert.match(extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-chip {'), /min-height:\s*44px;/);
   assert.match(extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-foot .rcp-btn {'), /min-height:\s*44px;/);
   const listBlock = extractBlock(css, '[data-dsh-remote-dir-picker] .rcp-list {');
@@ -523,7 +573,7 @@ test('picker: opens with title, input, roots, crumbs and hidden rows; navigates 
   assert.equal(overlay.querySelector('[data-rcp-go]').textContent, '前往');
   assert.equal(overlay.querySelector('[data-rcp-cancel]').textContent, '取消');
   const select = overlay.querySelector('[data-rcp-select]');
-  assert.equal(select.textContent, '选择当前文件夹');
+  assert.equal(select.textContent, '选择文件夹');
   assert.equal(overlay.querySelector('[data-rcp-close]').getAttribute('aria-label'), '取消');
   const status = overlay.querySelector('[data-rcp-status]');
   assert.equal(status.textContent, '正在读取…');
@@ -531,6 +581,9 @@ test('picker: opens with title, input, roots, crumbs and hidden rows; navigates 
   assert.equal(list.getAttribute('aria-busy'), 'true');
   assert.equal(select.disabled, true);
   assert.equal(overlay.querySelectorAll('[data-rcp-entry]').length, 0);
+  const loadingBlock = overlay.querySelector('[data-rcp-loading]');
+  assert.ok(loadingBlock, 'initial load shows a centered loading block');
+  assert.equal(loadingBlock.querySelector('.rcp-spinner').getAttribute('aria-hidden'), 'true');
 
   // First request: POST {path:""} to the host dirs route.
   assert.equal(h.fetchState.requests.length, 1);
@@ -545,14 +598,19 @@ test('picker: opens with title, input, roots, crumbs and hidden rows; navigates 
   assert.equal(input.value, 'C:\\');
   assert.equal(status.textContent, '');
   assert.equal(select.disabled, false);
+  assert.equal(select.textContent, '选择「C:\\」');
+  assert.equal(select.getAttribute('aria-label'), '选择「C:\\」');
+  assert.equal(overlay.querySelector('[data-rcp-loading]'), null, 'loading block is replaced by rows');
   assert.equal(list.getAttribute('aria-busy'), 'false');
-  assert.deepEqual(overlay.querySelectorAll('.rcp-crumb').map((b) => b.textContent), ['C:']);
+  assert.deepEqual(overlay.querySelectorAll('.rcp-crumb').map((b) => b.textContent), ['C:\\']);
+  assert.equal(overlay.querySelector('.rcp-crumb').getAttribute('aria-current'), 'location');
+  assert.equal(overlay.querySelector('.rcp-crumb').classList.contains('is-current'), true);
   const rootsRow = overlay.querySelector('[data-dsh-remote-dir-roots]');
   assert.equal(rootsRow.querySelector('.rcp-roots-label').textContent, '盘符:');
   assert.deepEqual(rootsRow.querySelectorAll('.rcp-chip').map((b) => b.textContent), ['C:\\', 'D:\\']);
   assert.deepEqual(
     panel.children.map((el) => el.className),
-    ['rcp-head', 'rcp-path-row', 'rcp-crumbs', 'rcp-roots', 'rcp-list', 'rcp-status', 'rcp-foot'],
+    ['rcp-head', 'rcp-path-row', 'rcp-hint', 'rcp-crumbs', 'rcp-roots', 'rcp-list', 'rcp-status', 'rcp-foot'],
     'roots row sits between crumbs and the list',
   );
   let rows = overlay.querySelectorAll('[data-rcp-entry]');
@@ -567,7 +625,12 @@ test('picker: opens with title, input, roots, crumbs and hidden rows; navigates 
   await h.flush();
   assert.equal(input.value, 'C:\\Users');
   assert.deepEqual(rowNames(overlay), ['alice']);
-  assert.deepEqual(overlay.querySelectorAll('.rcp-crumb').map((b) => b.textContent), ['C:', 'Users']);
+  assert.deepEqual(overlay.querySelectorAll('.rcp-crumb').map((b) => b.textContent), ['C:\\', 'Users']);
+  assert.equal(select.textContent, '选择「Users」');
+  assert.equal(overlay.querySelectorAll('.rcp-crumb')[1].getAttribute('aria-current'), 'location');
+  const sep = overlay.querySelector('.rcp-crumb-sep');
+  assert.equal(sep.textContent, '', 'separator is a chevron glyph, not a slash character');
+  assert.equal(sep.getAttribute('aria-hidden'), 'true');
 
   // Crumb click jumps back to the root.
   overlay.querySelectorAll('.rcp-crumb')[0].click();
@@ -630,6 +693,226 @@ test('picker: Go/Enter navigate, other keys do not; empty directory and truncati
   await h.flush();
   assert.equal(overlay.querySelector('[data-rcp-empty]'), null);
   assert.equal(rowNames(overlay).length, 4);
+  overlay.querySelector('[data-rcp-cancel]').click();
+  assert.equal((await promise).value, null);
+});
+
+test('picker minimal: dirty draft blocks submit, current folder is named and revealed, scroll and focus recover', async () => {
+  const h = createHarness();
+  const { promise, overlay } = openPicker(h);
+  await h.flush();
+  const input = overlay.querySelector('[data-rcp-input]');
+  const select = overlay.querySelector('[data-rcp-select]');
+  const hint = overlay.querySelector('[data-rcp-hint]');
+  const list = overlay.querySelector('[data-rcp-list]');
+  const crumbs = overlay.querySelector('.rcp-crumbs');
+  assert.equal(select.textContent, '选择「C:\\」');
+  assert.equal(select.getAttribute('aria-label'), '选择「C:\\」');
+  let settled = false;
+  promise.then(() => { settled = true; });
+
+  // Editing the path without submitting blocks "select current folder".
+  input.value = 'C:\\Users';
+  input.dispatchEvent({ type: 'input' });
+  assert.equal(select.disabled, true);
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, '路径已修改，按「前往」打开后再选择。');
+  select.click();
+  await h.flush();
+  assert.equal(settled, false, 'a dirty draft must never submit the old folder');
+
+  // Editing back to the shown folder restores the action.
+  input.value = 'C:\\';
+  input.dispatchEvent({ type: 'input' });
+  assert.equal(select.disabled, false);
+  assert.equal(hint.hidden, true);
+  assert.equal(hint.textContent, '');
+
+  // Even without an input event the handler refuses a mismatched draft.
+  input.value = 'C:\\Users';
+  select.click();
+  await h.flush();
+  assert.equal(settled, false);
+
+  // Navigating by row: old rows go stale and disabled, crumbs and focus update.
+  const rows = overlay.querySelectorAll('[data-rcp-entry]');
+  rows[0].focus();
+  list.scrollTop = 120;
+  crumbs.scrollWidth = 420;
+  rows[0].click();
+  assert.equal(overlay.querySelector('[data-rcp-loading]'), null, 'navigation keeps the old list instead of a loading block');
+  assert.equal(list.classList.contains('is-stale'), true);
+  assert.equal(rows.every((row) => row.disabled), true);
+  await h.flush();
+  assert.equal(select.textContent, '选择「Users」');
+  assert.equal(select.getAttribute('aria-label'), '选择「Users」');
+  const trail = overlay.querySelectorAll('.rcp-crumb');
+  assert.deepEqual(trail.map((b) => b.textContent), ['C:\\', 'Users']);
+  assert.equal(trail[1].classList.contains('is-current'), true);
+  assert.equal(trail[1].getAttribute('aria-current'), 'location');
+  assert.equal(crumbs.scrollLeft, 420, 'breadcrumb scrolls to the current folder');
+  assert.equal(list.scrollTop, 0, 'new folder starts at the top');
+  assert.equal(list.classList.contains('is-stale'), false);
+  assert.equal(h.document.activeElement, overlay.querySelector('[data-rcp-entry]'), 'focus lands on the first row');
+  select.click();
+  await h.flush();
+  assert.equal(settled, true);
+  assert.equal((await promise).value, 'C:\\Users');
+});
+
+test('picker minimal: $ replacement sequences survive and only the visible short name truncates', async () => {
+  const special = 'A$&B$$C';
+  const longSpecial = 'A$&B$$CDEFGHIJK';
+  const tricky = "A$`B$'C";
+  const names = [special, longSpecial, tricky];
+  const h = createHarness({
+    responder: (record) => {
+      const target = record.body && record.body.path;
+      if (target === '' || target === 'C:\\') {
+        return jsonResponse({
+          path: 'C:\\',
+          crumbs: crumbsOf('C:\\'),
+          roots: DRIVES,
+          entries: names.map((name) => folder(name, 'C:\\' + name)),
+          truncated: false,
+        });
+      }
+      const name = target.slice('C:\\'.length);
+      return jsonResponse({
+        path: target,
+        crumbs: crumbsOf('C:\\', name),
+        roots: DRIVES,
+        entries: [],
+        truncated: false,
+      });
+    },
+  });
+  const { promise, overlay } = openPicker(h);
+  await h.flush();
+  const select = overlay.querySelector('[data-rcp-select]');
+  const backToRoot = async () => {
+    overlay.querySelectorAll('.rcp-crumb')[0].click();
+    await h.flush();
+  };
+
+  // 7 characters: under the zh 8-char cap, so the name is verbatim everywhere.
+  overlay.querySelectorAll('[data-rcp-entry]')[0].click();
+  await h.flush();
+  assert.equal(select.textContent, '选择「A$&B$$C」');
+  assert.equal(select.getAttribute('aria-label'), '选择「A$&B$$C」');
+  assert.equal(select.title, '选择「A$&B$$C」');
+
+  // 15 characters: only the visible label truncates; aria/title keep the full name.
+  await backToRoot();
+  overlay.querySelectorAll('[data-rcp-entry]')[1].click();
+  await h.flush();
+  assert.equal(select.textContent, '选择「A$&B$$C…」');
+  assert.equal(select.getAttribute('aria-label'), '选择「A$&B$$CDEFGHIJK」');
+  assert.equal(select.title, '选择「A$&B$$CDEFGHIJK」');
+
+  // $` and $' sequences are not replacement patterns either.
+  await backToRoot();
+  overlay.querySelectorAll('[data-rcp-entry]')[2].click();
+  await h.flush();
+  assert.equal(select.textContent, "选择「A$`B$'C」");
+  assert.equal(select.getAttribute('aria-label'), "选择「A$`B$'C」");
+  overlay.querySelector('[data-rcp-cancel]').click();
+  assert.equal((await promise).value, null);
+});
+
+test('picker minimal: current crumb is inert, IME Enter is ignored, Go restores the action and empty folders stay selectable', async () => {
+  const h = createHarness();
+  const { promise, overlay } = openPicker(h);
+  await h.flush();
+  const input = overlay.querySelector('[data-rcp-input]');
+  const select = overlay.querySelector('[data-rcp-select]');
+  const hint = overlay.querySelector('[data-rcp-hint]');
+  const panel = overlay.querySelector('[data-rcp-panel]');
+
+  // Clicking the current crumb while drafting must neither reload nor drop the draft.
+  const currentCrumb = overlay.querySelector('.rcp-crumb.is-current');
+  assert.equal(currentCrumb.getAttribute('tabindex'), '-1');
+  input.value = 'D:\\Projects\\new';
+  input.dispatchEvent({ type: 'input' });
+  const before = h.fetchState.requests.length;
+  currentCrumb.click();
+  await h.flush();
+  assert.equal(h.fetchState.requests.length, before, 'current crumb does not navigate');
+  assert.equal(input.value, 'D:\\Projects\\new');
+  assert.equal(hint.hidden, false);
+  assert.equal(select.disabled, true);
+
+  // Composition Enter must not submit the draft.
+  input.focus();
+  const composing = { type: 'keydown', key: 'Enter', isComposing: true };
+  input.dispatchEvent(composing);
+  const legacyIme = { type: 'keydown', key: 'Enter', keyCode: 229 };
+  input.dispatchEvent(legacyIme);
+  assert.equal(composing.defaultPrevented, false);
+  assert.equal(legacyIme.defaultPrevented, false);
+  assert.equal(h.fetchState.requests.length, before);
+
+  // Editing then pressing Enter navigates: the hint clears, the action returns
+  // and focus stays in the input.
+  input.value = 'C:\\Users\\alice';
+  input.dispatchEvent({ type: 'input' });
+  const enter = { type: 'keydown', key: 'Enter' };
+  input.dispatchEvent(enter);
+  assert.equal(enter.defaultPrevented, true);
+  assert.equal(overlay.querySelector('[data-rcp-loading]'), null);
+  await h.flush();
+  assert.equal(input.value, 'C:\\Users\\alice');
+  assert.equal(hint.hidden, true);
+  assert.equal(hint.textContent, '');
+  assert.equal(select.disabled, false);
+  assert.equal(select.textContent, '选择「alice」');
+  assert.equal(h.document.activeElement, input, 'Go keeps focus in the input');
+
+  // A row click that returns an empty folder moves focus to the panel and
+  // still allows selecting that folder.
+  const docsRow = overlay.querySelector('[data-rcp-entry]');
+  docsRow.focus();
+  docsRow.click();
+  await h.flush();
+  assert.equal(overlay.querySelector('[data-rcp-empty]').textContent, '这个文件夹里没有子文件夹');
+  assert.equal(h.document.activeElement, panel, 'empty listing falls back to the panel');
+  assert.equal(select.disabled, false);
+  assert.equal(select.textContent, '选择「docs」');
+  select.click();
+  await h.flush();
+  assert.equal((await promise).value, 'C:\\Users\\alice\\docs');
+});
+
+test('picker focus: failed loads focus retry, repeat failure focuses the fresh retry, success returns to the first row', async () => {
+  let fail = true;
+  const h = createHarness({
+    responder: (record) => (fail ? Promise.reject(new Error('offline')) : defaultResponder(record)),
+  });
+  const { promise, overlay } = openPicker(h);
+  await h.flush();
+  const status = overlay.querySelector('[data-rcp-status]');
+  const panel = overlay.querySelector('[data-rcp-panel]');
+  assert.equal(overlay.querySelector('[data-rcp-loading]'), null, 'initial failure clears the loading block');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：请检查网络连接后重试');
+  assert.equal(h.document.activeElement, panel, 'initial failure leaves focus on the panel');
+
+  const firstRetry = status.querySelector('[data-rcp-retry]');
+  firstRetry.focus();
+  firstRetry.click();
+  assert.equal(status.textContent, '正在读取…');
+  await h.flush();
+  const secondRetry = status.querySelector('[data-rcp-retry]');
+  assert.notEqual(secondRetry, firstRetry);
+  assert.equal(secondRetry.isConnected, true);
+  assert.equal(h.document.activeElement, secondRetry, 'repeat failure focuses the fresh retry button');
+
+  fail = false;
+  secondRetry.click();
+  await h.flush();
+  assert.equal(status.classList.contains('is-error'), false);
+  assert.equal(status.textContent, '');
+  assert.equal(overlay.querySelector('[data-rcp-retry]'), null);
+  assert.equal(h.document.activeElement, overlay.querySelector('[data-rcp-entry]'), 'success focuses the first row');
   overlay.querySelector('[data-rcp-cancel]').click();
   assert.equal((await promise).value, null);
 });
@@ -747,15 +1030,19 @@ test('picker B1: a failed navigation keeps the typed path and old listing but bl
   promise.then((value) => { settled = true; result = value; });
 
   h.fetchState.responder = (record) => record.body && record.body.path === 'C:\\missing'
-    ? errorResponse(404, { message: 'ENOENT: C:\\missing' })
+    ? errorResponse(404, { error: 'not-found', message: 'ENOENT: C:\\missing' })
     : defaultResponder(record);
   input.value = 'C:\\missing';
   overlay.querySelector('[data-rcp-go]').click();
   assert.equal(select.disabled, true);
   assert.equal(list.getAttribute('aria-busy'), 'true');
   await h.flush();
-  assert.equal(status.textContent, '读取失败：ENOENT: C:\\missing');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：文件夹不存在');
   assert.equal(status.classList.contains('is-error'), true);
+  assert.equal(status.getAttribute('role'), 'alert');
+  assert.ok(status.querySelector('[data-rcp-retry]'), 'error offers retry');
+  assert.equal(list.classList.contains('is-stale'), true, 'old listing is dimmed');
+  assert.equal(overlay.querySelectorAll('[data-rcp-entry]').every((row) => row.disabled), true, 'old rows are not clickable');
   assert.equal(input.value, 'C:\\missing', 'input keeps the failed path');
   assert.deepEqual(rowNames(overlay), ['Users', '$Recycle.Bin', 'empty', 'huge'], 'old listing stays visible');
   assert.equal(list.getAttribute('aria-busy'), 'false');
@@ -764,6 +1051,17 @@ test('picker B1: a failed navigation keeps the typed path and old listing but bl
   await h.flush();
   assert.equal(settled, false, 'old path cannot be submitted after failure');
 
+  // Retry re-requests the failed path and restores the view.
+  h.fetchState.responder = (record) => record.body && record.body.path === 'C:\\missing'
+    ? jsonResponse({ path: 'C:\\missing', home: 'C:\\Users\\alice', crumbs: crumbsOf('C:\\', 'missing'), roots: DRIVES, entries: [folder('sub', 'C:\\missing\\sub')], truncated: false })
+    : defaultResponder(record);
+  status.querySelector('[data-rcp-retry]').click();
+  await h.flush();
+  assert.equal(status.classList.contains('is-error'), false);
+  assert.equal(status.getAttribute('role'), 'status');
+  assert.equal(input.value, 'C:\\missing');
+  assert.deepEqual(rowNames(overlay), ['sub']);
+
   // A successful navigation re-enables submit and submits the new path.
   input.value = 'C:\\Users';
   overlay.querySelector('[data-rcp-go]').click();
@@ -771,6 +1069,7 @@ test('picker B1: a failed navigation keeps the typed path and old listing but bl
   assert.equal(status.classList.contains('is-error'), false);
   assert.equal(status.textContent, '');
   assert.equal(select.disabled, false);
+  assert.equal(list.classList.contains('is-stale'), false);
   assert.equal(list.getAttribute('aria-busy'), 'false');
   assert.deepEqual(rowNames(overlay), ['alice']);
   select.click();
@@ -849,7 +1148,7 @@ test('picker errors: initial failure, HTTP error, non-JSON, rejected fetch and r
   promise.then(() => { settled = true; });
 
   // Initial fetch fails: error state, aria-busy cleared, select stays disabled.
-  assert.equal(status.textContent, '读取失败：无法连接主机');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：请检查网络连接后重试');
   assert.equal(status.classList.contains('is-error'), true);
   assert.equal(select.disabled, true);
   assert.equal(list.getAttribute('aria-busy'), 'false');
@@ -860,7 +1159,9 @@ test('picker errors: initial failure, HTTP error, non-JSON, rejected fetch and r
 
   h.fetchState.responder = (record) => {
     const target = record.body && record.body.path;
-    if (target === 'C:\\bad') return errorResponse(500, { message: '磁盘不可用' });
+    if (target === 'C:\\bad') return errorResponse(500, { error: 'io-error', message: '磁盘不可用' });
+    if (target === 'C:\\denied') return errorResponse(403, { error: 'denied', message: '权限不足' });
+    if (target === 'C:\\file') return errorResponse(400, { error: 'not-directory', message: '不是目录' });
     if (target === 'C:\\badjson') return { ok: false, status: 502, json: async () => { throw new Error('x'); } };
     if (target === 'C:\\offline') return Promise.reject(new Error('网络中断'));
     return defaultResponder(record);
@@ -879,7 +1180,7 @@ test('picker errors: initial failure, HTTP error, non-JSON, rejected fetch and r
   input.value = 'C:\\bad';
   go.click();
   await h.flush();
-  assert.equal(status.textContent, '读取失败：磁盘不可用');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：请检查网络连接后重试');
   assert.equal(status.classList.contains('is-error'), true);
   assert.equal(select.disabled, true);
   assert.deepEqual(rowNames(overlay), ['alice'], 'old listing stays visible after an error');
@@ -887,19 +1188,28 @@ test('picker errors: initial failure, HTTP error, non-JSON, rejected fetch and r
   await h.flush();
   assert.equal(settled, false);
 
+  // Known backend codes map to localized copy instead of raw messages.
+  for (const [target, expected] of [['C:\\denied', '读取失败：没有权限访问'], ['C:\\file', '读取失败：这不是文件夹']]) {
+    input.value = target;
+    go.click();
+    await h.flush();
+    assert.equal(status.querySelector('[data-rcp-error-text]').textContent, expected);
+    assert.equal(status.querySelector('[data-rcp-error-text]').textContent.includes('权限不足'), false);
+  }
+
   // Non-JSON body falls back to "HTTP <status>"; a new load clears is-error.
   input.value = 'C:\\badjson';
   go.click();
   assert.equal(status.classList.contains('is-error'), false, 'a new load clears is-error immediately');
   await h.flush();
-  assert.equal(status.textContent, '读取失败：HTTP 502');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：请检查网络连接后重试');
   assert.equal(status.classList.contains('is-error'), true);
 
   // Rejected fetch (network failure).
   input.value = 'C:\\offline';
   go.click();
   await h.flush();
-  assert.equal(status.textContent, '读取失败：网络中断');
+  assert.equal(status.querySelector('[data-rcp-error-text]').textContent, '读取失败：请检查网络连接后重试');
   assert.equal(status.classList.contains('is-error'), true);
 
   // Successful navigation clears the error and restores submit.
@@ -1059,10 +1369,158 @@ test('picker: English labels follow the page language fallback', async () => {
   assert.equal(overlay.querySelector('.rcp-title').textContent, 'Choose a workspace folder');
   const input = overlay.querySelector('[data-rcp-input]');
   assert.equal(input.placeholder, 'Type a path');
+  assert.equal(overlay.querySelector('[data-rcp-go]').textContent, 'Go');
+  assert.equal(overlay.querySelector('[data-rcp-close]').getAttribute('aria-label'), 'Cancel');
+  const select = overlay.querySelector('[data-rcp-select]');
+  assert.equal(select.textContent, 'Use “C:\\”');
+  assert.equal(select.getAttribute('aria-label'), 'Use “C:\\”');
+
+  input.value = 'C:\\draft';
+  input.dispatchEvent({ type: 'input' });
+  const hint = overlay.querySelector('[data-rcp-hint]');
+  assert.equal(hint.hidden, false);
+  assert.equal(hint.textContent, 'Path changed — press Go to open it first.');
+  input.value = 'C:\\';
+  input.dispatchEvent({ type: 'input' });
+  assert.equal(hint.hidden, true);
+
+  // Error codes and retry use the English copy.
+  for (const [code, expected] of [
+    ['not-found', 'Failed: folder not found'],
+    ['not-directory', 'Failed: not a folder'],
+    ['denied', 'Failed: permission denied'],
+    ['io-error', 'Failed: check the connection and try again'],
+  ]) {
+    h.fetchState.responder = () => errorResponse(400, { error: code, message: 'raw' });
+    overlay.querySelector('[data-rcp-go]').click();
+    await h.flush();
+    const status = overlay.querySelector('[data-rcp-status]');
+    assert.equal(status.querySelector('[data-rcp-error-text]').textContent, expected, code);
+    assert.equal(status.querySelector('[data-rcp-retry]').textContent, 'Retry');
+  }
+
+  // 16-character names fit the cap; longer ones truncate only the visible label.
+  const long16 = 'ABCDEFGHIJKLMNOP';
+  const long17 = 'ABCDEFGHIJKLMNOPQ';
+  h.fetchState.responder = (record) => {
+    const target = record.body && record.body.path;
+    for (const name of [long16, long17]) {
+      if (target === 'C:\\' + name) {
+        return jsonResponse({
+          path: target,
+          crumbs: crumbsOf('C:\\', name),
+          roots: DRIVES,
+          entries: [],
+          truncated: false,
+        });
+      }
+    }
+    return defaultResponder(record);
+  };
+  input.value = 'C:\\' + long16;
+  overlay.querySelector('[data-rcp-go]').click();
+  await h.flush();
+  assert.equal(select.textContent, 'Use “' + long16 + '”');
+  assert.equal(select.getAttribute('aria-label'), 'Use “' + long16 + '”');
+  input.value = 'C:\\' + long17;
+  overlay.querySelector('[data-rcp-go]').click();
+  await h.flush();
+  assert.equal(select.textContent, 'Use “ABCDEFGHIJKLMNO…”');
+  assert.equal(select.getAttribute('aria-label'), 'Use “' + long17 + '”');
+  assert.equal(select.title, 'Use “' + long17 + '”');
+
   input.value = 'C:\\empty';
   overlay.querySelector('[data-rcp-go]').click();
   await h.flush();
   assert.equal(overlay.querySelector('[data-rcp-empty]').textContent, 'No subfolders here');
   overlay.querySelector('[data-rcp-close]').click();
+  assert.equal((await promise).value, null);
+});
+
+test('picker visualViewport: overlay follows height/offsetTop, updates on resize/scroll and cleans up', async () => {
+  const h = createHarness({ visualViewport: { height: 720, offsetTop: 18 } });
+  const { promise, overlay } = openPicker(h);
+  const vv = h.visualViewport;
+  assert.ok(vv, 'harness exposes the injected visualViewport');
+  assert.equal(overlay.style.height, '720px');
+  assert.equal(overlay.style.top, '18px');
+  assert.equal(overlay.style.bottom, 'auto');
+  assert.equal(vv.listenerCount('resize'), 1);
+  assert.equal(vv.listenerCount('scroll'), 1);
+
+  vv.height = 480;
+  vv.offsetTop = 32;
+  vv.fire('resize');
+  assert.equal(overlay.style.height, '480px');
+  assert.equal(overlay.style.top, '32px');
+  assert.equal(overlay.style.bottom, 'auto');
+
+  vv.height = 501.4;
+  vv.offsetTop = 0;
+  vv.fire('scroll');
+  assert.equal(overlay.style.height, '501px');
+  assert.equal(overlay.style.top, '0px');
+
+  await h.flush();
+  overlay.querySelector('[data-rcp-cancel]').click();
+  assert.equal((await promise).value, null);
+  assert.equal(vv.listenerCount('resize'), 0);
+  assert.equal(vv.listenerCount('scroll'), 0);
+  const settledHeight = overlay.style.height;
+  vv.height = 300;
+  vv.fire('resize');
+  assert.equal(overlay.style.height, settledHeight, 'late viewport events do not touch the closed overlay');
+
+  // Without a visualViewport object the picker opens and closes cleanly.
+  const h2 = createHarness();
+  assert.equal(h2.visualViewport, null);
+  const second = openPicker(h2);
+  await h2.flush();
+  assert.equal(second.overlay.style.height, undefined);
+  second.overlay.querySelector('[data-rcp-cancel]').click();
+  assert.equal((await second.promise).value, null);
+});
+
+test('picker POSIX: root and deep crumbs, chevron separators and named action stay exact', async () => {
+  const h = createHarness({
+    responder: (record) => {
+      const target = record.body && record.body.path;
+      return jsonResponse(target === '/' ? POSIX_ROOT : POSIX_DEEP);
+    },
+  });
+  const { promise, overlay } = openPicker(h);
+  await h.flush();
+  const select = overlay.querySelector('[data-rcp-select]');
+  assert.equal(select.textContent, '选择「projects」');
+  assert.equal(select.getAttribute('aria-label'), '选择「projects」');
+  assert.equal(select.title, '选择「projects」');
+  let trail = overlay.querySelectorAll('.rcp-crumb');
+  assert.deepEqual(trail.map((b) => b.textContent), ['/', 'home', 'alice', 'projects']);
+  const separators = overlay.querySelectorAll('.rcp-crumb-sep');
+  assert.equal(separators.length, 3);
+  for (const sep of separators) {
+    assert.equal(sep.tagName, 'SPAN');
+    assert.equal(sep.textContent, '', 'separator DOM stays an empty chevron span');
+    assert.equal(sep.getAttribute('aria-hidden'), 'true');
+  }
+  assert.equal(trail[0].getAttribute('aria-current'), null);
+  assert.equal(trail[3].classList.contains('is-current'), true);
+  assert.equal(trail[3].getAttribute('aria-current'), 'location');
+  assert.equal(overlay.querySelector('[data-dsh-remote-dir-roots]'), null, 'empty roots render no drive row');
+
+  // Jumping to the POSIX root renders the bare root crumb and names it.
+  trail[0].click();
+  await h.flush();
+  assert.deepEqual(h.fetchState.requests[h.fetchState.requests.length - 1].body, { path: '/' });
+  trail = overlay.querySelectorAll('.rcp-crumb');
+  assert.deepEqual(trail.map((b) => b.textContent), ['/']);
+  assert.equal(overlay.querySelectorAll('.rcp-crumb-sep').length, 0);
+  assert.equal(trail[0].classList.contains('is-current'), true);
+  assert.equal(trail[0].getAttribute('aria-current'), 'location');
+  assert.equal(select.textContent, '选择「/」');
+  assert.equal(select.getAttribute('aria-label'), '选择「/」');
+  assert.equal(select.title, '选择「/」');
+  assert.equal(overlay.querySelector('[data-rcp-entry]').querySelector('.rcp-row-name').textContent, 'home');
+  overlay.querySelector('[data-rcp-cancel]').click();
   assert.equal((await promise).value, null);
 });
