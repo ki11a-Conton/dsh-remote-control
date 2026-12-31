@@ -675,7 +675,7 @@ test('panel missing state: rebuild bar posts /config with baseRevision "missing"
   assert.equal(txt.includes('配置文件已被删除'), false); assert.equal(btn(tree, '重建配置文件'), null); assert.equal(byClass(tree, 'rc-pending').length, 0);
 });
 // --- 4. Change access-code modal --------------------------------------------
-test('panel: change-code modal prefills/selects 6 digits, filters input, validates, handles 409, sends set payload, restores focus', async () => {
+test('panel: change-code modal prefills the current code, filters input, validates, handles 409, sends set payload, restores focus', async () => {
   const h = createHarness();
   let tree = await h.mount();
   let opener = byAria(tree, '更换访问码')[0];
@@ -694,14 +694,18 @@ test('panel: change-code modal prefills/selects 6 digits, filters input, validat
   const modalTxt = text(modal);
   assert.ok(modalTxt.includes('新设备登录时需使用新的访问码；已配对设备不受影响。'));
   assert.ok(modalTxt.includes('仅支持 6 位数字；保存后旧码立即失效。'));
-  assert.ok(modalTxt.includes('已预填一组随机码，可直接保存或自行修改。'));
+  assert.ok(modalTxt.includes('已填入当前访问码；请改成新的 6 位数字，或点「换一组」随机生成。'));
   assert.equal(modalTxt.includes('保存后旧访问码立即失效，不会中断连接。'), false);
   assert.equal(/1\s*秒|短暂中断/.test(modalTxt), false, 'no disconnect promise in change modal');
   let input = byId(tree, 'rc-code-input');
-  assert.ok(/^\d{6}$/.test(input.props.value) && input.props.value !== '123456'); assert.equal(input.props.maxLength, 6);
+  assert.equal(input.props.value, '123456', 'modal prefills the current code, not a random one');
+  assert.equal(input.props.maxLength, 6);
   assert.ok(input.focusCalls >= 1 && input.selectCalls >= 1, 'prefill focused and fully selected');
   assert.equal(input.props['aria-describedby'], 'rc-code-hint rc-code-prefill');
   const firstCode = input.props.value;
+  tree = await h.click(btn(byClass(tree, 'rc-modal-fallback')[0], '更换访问码'));
+  assert.ok(all(tree, (n) => n.props.role === 'alert' && text(n).includes('这与当前访问码相同。')).length === 1, 'saving the unchanged current code is rejected');
+  assert.equal(h.requests.filter((r) => r.path === '/access-code').length, 0);
   tree = await h.docKey('Escape');
   assert.equal(byClass(tree, 'rc-modal-fallback').length, 0); assert.equal(h.doc.activeElement && h.doc.activeElement.props['aria-label'], '更换访问码');
   assert.equal(h.requests.filter((r) => r.path === '/access-code').length, 0);
@@ -709,6 +713,7 @@ test('panel: change-code modal prefills/selects 6 digits, filters input, validat
   opener.focus();
   tree = await h.click(opener);
   h.fireTimers(10);
+  assert.equal(byId(tree, 'rc-code-input').props.value, '123456', 'reopening resets the draft to the current code');
   tree = await h.change(byId(tree, 'rc-code-input'), '12ab34');
   assert.equal(byId(tree, 'rc-code-input').props.value, '1234');
   tree = await h.change(byId(tree, 'rc-code-input'), '1234567');
@@ -1136,6 +1141,7 @@ test('panel copy en: remote service terminology, no device(s), English state cop
   assert.ok(btn(enCodeModal, 'Change code'), 'English modal primary is Change code');
   assert.equal(btn(enCodeModal, 'Change access code'), null);
   assert.equal(btn(enCodeModal, 'Cancel') !== null, true);
+  assert.equal(byId(enCodeModal, 'rc-code-input').props.value, '123456', 'English modal prefills the current code');
   tree = await h.docKey('Escape');
   assert.equal(byClass(tree, 'rc-modal-fallback').length, 0);
   tree = await h.change(byId(tree, 'rc-adv-age'), '7');
@@ -1783,7 +1789,7 @@ test('panel i18n: zh/en DICT parity, placeholders, no unused/stale/emoji keys, l
     removeAlsoChange: ['如果设备丢失或不再可信，请同时更换访问码。', 'If the device is lost or no longer trusted, change the access code as well.'],
     changeDesc: ['新设备登录时需使用新的访问码；已配对设备不受影响。', 'New devices need the new access code to sign in; paired devices are unaffected.'],
     changeHint: ['仅支持 6 位数字；保存后旧码立即失效。', '6 digits only. Saving invalidates the old code right away.'],
-    changePrefillNote: ['已预填一组随机码，可直接保存或自行修改。', 'A random code is filled in — save it as is, or change it.'],
+    changePrefillNote: ['已填入当前访问码；请改成新的 6 位数字，或点「换一组」随机生成。', 'Your current code is filled in — change it to a new 6-digit code, or use Regenerate for a random one.'],
     cUpstream: ['DSH 网页服务地址：将使用配置文件中的值。', 'DSH web service address: will use the value from the config file.'],
     cEnabledOff: ['停用远程控制：连接入口与隧道将停止。', 'Turn off remote control: connection entries and tunnels will stop.'],
     change409: ['配置文件刚有变动，本次修改未保存。已载入最新配置，请核对后重试。', "The config file just changed, so your edit wasn't saved. The latest version is loaded — review it and try again."],

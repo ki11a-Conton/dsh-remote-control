@@ -1100,7 +1100,7 @@ window.__ModuleLoader__.load({
         changeTitle: '更换访问码',
         changeDesc: '新设备登录时需使用新的访问码；已配对设备不受影响。',
         changeHint: '仅支持 6 位数字；保存后旧码立即失效。',
-        changePrefillNote: '已预填一组随机码，可直接保存或自行修改。',
+        changePrefillNote: '已填入当前访问码；请改成新的 6 位数字，或点「换一组」随机生成。',
         newCodeLabel: '新访问码',
         newCodePlaceholder: '6 位数字',
         regenerate: '换一组',
@@ -1455,7 +1455,7 @@ window.__ModuleLoader__.load({
         changeTitle: 'Change access code',
         changeDesc: 'New devices need the new access code to sign in; paired devices are unaffected.',
         changeHint: '6 digits only. Saving invalidates the old code right away.',
-        changePrefillNote: 'A random code is filled in — save it as is, or change it.',
+        changePrefillNote: 'Your current code is filled in — change it to a new 6-digit code, or use Regenerate for a random one.',
         newCodeLabel: 'New access code',
         newCodePlaceholder: '6 digits',
         regenerate: 'Regenerate',
@@ -3877,7 +3877,10 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
       }
       function openChangeCode() {
         if (busyRef.current) return;
-        setCodeModal({ code: randomAccessCode(), error: '', invalid: false, seq: 1 });
+        const current = statusRef.current && typeof statusRef.current.accessCode === 'string'
+          ? statusRef.current.accessCode
+          : '';
+        setCodeModal({ code: current, error: '', invalid: false, seq: 1 });
       }
       function regenerateCodeCandidate() {
         if (busyRef.current) return;
