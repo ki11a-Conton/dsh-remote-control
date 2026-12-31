@@ -27,6 +27,10 @@
 
 ## 验证快照
 
+- 2026-12-31，v3.7.5 访问码弹窗预填修复：
+  - Windows GNU 与 Debian 12 双平台重建，隔离启动 `ready=true`、`version=3.7.5`；Rust 各 110 passed / 0 failed。
+  - 带新内核的 Node 全量：101 项，100 passed / 0 failed / 1 skipped（Windows 符号链接），包含面板旧码预填和原有目录/换行回归。
+  - 文档 428 链接 / 26 文件、语法和 diff 检查通过；`npm pack --dry-run --json` 验证发布清单。
 - 2026-12-30，v3.7.4 发布产物修正：
   - Windows GNU 与 Debian 12 两个平台内核重建，隔离启动均为 `ready=true`、`version=3.7.4`；Rust 各 110 passed / 0 failed。
   - 带新内核的 Node 全量：101 项，100 passed / 0 failed / 1 skipped（Windows 符号链接）；包含目录选择器、打包与手机换行回归。
