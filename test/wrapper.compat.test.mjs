@@ -171,7 +171,7 @@ async function runStyle(style, t) {
     // Legacy routes opt out of DSH 0.3's default authenticated-only policy
     // (legacy DSH ignores the extra field); config routes require an
     // authenticated DSH session and keep their own handler-level gate.
-    assert.equal(routes.length, 10);
+    assert.equal(routes.length, 11);
     const configPaths = ['/__remote_control__/config', '/__remote_control__/config/apply', '/__remote_control__/access-code'];
     for (const route of routes) {
       if (configPaths.includes(route.path)) {
@@ -184,6 +184,7 @@ async function runStyle(style, t) {
       assert.ok(routes.some((route) => route.path === routePath), `${routePath} route is registered`);
     }
     assert.ok(routes.some((route) => route.path === '/__remote_control__/doctor'), 'diagnostics route is registered');
+    assert.ok(routes.some((route) => route.path === '/__remote_control__/device-role'), 'device-role route is registered');
 
     let statusRes;
     for (let i = 0; i < 40; i++) {

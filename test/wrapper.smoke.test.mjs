@@ -173,6 +173,32 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     });
     assert.equal(revokeRes.status, 200);
 
+    // Device role: CSRF header, method guard, and the core's own 404 comes back
+    // as 404 instead of being flattened into "core unavailable".
+    let roleRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-role',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(roleRes.status, 403);
+    roleRes = await request(hostPort, { path: '/__remote_control__/device-role' });
+    assert.equal(roleRes.status, 405);
+    roleRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-role',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{}',
+    });
+    assert.equal(roleRes.status, 400);
+    roleRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-role',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{"id":"missing","admin":true}',
+    });
+    assert.equal(roleRes.status, 404);
+
     // Directory listing for the phone picker: guarded by the CSRF header, and
     // it lists a real subdirectory of the temp DSH home we created.
     fs.mkdirSync(path.join(home, 'sample-workspace'));

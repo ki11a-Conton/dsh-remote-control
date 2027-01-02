@@ -561,7 +561,7 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
 test('config API: route declarations, gates, GET passthrough and status fields', { timeout: 60000 }, async () => {
   const h = await startHarness();
   try {
-    assert.equal(h.routes.length, 10);
+    assert.equal(h.routes.length, 11);
     for (const routePath of CONFIG_PATHS) {
       const route = h.routes.find((r) => r.path === routePath);
       assert.ok(route, `${routePath} should be registered`);
