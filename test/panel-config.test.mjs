@@ -2108,7 +2108,7 @@ test('panel: the device switch posts the new role and keeps the old one on refus
     { id: 'd1', admin: false },
   ]);
 
-  h.server.handler = () => resp(404, { ok: false, error: { code: 'unknown-device' } });
+  h.server.handler = () => resp(404, { error: 'unknown-device' });
   await h.click(sw);
   sw = byAria(h.tree, label)[0];
   assert.equal(sw.props['aria-checked'], 'false', 'a refused change does not flip the switch');
