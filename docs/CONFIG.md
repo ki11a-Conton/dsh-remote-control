@@ -75,12 +75,12 @@
 
 - `$DSH_HOME`（默认 `%USERPROFILE%\.dsh` / `~/.dsh`）对内核可写时直接使用。
 - 否则先试 `DSH_REMOTE_DATA_DIR`（relay 传入插件目录）下的 `.runtime/`；仍不可写时回退系统临时目录 `dsh-remote-control`；都不可写时退回 `$DSH_HOME`。
-- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`admin` 取较新 `adminUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后，每次启动仍会把遗留的回退状态并入当前权威位置，写回成功后删除这些遗留文件（仅当权威位置是 home 时）。删除设备会写入墓碑 `revoked`，合并时按墓碑时间戳丢弃更早创建的同一 id，因此被移除的设备不会借旧文件复活；状态文件记录所属 `home`，属于其它 home 的遗留文件既不并入也不删除。
+- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`admin` 取较新 `adminUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后，每次启动仍会把遗留的回退状态并入当前权威位置，写回成功后删除这些遗留文件（仅当权威位置是 home 时）。删除设备会写入墓碑 `revoked`，合并时按墓碑时间戳丢弃更早创建的同一 id，因此被移除的设备不会借旧文件复活；状态文件记录所属 `home`，属于其它 home 的遗留文件既不并入也不删除。没有该标记的旧文件视为本 home，首次启动并入后即带标记；此时若另一个 home 正共用同一回退目录，它的旧状态会被认领，那台机器上的设备需要重新配对。
 - 配置：见[配置文件与生效路径](#配置文件与生效路径)；home 只读且配置有效时首次按字节复制到可写数据目录的 `remote-control-config.json`，之后该副本为唯一生效文件。
 
 ### 生成文件
 
-- `remote-control-state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳与设备 secret 的 SHA-256 哈希）。**不要外传**；删除它会让所有设备需要重新配对。安全模式下不写状态文件。
+- `remote-control-state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳、`admin`、`adminUpdatedAt` 与设备 secret 的 SHA-256 哈希），以及删除墓碑 `revoked` 与所属 `home`。**不要外传**；删除它会让所有设备需要重新配对。安全模式下不写状态文件。
 - `remote-control-url.txt`：启动时写入的人读状态（管理页地址、另一台设备的访问入口、配置文件与状态文件路径、诊断信息）。不含访问码与配对 token，但仍包含入口地址，谨慎分享。
 - `remote-control-keep-awake.json`：仅当持久化开关写入得到 `ReadOnly` / `WriteFailed`（生效配置文件对内核只读或写入失败）、且可写数据目录存在并可写时，写入 `<可写数据目录>/remote-control-keep-awake.json`，内容为 `{"enabled": true}` 或 `{"enabled": false}`，保存「保持电脑唤醒」开关状态。启动时优先于配置文件里的 `keepAwake`；配置可写后在启动时采纳并删除（成功写回 `keepAwake` 时也删除）；配置整份无效（安全模式）时不采纳，`Invalid` / `Missing` / `Conflict` 不走覆盖文件（返回错误且不写覆盖文件）。
 - 配置写回备份：内核改写已有配置前把原字节写入同目录 `remote-control-config.json.bak-<YYYYMMDD-HHMMSS>`（内核生成，UTC 时间戳，保留最近 5 份）；整份无效时内核另存原样参考副本 `remote-control-config.corrupt-<YYYYMMDD-HHMMSS>.json`（UTC，不覆盖已有副本；原字节含 BOM / CRLF 一并保留，不参与启动、不再被内核改写，不是文件只读位；目录均不可写时可能不生成，路径只记内核 stderr 日志，`/status` 与 ConfigView 不返回该路径）；重启失败时 relay 另存被拒副本 `remote-control-config.rejected-<YYYYMMDD-HHMMSS>.json`。

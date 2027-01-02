@@ -28,7 +28,7 @@
 ## 验证快照
 
 - 2027-01-02，v3.7.5 设备管理员角色（未发版，下一版本待定）：
-  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：126 passed / 0 failed（Windows 126；Linux 同为 126，本轮未跑；含角色白名单、点段拒绝、角色鉴权、两文件合并取较新角色与平手不授予、删除墓碑与跨 home 遗留过滤、写盘失败不报成功）。
+  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：127 passed / 0 failed（Windows 127；Linux 同为 127，本轮未跑；含角色白名单、点段拒绝、角色鉴权、两文件合并取较新角色与平手不授予、删除墓碑与跨 home 遗留过滤、写盘失败不报成功）。
   - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：105 项，105 passed / 0 failed / 0 skipped（含真内核 `whoami`、管理员白名单放行、路径穿越拒绝、改角色与启动时合并遗留回退状态，面板开关交互与页脚；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
   - Windows `bin/dsh-remote-core.exe` 已重建并替换（停核心后复制，哈希与 `core/target/release` 一致），宿主重启后实测 `devices[].admin` 与 `POST /device-role` 生效；Linux x64 内核仍未重建，发版前必须补并复跑本快照全部命令。
   - 文档 431 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
@@ -62,6 +62,7 @@
 ## 待办
 
 - [ ] 写盘失败目前只对角色接口返回 503：`/revoke` 与配对仍静默吞掉状态写失败（既有行为），撤销写不进磁盘时重启会让设备复活。
+- [ ] 两个 DSH home 共用同一插件安装目录、且同时处于回退期时，仍会写同一份 `.runtime` 活动状态并互相覆盖；标记只过滤遗留文件，根治需按 home 指纹拆分文件名。
 - [ ] 内核产物：`bin/` 里已提交的 Windows 与 Linux 内核仍是本轮改动前的版本；带设备角色的新 Windows 内核只存在于工作树，Linux 尚未重建。双平台重建并提交前，干净检出运行 `npm test` 会因新增的真内核断言（`unknown-device`）变红，发布产物也会缺这条功能。
 - [ ] Linux 可执行位：`bin/dsh-remote-core-linux-x64` 在 git 中登记为 `100644`，而 `relay.js` 直接 spawn；需核实源码包解压后的可执行性并决定改 `100755` 或启动前 chmod。
 - [ ] 自动化配套：当前无本地 pre-commit 钩子与只读 CI；`package-lock.json` 未跟踪且内容陈旧；无 `.node-version`、lint/format 配置。补齐前需维护者确认范围。
