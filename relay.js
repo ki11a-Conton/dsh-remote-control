@@ -10,9 +10,10 @@
  *      webserver/entry-url event on newer ones. It is exposed to the core via
  *      a short-lived loopback HTTP callback protected by a secret.
  *   2. host routes registered on the DSH loopback web server: /status, /admin,
- *      /refresh, /revoke, /keep-awake, /doctor, /__remote_ui__/dirs and the
- *      authenticated config routes (/config, /config/apply, /access-code).
- *      Status responses get QR SVGs added here (qrcode).
+ *      /refresh, /revoke, /device-panel, /keep-awake, /doctor,
+ *      /__remote_ui__/dirs and the authenticated config routes (/config,
+ *      /config/apply, /access-code). Status responses get QR SVGs added here
+ *      (qrcode).
  *   3. core process controller: start/stop/restart the core serially with
  *      generation guards, and roll back opaque config bytes if a restart with
  *      newly written settings fails.
@@ -639,6 +640,11 @@ export function apply(ctx, rawConfig) {
         cancelPendingStart = null;
         resolve(ok);
       };
+      // A copied plugin loses the executable bit surprisingly often (unzip,
+      // Windows tooling); the bundled Linux core is spawned directly.
+      if (process.platform !== 'win32') {
+        try { fs.chmodSync(corePath, 0o755); } catch { /* best effort */ }
+      }
       try {
         const spec = coreSpawnSpec(corePath);
         child = spawn(spec.command, spec.args, {
@@ -1756,10 +1762,9 @@ export function apply(ctx, rawConfig) {
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/status`,
-    // DSH 0.3+ defaults unnamed routes to authenticated-only and additionally
-    // fences anonymous routes with its Host/Origin trust check. Older DSH
-    // ignores this unknown field. Our own gate is the loopback/cookie/CSRF
-    // checks below.
+    // DSH 0.3+ defaults unnamed routes to authenticated-only and fences
+    // anonymous routes with its Host/Origin trust check; older DSH ignores the
+    // field. Remote access is decided by the core's admin-path gate, not here.
     auth: 'anonymous',
     handler: guard(async (req, res) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -1787,6 +1792,8 @@ export function apply(ctx, rawConfig) {
       });
     }),
   }));
+  // These write routes only stop cross-site form posts. Whether a remote device
+  // may reach them at all is decided by the core's admin-path gate.
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/refresh`,
@@ -1813,6 +1820,30 @@ export function apply(ctx, rawConfig) {
         await waitForCore();
         const status = await coreJson('POST', '/revoke', JSON.stringify({ id }));
         sendJson(res, 200, await withQr(status));
+      }, RESTART_WAIT_TIMEOUT_MS);
+    }),
+  }));
+
+  hostDisposers.push(webServer.register({
+    kind: 'exact',
+    path: `${NS}/device-panel`,
+    auth: 'anonymous',
+    handler: requirePost(async (req, res) => {
+      let body;
+      try { body = JSON.parse((await readBody(req, MAX_BODY_BYTES)).toString('utf8') || '{}'); }
+      catch { sendJson(res, 400, { error: 'bad-json' }); return; }
+      const id = typeof body?.id === 'string' ? body.id : '';
+      if (!id) { sendJson(res, 400, { error: 'missing-id' }); return; }
+      if (typeof body?.panelAccess !== 'boolean') { sendJson(res, 400, { error: 'missing-panel-access' }); return; }
+      await withWriteLock(async () => {
+        await waitForCore();
+        // coreRequest keeps the core's 400/404/503 so the panel can explain a
+        // refusal instead of reporting the whole core as unavailable.
+        const r = await coreRequest('POST', '/device-panel', JSON.stringify({ id, panelAccess: body.panelAccess }));
+        let payload;
+        try { payload = JSON.parse(r.body); } catch { sendJson(res, 502, { error: 'bad-core-response' }); return; }
+        if (r.status >= 200 && r.status < 300) sendJson(res, r.status, await withQr(payload));
+        else sendJson(res, r.status, payload);
       }, RESTART_WAIT_TIMEOUT_MS);
     }),
   }));
@@ -1864,10 +1895,10 @@ export function apply(ctx, rawConfig) {
     }),
   }));
 
-  // Config routes live only under /__remote_control__/ (never /__remote_ui__/)
-  // and are never reachable through the core's remote listener. DSH 0.4
-  // requires an authenticated owner session; the handler gate below repeats
-  // method/origin/Host/CSRF checks for older DSH builds.
+  // Config routes live only under /__remote_control__/. A paired remote device
+  // with panel access reaches them through the core, which is the authority on
+  // who may; the gate below repeats method/CSRF/Host/Origin checks that DSH 0.4
+  // also owns.
   hostDisposers.push(webServer.register({
     kind: 'exact',
     path: `${NS}/config`,
