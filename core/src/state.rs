@@ -70,7 +70,8 @@ pub(crate) fn load_state_at(path: &Path) -> Option<State> {
 /// Merge two state files by device id and keep the pair token with the later
 /// expiry. Device facts follow `lastSeenAt`, but the role follows its own
 /// timestamp: whichever file recorded the role last wins, and an exact tie
-/// keeps the role only when both agree, so a stale file can never re-grant.
+/// keeps the role only when both agree, so a stale file cannot re-grant
+/// within this merge.
 pub(crate) fn merge_states(mut a: State, b: State) -> State {
     for device in b.devices {
         match a.devices.iter_mut().find(|d| d.id == device.id) {

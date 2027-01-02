@@ -78,7 +78,7 @@
 - 设备 Cookie 用 `HttpOnly`、`SameSite=Lax`、`Path=/`，同时带 `Max-Age` 与 `Expires`（兼容旧 Safari 重启后保留）；导航请求与 `/api/*` 响应会滑动续期；`lastSeenAt` 最多每 60 秒写一次。
 - 设备过期只在启动时按 `deviceMaxAgeDays` 清理；运行期调小有效期不会立即移除已有设备。
 - 设备角色：状态文件里的 `admin` 布尔值是唯一来源，旧记录缺字段即普通设备；`authenticate` 一次返回设备 id 与角色。远程 `/__remote_control__/*` 的放行只由内核判定，relay 不重复判别——内核代理把 Host/Origin 改写成上游值、连接来自回环，宿主侧的回环 / Host / Origin 门禁对代理请求恒真，不能当成本机判别器。
-- 角色持久化：每次改角色同时写 `adminUpdatedAt`；两份状态文件在合并时角色跟时间戳走、平手不授予，因此陈旧文件不能在合并路径上复活已撤销的管理员（规则见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)）。写状态失败时角色接口返回 `503 state-write-failed`（`applied: true`）：内存改动保留、撤销立即生效，但重启后会回到改动前的值。
+- 角色持久化：陈旧状态文件不得在合并路径上复活已撤销的管理员，写状态失败不得谎报成功；合并顺序、平手规则与 503 形态见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)。
 - 转发给上游的 Cookie 是请求自带的整条 Cookie 头（包含 `dsh_rc_device`）；该 Cookie 是插件自用，但实现会透传，安全分析不得假设它不离开内核。
 - 回传上游 `Set-Cookie` 时，`dsh-auth-*` 的 `SameSite=Strict` 改写为 `SameSite=Lax`，避免从其它 App 打开时在换票重定向链上丢 Cookie；CSRF 由内核的同源检查兜底。
 - 公网入口判定（`is_public_request`）：对端是回环且带 `X-Forwarded-For` 或 `CF-Connecting-IP`，或 Host 头命中已配置的公网入口主机名（大小写不敏感，只比较主机名、不比较端口，缺省或其他端口同样命中）。
@@ -103,7 +103,7 @@
 
 - 唯一生效配置：默认是 `$DSH_HOME`（或 `%USERPROFILE%\.dsh`）下的 `remote-control-config.json`；`$DSH_HOME` 对内核只读而回退目录可写时，首次启动把有效的 home 配置按字节复制为 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json` 并改用该副本。
 - 只读 home 的配置选择（`resolve_effective_config_path`）：回退目录已有配置则用它；否则 home 有效则按字节种入副本；home 缺失则在回退目录新建；home 无效则不复制，留在只读 home 上进安全模式以便修复原文件；home 原文件永不被修改。
-- 数据目录回退：home 写探测失败时依次尝试 `DSH_REMOTE_DATA_DIR/.runtime`、系统临时目录 `dsh-remote-control`；状态文件在两处按设备 id 合并（最近使用优先，配对 token 取过期较晚者）。
+- 数据目录回退：home 写探测失败时依次尝试 `DSH_REMOTE_DATA_DIR/.runtime`、系统临时目录 `dsh-remote-control`；状态文件在两处如何取舍见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)。
 - 面板、本机管理 API 与手改编辑同一份生效文件；状态接口的 `configPath` 是唯一权威路径。
 - 运行时快照 `RuntimeConfig { config, public_entries, active_revision, active_raw_bytes }` 一次整体替换（`install_runtime` 由 config 派生 public entries），请求只读快照，不会出现新配置配旧公网入口。
 - 启动只允许三类写：首次创建文件；`accessCodeEnabled=true` 且配置可写时为空访问码生成新的随机访问码；采纳只读 home 场景的 keep-awake 覆盖（仅可写时，采纳后删除覆盖文件）；已存在的有效文件不因其它理由重写，无效文件绝不触碰，端口回退绝不回写。
