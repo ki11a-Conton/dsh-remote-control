@@ -478,7 +478,7 @@ function createFailWrapper(realCorePath) {
   };
 }
 
-async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, noCache = false, rawConfig = null, recovery = false, recoveryBaseMs = null } = {}) {
+async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, noCache = false, rawConfig = null, recovery = false, recoveryBaseMs = null, recoveryStableMs = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-rc-config-api-'));
   if (legacy) fs.writeFileSync(path.join(home, 'mock-core-legacy'), '1');
   if (noCache) fs.writeFileSync(path.join(home, 'mock-core-no-cache'), '1');
@@ -498,6 +498,7 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
   // rebuild on and can shorten its backoff.
   const envOverrides = { DSH_REMOTE_CORE_RESTART_ATTEMPTS: recovery ? '5' : '0' };
   if (recovery && recoveryBaseMs !== null) envOverrides.DSH_REMOTE_CORE_RESTART_BASE_MS = String(recoveryBaseMs);
+  if (recovery && recoveryStableMs !== null) envOverrides.DSH_REMOTE_CORE_RESTART_STABLE_MS = String(recoveryStableMs);
   const envKeys = ['DSH_HOME', 'DSH_REMOTE_CORE', ...Object.keys(envOverrides)];
   const savedEnv = {};
   for (const key of envKeys) savedEnv[key] = process.env[key];
@@ -1860,6 +1861,84 @@ test('config API: a rebuild deferred by a config transaction is not dropped', { 
     assert.equal(recovered.coreSupervisor.recovering, false);
     assert.equal(recovered.coreSupervisor.exhausted, false);
     assert.equal(bootCount(h.home), 2, 'the initial boot plus the single deferred rebuild');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a request that spans several failed rebuilds gives up at the documented limit', { timeout: 90000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 2500 });
+  try {
+    fs.writeFileSync(path.join(h.home, 'mock-core-fail.json'), JSON.stringify({ mode: 'exit', count: 99 }));
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    await delay(300);
+    // One retry chain must not hand every barrier a fresh timeout: the request
+    // keeps a single budget of RESTART_WAIT_TIMEOUT_MS (10s) plus slack.
+    const started = Date.now();
+    const res = await request(h.hostPort, { path: `${NS}/status` });
+    const elapsed = Date.now() - started;
+    assert.equal(res.status, 503, res.body);
+    const body = JSON.parse(res.body);
+    assert.equal(body.error, 'core-restarting', res.body);
+    assert.ok(body.coreSupervisor, 'the restarting reply must carry the supervisor state');
+    assert.ok(elapsed <= 12000, `waited ${elapsed}ms, beyond the documented 10s limit`);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: the rebuild counters reset once the core stays up for the stability window', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20, recoveryStableMs: 300 });
+  try {
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    let recovered = null;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const res = await request(h.hostPort, { path: `${NS}/status` });
+      if (res.status === 200) {
+        const body = JSON.parse(res.body);
+        if (body.pid !== before.pid) { recovered = body; break; }
+      }
+      await delay(100);
+    }
+    assert.ok(recovered, 'the rebuild must bring the core back');
+    assert.ok(recovered.coreSupervisor.attempts >= 1, JSON.stringify(recovered.coreSupervisor));
+    await delay(700);
+    const settled = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    assert.equal(settled.coreSupervisor.attempts, 0, 'the stability window must clear the attempt counter');
+    assert.equal(settled.coreSupervisor.exhausted, false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: an exhausted budget survives while the core stays down', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20, recoveryStableMs: 300 });
+  try {
+    // Every attempt reaches ready and then dies, so without clearing the stable
+    // timer on exit the window would fire during the backoff and the budget
+    // would never exhaust.
+    fs.writeFileSync(path.join(h.home, 'mock-core-fail.json'), JSON.stringify({ mode: 'exit-after-ready', count: 99 }));
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    let exhausted = null;
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const res = await request(h.hostPort, { path: `${NS}/status` });
+      if (res.status === 503) {
+        const body = JSON.parse(res.body);
+        if (body.coreSupervisor && body.coreSupervisor.exhausted) { exhausted = body.coreSupervisor; break; }
+      }
+      await delay(100);
+    }
+    assert.ok(exhausted, 'the budget must exhaust when the core keeps dying inside the window');
+    assert.equal(exhausted.attempts, 5);
+    await delay(600);
+    const later = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    assert.equal(later.coreSupervisor.attempts, 5, 'a dead core must not look recovered');
+    assert.equal(later.coreSupervisor.exhausted, true);
   } finally {
     await h.cleanup();
   }
