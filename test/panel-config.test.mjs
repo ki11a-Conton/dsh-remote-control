@@ -3,8 +3,9 @@
  * through a tiny hook-aware React renderer, and drives /status, /config,
  * /config/apply, /access-code and /doctor against an in-memory mock server.
  * Covers skeleton/i18n, LAN/access states, pending & apply semantics, the
- * change-code modal, advanced editor (validation/confirm/conflict/readonly/
- * parse error), diagnostics, legacy degradation, and copy/injection safety.
+ * device card and its panel switch, the change-code modal, advanced editor
+ * (validation/confirm/conflict/readonly/parse error), diagnostics, legacy
+ * degradation, and copy/injection safety.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -177,7 +178,7 @@ function baseStatus() {
       { address: 'remote.example.test', kind: 'public', label: '自建服务器', url: 'https://remote.example.test/__remote_control__/pair#t=demo', qrSvg: '<svg viewBox="0 0 10 10"></svg>' },
       { address: '192.168.1.50', kind: 'lan', label: '局域网 · WLAN', url: 'http://192.168.1.50:18765/__remote_control__/pair#t=demo', qrSvg: '<svg viewBox="0 0 10 10"></svg>' },
     ],
-    devices: [{ id: 'd1', name: 'Phone · Browser', createdAt: isoAgo(432000000), lastSeenAt: isoAgo(3600000) }],
+    devices: [{ id: 'd1', name: 'Phone · Browser', createdAt: isoAgo(432000000), lastSeenAt: isoAgo(3600000), panelAccess: false }],
     issues: [], errors: [], warnings: [],
     tunnels: [{ name: 'main', configured: true, active: true, script: 'C:\\dsh-remote\\start-tunnel.ps1' }],
     configPath: 'C:\\Users\\demo\\.dsh\\remote-control-config.json',
@@ -256,7 +257,7 @@ function createHarness(opts = {}) {
       { id: 'pairing', code: 'pairing.ok', status: 'ok', params: { count: 1, accessCode: true } },
       { id: 'mystery', code: 'mystery.code', status: 'ok', params: {} },
     ],
-    doctorFail: false, handler: null, applyGate: null,
+    doctorFail: false, handler: null, applyGate: null, whoami: opts.whoami || null,
     rev: 1, appliedAccessCode: '123456', appliedLanAddress: '192.168.1.50', appliedDeviceMaxAge: 30, appliedAllowPublic: false,
   };
   const lang = opts.lang || 'zh-CN';
@@ -276,7 +277,7 @@ function createHarness(opts = {}) {
   const sandbox = {
     console, URL, Blob, AbortController, AbortSignal, document: doc,
     Date: ClockDate,
-    location: { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:3080' },
+    location: opts.location || { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:3080' },
     navigator: { language: lang, languages: [lang], clipboard: { writeText: async (v) => { if (clipboard.fail) throw new Error('denied'); clipboard.writes.push(v); } } },
     crypto: { getRandomValues(buf) { buf[0] = (codeDigit += 1) % 10; return buf; } },
     localStorage: { removeItem() {} },
@@ -299,6 +300,9 @@ function createHarness(opts = {}) {
   sandbox.window = sandbox; sandbox.globalThis = sandbox;
   sandbox.__ModuleLoader__ = { load(reg) { sandbox.__reg = reg; } };
   async function respond(pathName, method, body) {
+    if (pathName === '/whoami') {
+      return server.whoami ? resp(200, server.whoami) : resp(404, { ok: false, error: 'not-found' });
+    }
     if (pathName === '/status') return resp(200, server.status);
     if (pathName === '/doctor') {
       if (server.doctorFail) { server.doctorFail = false; return resp(500, { ok: false, error: { code: 'doctor-failed', message: 'boom' } }); }
@@ -354,17 +358,34 @@ function createHarness(opts = {}) {
       server.status.devices = (server.status.devices || []).filter((d) => d.id !== id);
       return resp(200, server.status);
     }
+    if (pathName === '/device-panel' && method === 'POST') {
+      const id = body && body.id;
+      server.status.devices = (server.status.devices || []).map((d) => (d.id === id ? { ...d, panelAccess: !!body.panelAccess } : d));
+      return resp(200, server.status);
+    }
     return resp(404, { error: { code: 'not-found' } });
   }
   vm.createContext(sandbox);
   vm.runInContext(clientSource, sandbox, { filename: 'client.js' });
   const plugin = sandbox.__reg.factory((id) => (id === 'react' ? mini.React : {}));
   let PanelComponent = null;
-  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; return desc; } } });
-  if (!PanelComponent) throw new Error('Panel was not registered');
+  let slotRegistrations = 0;
+  const slotNames = [];
+  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; slotRegistrations += 1; slotNames.push(desc.name); return desc; } } });
+  // A remote page registers the panel only after its whoami probe resolves.
+  const ready = (async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  })();
   return {
     server, requests, doc, clipboard, mini, clock,
-    mount: () => mini.mount(PanelComponent),
+    ready,
+    get panelComponent() { return PanelComponent; },
+    get slotRegistrations() { return slotRegistrations; },
+    get slotNames() { return slotNames.slice(); },
+    mount: () => {
+      if (!PanelComponent) throw new Error('Panel was not registered');
+      return mini.mount(PanelComponent);
+    },
     get tree() { return mini.getTree(); },
     settle: () => mini.settle(),
     render: () => mini.render(),
@@ -417,7 +438,7 @@ test('panel: five cards in order, LAN parent above access child, centered QR/cod
   const gets = h.requests.filter((r) => r.method === 'GET');
   assert.ok(gets.some((r) => r.path === '/config') && gets.every((r) => r.headers['x-dsh-remote-control'] === '1' && r.headers.accept === 'application/json'), 'GET config/status carry x-dsh-remote-control');
   assert.ok(txt.includes('远程控制')); assert.deepEqual(cardTitles(tree), ['连接入口', '局域网与访问码', '已配对设备', '电源', '文件']); assert.equal(cardTitles(tree).includes('高级与部署'), false);
-  assert.equal(text(byClass(tree, 'rc-foot')[0]), '此页面仅在本机可见。'); assert.equal(btn(byClass(tree, 'rc-foot')[0], '运行诊断'), null);
+  assert.equal(text(byClass(tree, 'rc-foot')[0]), '这是本机管理面板。'); assert.equal(btn(byClass(tree, 'rc-foot')[0], '运行诊断'), null);
   const scan = card(tree, '连接入口');
   assert.ok(text(byClass(scan, 'rc-hint-row')[0]).includes('用另一台设备扫码或打开链接，一次有效；刷新后旧二维码和链接失效；已配对设备不受影响。')); assert.ok(btn(byClass(scan, 'rc-hint-row')[0], '运行诊断'));
   assert.equal(byClass(scan, 'rc-entry-slot').length, 1); assert.equal(byClass(scan, 'rc-qr').length, 1);
@@ -440,7 +461,11 @@ test('panel: five cards in order, LAN parent above access child, centered QR/cod
   const changeBtn = byAria(lanCard, '更换访问码')[0];
   assert.ok(changeBtn); assert.equal(text(changeBtn), '更换访问码'); assert.equal(text(changeBtn).includes('…'), false, 'change-code button has no ellipsis');
   assert.equal(changeBtn.props.title, '更换访问码', 'title keeps the fuller modal wording in zh');
-  assert.ok(text(card(tree, '已配对设备')).includes('Phone · Browser'));
+  const deviceCard = card(tree, '已配对设备');
+  assert.ok(text(deviceCard).includes('Phone · Browser'));
+  const deviceHints = byClass(deviceCard, 'rc-hint');
+  assert.equal(deviceHints.length, 1, 'a non-empty device list carries exactly one hint');
+  assert.equal(text(deviceHints[0]), '开关只决定这台设备能否打开面板；不改变它在 DSH 里的会话与终端能力。', 'the hint explains what the switch does and does not change');
   // Description rows switch to the state-independent copy and are not live regions.
   assert.equal(text(byClass(lanRow, 'rc-row-desc')[0]), '开启后，局域网或 Tailscale 网络中的设备可以连接这台电脑。');
   assert.equal(text(byClass(accessRow, 'rc-row-desc')[0]), '开启后，局域网或 Tailscale 网络中的设备可凭此码登录。');
@@ -455,7 +480,7 @@ test('panel: five cards in order, LAN parent above access child, centered QR/cod
   assert.equal(text(en).includes('Run diagnosis'), false, 'diagnostics label is plural');
   assert.equal(byAria(en, 'Change code')[0].props.title, 'Change access code');
   assert.ok(text(en).includes('Use DSH on this computer from another device\'s browser.'));
-  assert.ok(text(en).includes('This page is only available on this computer.'));
+  assert.ok(text(en).includes('This is the management panel for this computer.'));
   assert.ok(text(byClass(en, 'rc-scan-hint')[0]).includes('Each code or link works once; refreshing voids the old code and link.'));
   assert.equal(/[\u4e00-\u9fff]/.test(text(en)), false, 'English UI must not contain CJK');
   h.doc.documentElement.lang = 'zh-CN';
@@ -1453,7 +1478,9 @@ test('panel: remove-device dialog is a warning modal with a danger button, notes
   tree = await h.settle();
   assert.equal(byClass(tree, 'rc-modal-fallback').length, 0);
   assert.equal(h.requests.filter((r) => r.path === '/revoke').length, 2);
-  assert.ok(text(card(tree, '已配对设备')).includes('还没有已配对设备。用另一台设备扫码，或输入上方访问码登录。'));
+  const emptyCard = card(tree, '已配对设备');
+  assert.ok(text(emptyCard).includes('还没有已配对设备。用另一台设备扫码，或输入上方访问码登录。'));
+  assert.equal(text(emptyCard).includes('开关只决定这台设备能否打开面板'), false, 'the panel-switch hint goes away with an empty device list');
   assert.ok(text(byClass(tree, 'rc-toast-fallback')[0] || { children: [] }).includes('已移除设备'));
   assert.equal(byId(tree, 'rc-remove-error'), null);
 });
@@ -1787,6 +1814,16 @@ test('panel i18n: zh/en DICT parity, placeholders, no unused/stale/emoji keys, l
     removeDesc: ['这台设备将需要重新配对才能连接；其他设备不受影响。', "This device will need to pair again to connect. Other devices aren't affected."],
     removeStillPair: ['移除只取消这台设备的配对：已打开的连接可能保留到断开，知道访问码的人仍可重新配对。', 'Removal unpairs this device only: open connections may stay active until they disconnect, and anyone with the access code can pair again.'],
     removeAlsoChange: ['如果设备丢失或不再可信，请同时更换访问码。', 'If the device is lost or no longer trusted, change the access code as well.'],
+    panelLabel: ['面板', 'Panel'],
+    panelToggleAria: ['允许「{name}」打开面板', 'Let {name} open the panel'],
+    panelOn: ['已开启面板', 'Panel on'],
+    panelOff: ['已关闭面板', 'Panel off'],
+    panelFailed: ['切换面板失败：{error}', "Couldn't switch the panel: {error}"],
+    panelUnsaved: ['已切换，但未能保存到状态文件；重启后会回到改动前的值，请检查磁盘或权限后重试。', 'Switched, but the state file could not be saved; a restart puts it back. Check disk and permissions, then retry.'],
+    devicePanelHint: ['开关只决定这台设备能否打开面板；不改变它在 DSH 里的会话与终端能力。', "The switch only decides whether this device can open the panel; it doesn't change its sessions or terminal in DSH."],
+    footRemotePanel: ['你可以在这台设备上使用面板。', 'You can use the panel from this device.'],
+    selfDevice: ['当前设备', 'This device'],
+    selfDeviceHint: ['这台设备的面板与配对请在本机管理面板里调整。', "Change this device's panel and pairing from the computer's panel."],
     changeDesc: ['新设备登录时需使用新的访问码；已配对设备不受影响。', 'New devices need the new access code to sign in; paired devices are unaffected.'],
     changeHint: ['仅支持 6 位数字；保存后旧码立即失效。', '6 digits only. Saving invalidates the old code right away.'],
     changePrefillNote: ['已填入当前访问码；请改成新的 6 位数字，或点「换一组」随机生成。', 'Your current code is filled in — change it to a new 6-digit code, or use Regenerate for a random one.'],
@@ -1914,6 +1951,13 @@ test('panel modal CSS: shell scrolling, danger selector, row status, transitions
   assert.equal(clientSource.includes('LAN · WLAN'), false);
   assert.equal(/same wi-fi/i.test(clientSource), false);
 });
+
+test('panel narrow CSS: the stacked hint row drops the scan hint flex basis', () => {
+  assert.ok(
+    /@container \(max-width: 400px\) \{[\s\S]{0,700}\.rc-scan-hint \{ flex: none; \}/.test(clientSource),
+    'a stacked hint row must not reserve a 280px height for the hint',
+  );
+});
 test('panel: confirm-path writes return focus to the triggering switch when the dialog closes', async () => {
   async function runCase(opts, label, title, expectedChecked) {
     const h = createHarness(opts);
@@ -2035,4 +2079,90 @@ test('panel: a stale endBusy timer never steals focus while a newer write is bus
   h.server.handler = null;
   for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
   await h.settle();
+});
+
+test('panel: a device with panel access mounts the panel, a plain paired device never does', async () => {
+  const remote = { protocol: 'https:', hostname: 'remote.example', host: 'remote.example' };
+  const allowed = createHarness({ location: remote, whoami: { ok: true, local: false, panelAccess: true, deviceId: 'd1' } });
+  await allowed.ready;
+  assert.ok(allowed.panelComponent, 'a device with panel access registers the panel');
+  assert.equal(allowed.requests.filter((r) => r.path === '/whoami').length, 1, 'one probe per page load');
+  assert.deepEqual(allowed.slotNames.sort(), ['plugins.bundle.config', 'settings.section'], 'both panel surfaces are registered once');
+  const tree = await allowed.mount();
+  assert.ok(text(tree).includes('你可以在这台设备上使用面板。'));
+  allowed.doc.documentElement.lang = 'en-US';
+  assert.ok(text(await allowed.render()).includes('You can use the panel from this device.'));
+  allowed.doc.documentElement.lang = 'zh-CN';
+
+  const user = createHarness({ location: remote, whoami: { ok: true, local: false, panelAccess: false, deviceId: 'd2' } });
+  await user.ready;
+  assert.equal(user.panelComponent, null, 'a plain paired device keeps the DSH page as rendered');
+  assert.equal(user.slotRegistrations, 0);
+  assert.ok(user.requests.every((r) => r.path !== '/status'), 'no panel means no status polling');
+
+  const unpaired = createHarness({ location: remote });
+  await unpaired.ready;
+  assert.equal(unpaired.panelComponent, null, 'a 404 probe registers nothing');
+  assert.equal(unpaired.slotRegistrations, 0);
+
+  const truthy = createHarness({ location: remote, whoami: { ok: true, local: false, panelAccess: 'true', deviceId: 'd3' } });
+  await truthy.ready;
+  assert.equal(truthy.panelComponent, null, 'only a real boolean panelAccess unlocks the panel');
+
+  const local = createHarness();
+  assert.ok(local.panelComponent, 'the local page registers synchronously');
+  assert.ok(local.requests.every((r) => r.path !== '/whoami'), 'the local page never probes whoami');
+});
+
+test('panel: a remote panel leaves its own device alone', async () => {
+  const remote = { protocol: 'https:', hostname: 'remote.example', host: 'remote.example' };
+  const h = createHarness({ location: remote, whoami: { ok: true, local: false, panelAccess: true, deviceId: 'd1' } });
+  h.server.status.devices.push({ id: 'd2', name: 'Tablet · Browser', createdAt: isoAgo(86400000), lastSeenAt: isoAgo(60000), panelAccess: false });
+  await h.ready;
+  const tree = await h.mount();
+  assert.ok(text(tree).includes('当前设备'), 'the device holding the panel is marked as such');
+  assert.equal(byAria(tree, '允许「Phone · Browser」打开面板').length, 0, 'its own panel switch is not offered');
+  assert.equal(byAria(tree, '移除 Phone · Browser').length, 0, 'it cannot unpair itself either');
+  assert.equal(byAria(tree, '允许「Tablet · Browser」打开面板').length, 1, 'other devices keep their switch');
+  assert.equal(byAria(tree, '移除 Tablet · Browser').length, 1);
+});
+
+test('panel: the device switch posts the new panel access and keeps the old one on refusal', async () => {
+  const h = createHarness();
+  const label = '允许「Phone · Browser」打开面板';
+  const posts = () => h.requests.filter((r) => r.path === '/device-panel').map((r) => r.body);
+  let sw = byAria(await h.mount(), label)[0];
+  assert.equal(sw.props['aria-checked'], 'false');
+
+  await h.click(sw);
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'true', 'the switch follows the returned status');
+  assert.ok(text(h.tree).includes('已开启面板'));
+
+  await h.click(sw);
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'false', 'the same switch also revokes');
+  assert.ok(text(h.tree).includes('已关闭面板'));
+  assert.deepEqual(posts(), [
+    { id: 'd1', panelAccess: true },
+    { id: 'd1', panelAccess: false },
+  ]);
+
+  h.server.handler = () => resp(404, { error: 'unknown-device' });
+  await h.click(sw);
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'false', 'a refused change does not flip the switch');
+  assert.ok(text(h.tree).includes('设备已不存在，请刷新列表。'));
+
+  h.server.handler = (record) => {
+    if (record.path === '/device-panel') return resp(503, { error: 'state-write-failed', applied: true });
+    if (record.path === '/status') {
+      h.server.status.devices = h.server.status.devices.map((d) => (d.id === 'd1' ? { ...d, panelAccess: true } : d));
+      return resp(200, h.server.status);
+    }
+    return undefined;
+  };
+  await h.click(byAria(h.tree, label)[0]);
+  assert.ok(text(h.tree).includes('未能保存到状态文件'), 'an unpersisted panel switch explains the restart risk');
+  assert.equal(byAria(h.tree, label)[0].props['aria-checked'], 'true', 'the switch follows the panel access the core now holds');
 });

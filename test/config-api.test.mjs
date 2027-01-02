@@ -6,6 +6,9 @@
  * mock core script written into the temp directory (DSH_REMOTE_CORE pointing
  * at a .mjs file); the old-kernel compatibility case uses the mock core's
  * legacy mode, not the shipped binary.
+ * Platform-specific kernel behavior is asserted per platform instead of
+ * skipped: keep-awake exists only on Windows (other platforms answer 501), and
+ * rejected-copy file modes are checked on Unix only.
  * No real DSH profile, config or state is touched.
  */
 import test from 'node:test';
@@ -561,7 +564,7 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
 test('config API: route declarations, gates, GET passthrough and status fields', { timeout: 60000 }, async () => {
   const h = await startHarness();
   try {
-    assert.equal(h.routes.length, 10);
+    assert.equal(h.routes.length, 11);
     for (const routePath of CONFIG_PATHS) {
       const route = h.routes.find((r) => r.path === routePath);
       assert.ok(route, `${routePath} should be registered`);
@@ -1575,13 +1578,43 @@ test('config API: real rebuilt core keep-awake with pending bind blocks stale ro
     let view = await getView();
     assert.equal(view.state, 'external-change');
 
+    const bytesBeforeAwake = fs.readFileSync(h.configPath);
     const awake = await request(h.hostPort, {
       method: 'POST',
       path: `${NS}/keep-awake`,
       headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
       body: JSON.stringify({ enabled: true }),
     });
+
+    // Keep-awake is a Windows-only Power Request. Where it is unsupported the
+    // kernel must refuse the toggle and leave the pending external edit alone;
+    // no keep-awake write can happen, so there is no cache hazard to guard.
+    if (process.platform !== 'win32') {
+      assert.equal(awake.status, 501, awake.body);
+      const refused = JSON.parse(awake.body);
+      assert.equal(refused.error, 'keep-awake-unsupported');
+      assert.equal(refused.detail, 'unsupported-platform');
+      assert.equal(refused.ok, undefined, 'a refused toggle must not report success');
+      assert.equal(refused.keepAwake.supported, false);
+      assert.equal(refused.keepAwake.enabled, false, 'a refused toggle must not claim the toggle is on');
+      assert.equal(refused.keepAwake.active, false, 'a refused toggle must not claim a live power request');
+      assert.deepEqual(fs.readFileSync(h.configPath), bytesBeforeAwake, 'a refused toggle must not write the config file');
+      const refusedDisk = JSON.parse(bytesBeforeAwake.toString('utf8')).config;
+      assert.equal(refusedDisk.keepAwake, false);
+      assert.deepEqual(refusedDisk.bind, ['0.0.0.0']);
+      view = await getView();
+      assert.equal(view.state, 'external-change');
+      assert.ok(view.pendingFields.includes('bind') || view.pendingFields.includes('lanAccess'));
+      assert.notEqual(view.activeRevision, view.revision, 'the pending external bind stays unapplied');
+      return;
+    }
+
     assert.equal(awake.status, 200, awake.body);
+    const awakeBody = JSON.parse(awake.body);
+    assert.equal(awakeBody.keepAwake.supported, true);
+    assert.equal(awakeBody.keepAwake.enabled, true);
+    assert.equal(awakeBody.keepAwake.active, true);
+    assert.equal(JSON.parse(fs.readFileSync(h.configPath, 'utf8')).config.keepAwake, true);
     view = await getView();
     assert.equal(view.state, 'external-change');
     assert.ok(view.pendingFields.includes('bind') || view.pendingFields.includes('lanAccess'));
