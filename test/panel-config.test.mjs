@@ -2120,4 +2120,16 @@ test('panel: the device switch posts the new role and keeps the old one on refus
   sw = byAria(h.tree, label)[0];
   assert.equal(sw.props['aria-checked'], 'false', 'a refused change does not flip the switch');
   assert.ok(text(h.tree).includes('设备已不存在，请刷新列表。'));
+
+  h.server.handler = (record) => {
+    if (record.path === '/device-role') return resp(503, { error: 'state-write-failed', applied: true });
+    if (record.path === '/status') {
+      h.server.status.devices = h.server.status.devices.map((d) => (d.id === 'd1' ? { ...d, admin: true } : d));
+      return resp(200, h.server.status);
+    }
+    return undefined;
+  };
+  await h.click(byAria(h.tree, label)[0]);
+  assert.ok(text(h.tree).includes('未能保存到状态文件'), 'an unwritten role explains the restart risk');
+  assert.equal(byAria(h.tree, label)[0].props['aria-checked'], 'true', 'the switch follows the role the core now holds');
 });

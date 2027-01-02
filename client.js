@@ -1373,6 +1373,7 @@ window.__ModuleLoader__.load({
         errBadRequest: '请求无效。',
         errUnknownDevice: '设备已不存在，请刷新列表。',
         errStateReadonly: '状态文件不可写，无法保存。',
+        adminRoleUnsaved: '已切换，但未能保存到状态文件；重启后会回到改动前的值，请检查磁盘或权限后重试。',
         errCoreRestarting: '远程服务正在重启，请稍后再试。',
         errWriteFailed: '无法写入配置文件。',
         errConfigMissing: '配置文件不存在。',
@@ -1736,6 +1737,7 @@ window.__ModuleLoader__.load({
         errBadRequest: 'The request was invalid.',
         errUnknownDevice: 'That device no longer exists. Refresh the list.',
         errStateReadonly: "The state file isn't writable.",
+        adminRoleUnsaved: 'Switched, but the state file could not be saved; a restart puts it back. Check disk and permissions, then retry.',
         errCoreRestarting: 'The remote service is restarting; try again in a moment.',
         errWriteFailed: 'Could not write the config file.',
         errConfigMissing: 'The config file is missing.',
@@ -3992,7 +3994,17 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
             showToast(tr(admin ? 'adminGranted' : 'adminRevoked'));
           }
         } catch (err) {
-          if (alive.current) showToast(tr('adminRoleFailed', { error: humanErrorFor(err, tr) }));
+          if (alive.current) {
+            if (err && err.code === 'state-write-failed') {
+              showToast(tr('adminRoleUnsaved'));
+              // The role already applies in the core; re-read so the switch
+              // shows what it now holds. pullStatus cannot be used here: it
+              // skips the commit while this write is still busy.
+              await refreshStatusQuiet();
+            } else {
+              showToast(tr('adminRoleFailed', { error: humanErrorFor(err, tr) }));
+            }
+          }
         } finally {
           if (busyRef.current === 'role') endBusy();
         }
