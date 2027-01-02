@@ -14,12 +14,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { DirError, MAX_ENTRIES, ancestryCrumbs, listDirectories, resolveTarget } from '../lib/dirs.js';
 
+// The mixed-case directory is created and asserted through one constant: the
+// listing must report the on-disk spelling, and the fixture must never address
+// it through a differently-cased path, which only resolves on a
+// case-insensitive filesystem (Windows) and fails with ENOENT elsewhere.
+const MIXED_CASE = 'Alpha';
+
 function makeTree() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-dirs-test-'));
   fs.mkdirSync(path.join(root, 'beta'));
-  fs.mkdirSync(path.join(root, 'Alpha'));
+  fs.mkdirSync(path.join(root, MIXED_CASE));
   fs.mkdirSync(path.join(root, '.secret'));
-  fs.mkdirSync(path.join(root, 'alpha', 'nested'));
+  fs.mkdirSync(path.join(root, MIXED_CASE, 'nested'));
   fs.writeFileSync(path.join(root, 'file.txt'), 'not a directory');
   try { fs.symlinkSync(path.join(root, 'beta'), path.join(root, 'link-to-beta'), 'dir'); } catch { /* symlinks may be unavailable */ }
   return root;
@@ -31,7 +37,7 @@ test('dirs: lists subdirectories name-sorted, flags hidden, omits files', async 
     const listing = await listDirectories(root, { platform: 'linux' });
     assert.equal(listing.path, root);
     const names = listing.entries.map((entry) => entry.name);
-    assert.ok(names.includes('Alpha'));
+    assert.ok(names.includes(MIXED_CASE));
     assert.ok(names.includes('beta'));
     assert.ok(names.includes('.secret'));
     assert.ok(!names.includes('file.txt'));
@@ -40,7 +46,10 @@ test('dirs: lists subdirectories name-sorted, flags hidden, omits files', async 
     assert.deepEqual(names, sorted);
     const hidden = listing.entries.find((entry) => entry.name === '.secret');
     assert.equal(hidden.hidden, true);
-    assert.equal(listing.entries.find((entry) => entry.name === 'Alpha').hidden, false);
+    const mixedCase = listing.entries.find((entry) => entry.name === MIXED_CASE);
+    assert.equal(mixedCase.hidden, false);
+    // The row's path comes from the real dirent name, not from the request.
+    assert.equal(mixedCase.path, path.join(root, MIXED_CASE));
     // Every row carries the absolute path a client may hand straight to workspace.create.
     for (const entry of listing.entries) assert.ok(path.isAbsolute(entry.path));
     assert.equal(listing.truncated, false);

@@ -345,6 +345,9 @@ function createHarness(options = {}) {
   const visualViewport = options.visualViewport ? createVisualViewport(options.visualViewport) : null;
 
   async function fetchMock(url, init = {}) {
+    if (String(url).endsWith('/__remote_control__/whoami')) {
+      return errorResponse(404, { ok: false, error: 'not-an-admin' });
+    }
     let body = null;
     try { body = typeof init.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
     const record = {

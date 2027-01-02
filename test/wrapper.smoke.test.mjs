@@ -173,6 +173,41 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     });
     assert.equal(revokeRes.status, 200);
 
+    // Device panel access: CSRF header, method guard, and the core's own 404
+    // comes back as 404 instead of being flattened into "core unavailable".
+    let panelRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-panel',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(panelRes.status, 403);
+    panelRes = await request(hostPort, { path: '/__remote_control__/device-panel' });
+    assert.equal(panelRes.status, 405);
+    panelRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-panel',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{}',
+    });
+    assert.equal(panelRes.status, 400);
+    panelRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-panel',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{"id":"x","panelAccess":"true"}',
+    });
+    assert.equal(panelRes.status, 400);
+    assert.equal(JSON.parse(panelRes.body).error, 'missing-panel-access', 'a non-boolean flag is refused by name');
+    panelRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-panel',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{"id":"missing","panelAccess":true}',
+    });
+    assert.equal(panelRes.status, 404);
+    assert.equal(JSON.parse(panelRes.body).error, 'unknown-device', 'the core refusal reaches the panel unchanged');
+
     // Directory listing for the phone picker: guarded by the CSRF header, and
     // it lists a real subdirectory of the temp DSH home we created.
     fs.mkdirSync(path.join(home, 'sample-workspace'));

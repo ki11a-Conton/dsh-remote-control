@@ -159,6 +159,11 @@ function startMockUpstream() {
       });
       return;
     }
+    if (url.pathname.startsWith('/__remote_control__/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ arrived: url.pathname }));
+      return;
+    }
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('not found');
   });
@@ -206,7 +211,7 @@ function startTicketServer() {
   });
 }
 
-test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guard', { timeout: 90000 }, async (t) => {
+test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, panel access, public guard', { timeout: 90000 }, async (t) => {
   const bin = corePath();
   if (!bin) {
     t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
@@ -429,6 +434,86 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.match(res.body, /Rust core mock DSH/);
     assert.ok(setCookies(res).some((c) => c.startsWith('dsh_rc_device=') && c.includes('Max-Age=')));
 
+    // The control plane stays closed until the device is granted panel access;
+    // whoami answers for any paired device so a phone can learn which it is.
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 404);
+    assert.equal(res.body, 'Not Found\n', 'core, not the upstream, answers before the panel grant');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/whoami',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).panelAccess, false);
+
+    // The upstream parser also treats a backslash as a separator, so a path that
+    // only looks outside the namespace here would land on a host route there.
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__\\status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 400, 'a backslash path is refused before it can be proxied');
+
+    const beforeGrant = JSON.parse((await admin('GET', '/status')).body);
+    res = await admin('POST', '/device-panel', JSON.stringify({ id: beforeGrant.devices[0].id, panelAccess: true }));
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).devices[0].panelAccess, true);
+
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).arrived, '/__remote_control__/status');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/whoami',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(JSON.parse(res.body).panelAccess, true);
+    assert.equal(JSON.parse(res.body).deviceId, beforeGrant.devices[0].id, 'whoami names the device it answers for');
+
+    // The panel hides a device's own row, but the control plane does not: the
+    // kernel forwards a panel change a device sends for itself instead of
+    // special-casing the caller, and hand-editing the state file works too.
+    res = await rawRequest(proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-panel',
+      host: publicHost,
+      headers: { cookie: jar, 'x-dsh-remote-control': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ id: beforeGrant.devices[0].id, panelAccess: false }),
+    });
+    assert.equal(res.status, 200, 'a device may still send a panel change for itself');
+    assert.equal(JSON.parse(res.body).arrived, '/__remote_control__/device-panel');
+
+    // Dot segments are collapsed by the upstream parser, so the core refuses
+    // them outright instead of letting them reach a host route.
+    res = await rawRequest(proxyPort, {
+      path: '/x/../__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 400);
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/%2e%2e/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 400, 'an encoded dot segment is refused too');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/admin',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 404, 'the local admin page stays out of the whitelist');
+
     // API proxy: Origin is rewritten to the upstream origin; Host too; ticket
     // is not present when the DSH cookie is already valid.
     res = await rawRequest(proxyPort, {
@@ -594,30 +679,213 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
   }
 });
 
-test('Rust core: state falls back to writable data dir when DSH home is unwritable', { timeout: 45000 }, async (t) => {
+test('Rust core: an unwritable DSH home falls back to a per-user private directory', { timeout: 60000 }, async (t) => {
   const bin = corePath();
   if (!bin) {
     t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
     return;
   }
   const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-fallback-'));
+  // A DSH home that is a regular file makes every path inside it unusable:
+  // ENOTDIR on Unix, not-found on Windows. Both must fall back instead of
+  // starting in safe mode with an "invalid config" complaint.
   const fakeHome = path.join(root, 'home-is-a-file');
   fs.writeFileSync(fakeHome, 'not a directory');
+  // The data directory is unusable as well, so the last resort is reached.
+  const fakeDataRoot = path.join(root, 'data-is-a-file');
+  fs.writeFileSync(fakeDataRoot, 'not a directory');
+  const tmpRoot = path.join(root, 'tmp');
+  fs.mkdirSync(tmpRoot, { recursive: true });
+  const localAppDataRoot = path.join(root, 'localappdata');
+  fs.mkdirSync(localAppDataRoot, { recursive: true });
+  // Windows falls back to the per-user application data directory, Unix to a
+  // per-user directory under the temp root, so the old shared temp directory
+  // is a candidate on neither platform.
+  const fallbackDir = process.platform === 'win32'
+    ? path.join(localAppDataRoot, 'dsh-remote-control')
+    : path.join(tmpRoot, `dsh-remote-control-${process.getuid()}`);
+  // Owner-only, so the kernel's trust check accepts the pre-created directory
+  // regardless of the host umask.
+  fs.mkdirSync(fallbackDir, { recursive: true, mode: 0o700 });
+  const fallbackState = path.join(fallbackDir, 'remote-control-state.json');
+  const sharedDir = path.join(tmpRoot, 'dsh-remote-control');
+  const sharedState = path.join(sharedDir, 'remote-control-state.json');
+  const now = new Date().toISOString();
+  fs.writeFileSync(path.join(fallbackDir, 'remote-control-config.json'), JSON.stringify({
+    version: 1,
+    updatedAt: now,
+    config: {
+      enabled: true,
+      port: 0,
+      bind: ['127.0.0.1'],
+      accessCodeEnabled: true,
+      accessCode: '246810',
+      pairTtlMinutes: 5,
+      deviceMaxAgeDays: 30,
+      logLevel: 'silent',
+      publicBaseUrl: '',
+      publicBaseUrls: [],
+      publicLabels: {},
+      allowPublicAccessCode: false,
+      tunnelScript: '',
+      tunnelPwsh: '',
+    },
+  }, null, 2));
+  // Anything found in the shared temp directory belongs to no one, on either
+  // platform: this record must never turn into a paired device with panel
+  // access, and the file must be left alone.
+  fs.mkdirSync(sharedDir, { recursive: true });
+  fs.writeFileSync(sharedState, JSON.stringify({
+    version: 1,
+    pairToken: '',
+    pairExpiresAt: 0,
+    revoked: {},
+    devices: [{
+      id: 'planted', tokenHash: 'hash', name: 'planted', userAgent: '',
+      createdAt: now, lastSeenAt: now, panelAccess: true, panelAccessUpdatedAt: 10,
+    }],
+  }));
+  const authHeaders = { 'x-dsh-core-secret': 'fallback-test-admin' };
+  const readStatus = async (port) => JSON.parse(
+    (await rawRequest(port, { path: '/status', headers: authHeaders })).body,
+  );
+  let stderr = '';
+  let child = null;
+  const startCore = () => {
+    child = spawn(bin, [], {
+      cwd: pluginDir,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        DSH_HOME: fakeHome,
+        DSH_REMOTE_DATA_DIR: fakeDataRoot,
+        DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
+        DSH_REMOTE_TICKET_URL: '',
+        DSH_REMOTE_TICKET_SECRET: '',
+        DSH_REMOTE_ADMIN_SECRET: 'fallback-test-admin',
+        DSH_REMOTE_PARENT_PID: String(process.pid),
+        TEMP: tmpRoot,
+        TMP: tmpRoot,
+        TMPDIR: tmpRoot,
+        LOCALAPPDATA: localAppDataRoot,
+      },
+    });
+    child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+    return new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`core not ready:\n${stderr}`)), 15000);
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (!out.includes('\n')) return;
+        clearTimeout(timer);
+        try { resolve(JSON.parse(out.slice(0, out.indexOf('\n')))); }
+        catch (err) { reject(err); }
+      });
+      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
+    });
+  };
+  try {
+    let ready = await startCore();
+    assert.ok(Number(ready.adminPort) > 0);
+    let current = await readStatus(ready.adminPort);
+    assert.equal(current.statePath, fallbackState, 'state belongs to the per-user private directory');
+    if (process.platform !== 'win32') {
+      assert.match(path.basename(path.dirname(current.statePath)), /^dsh-remote-control-\d+$/);
+    }
+    assert.notEqual(current.statePath, sharedState, 'never the shared temp directory');
+    assert.equal(current.devices.length, 0, 'a planted shared state file is not imported');
+    assert.equal(fs.existsSync(sharedState), true, 'nor is it deleted');
+
+    // Pairing must persist there, not in the DSH home.
+    const paired = await rawRequest(ready.proxyPort, {
+      method: 'POST',
+      path: '/__remote_control__/pair',
+      host: `127.0.0.1:${ready.proxyPort}`,
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'code=246810',
+    });
+    assert.equal(paired.status, 303, `local pairing should succeed:\n${stderr}`);
+    assert.ok(cookieValue(paired, 'dsh_rc_device').startsWith('dsh_rc_device='));
+    await delay(200);
+    let persisted = JSON.parse(fs.readFileSync(fallbackState, 'utf8'));
+    assert.equal(persisted.devices.length, 1);
+    const deviceId = persisted.devices[0].id;
+    assert.match(persisted.pairToken, /^[A-Za-z0-9_-]{43}$/);
+
+    // The same device must survive a restart while the home stays unwritable.
+    killCoreTree(child);
+    await delay(300);
+    ready = await startCore();
+    current = await readStatus(ready.adminPort);
+    assert.equal(current.statePath, fallbackState);
+    assert.equal(current.devices.length, 1, 'the paired device survives a restart');
+    assert.equal(current.devices[0].id, deviceId);
+    persisted = JSON.parse(fs.readFileSync(fallbackState, 'utf8'));
+    assert.equal(persisted.devices.length, 1);
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('FALLBACK TEST STDERR:\n' + stderr);
+    killCoreTree(child);
+    await delay(200);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('Rust core: a leftover fallback state is merged into a writable home', { timeout: 45000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
+    return;
+  }
+  const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-merge-'));
+  const home = path.join(root, 'home');
   const dataRoot = path.join(root, 'plugin-data');
-  fs.mkdirSync(dataRoot, { recursive: true });
+  const runtimeDir = path.join(dataRoot, '.runtime');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
+  const now = new Date().toISOString();
+  const config = {
+    version: 1,
+    updatedAt: now,
+    config: {
+      enabled: true, port: 0, bind: ['127.0.0.1'], accessCodeEnabled: false, accessCode: '',
+      pairTtlMinutes: 5, deviceMaxAgeDays: 30, logLevel: 'silent', publicBaseUrl: '', publicBaseUrls: [],
+      publicLabels: {}, allowPublicAccessCode: false, tunnelScript: '', tunnelPwsh: '',
+    },
+  };
+  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify(config, null, 2));
+  const device = (id, panelAccess, panelAccessUpdatedAt) => ({
+    id, tokenHash: 'hash', name: 'phone', userAgent: '',
+    createdAt: now, lastSeenAt: now, panelAccess, panelAccessUpdatedAt,
+  });
+  // A file an earlier version wrote: the panel keys were named admin*.
+  const legacyDevice = (id, admin, adminUpdatedAt) => ({
+    id, tokenHash: 'hash', name: 'phone', userAgent: '',
+    createdAt: now, lastSeenAt: now, admin, adminUpdatedAt,
+  });
+  const stateOf = (devices, revoked) => JSON.stringify({
+    version: 1, pairToken: '', pairExpiresAt: 0, devices, revoked: revoked || {},
+  });
+  const homeState = path.join(home, 'remote-control-state.json');
+  const leftover = path.join(runtimeDir, 'remote-control-state.json');
+  fs.writeFileSync(homeState, stateOf([device('d1', true, 1000), device('d2', false, 0)]));
+  fs.writeFileSync(leftover, stateOf([legacyDevice('d1', false, 2000)], { d2: Date.parse(now) + 1000 }));
   const child = spawn(bin, [], {
     cwd: pluginDir,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
-      DSH_HOME: fakeHome,
+      DSH_HOME: home,
       DSH_REMOTE_DATA_DIR: dataRoot,
       DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
       DSH_REMOTE_TICKET_URL: '',
       DSH_REMOTE_TICKET_SECRET: '',
-      DSH_REMOTE_ADMIN_SECRET: 'fallback-test-admin',
+      DSH_REMOTE_ADMIN_SECRET: 'merge-test-admin',
       DSH_REMOTE_PARENT_PID: String(process.pid),
+      TEMP: path.join(root, 'tmp'),
+      TMP: path.join(root, 'tmp'),
     },
   });
   let stderr = '';
@@ -636,32 +904,18 @@ test('Rust core: state falls back to writable data dir when DSH home is unwritab
       });
       child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
     });
-    assert.ok(Number(ready.adminPort) > 0);
-    const runtimeDir = path.join(dataRoot, '.runtime');
-    let filesReady = false;
-    for (let i = 0; i < 40 && !filesReady; i++) {
-      await delay(100);
-      filesReady = ['remote-control-state.json', 'remote-control-config.json', 'remote-control-url.txt']
-        .every((name) => fs.existsSync(path.join(runtimeDir, name)));
-    }
-    assert.equal(filesReady, true, `fallback files missing in ${runtimeDir}; stderr:\n${stderr}`);
-    // Pairing state must now be persisted even though the DSH home is read-only.
-    const authHeaders = { 'x-dsh-core-secret': 'fallback-test-admin' };
-    const before = JSON.parse((await rawRequest(ready.adminPort, { path: '/status', headers: authHeaders })).body);
-    assert.equal(before.statePath, path.join(runtimeDir, 'remote-control-state.json'));
-    const refresh = await rawRequest(ready.adminPort, {
-      method: 'POST',
-      path: '/refresh',
-      headers: { ...authHeaders, 'content-type': 'application/json' },
-      body: '{}',
-    });
-    assert.equal(refresh.status, 200);
-    await delay(200);
-    const persisted = JSON.parse(fs.readFileSync(path.join(runtimeDir, 'remote-control-state.json'), 'utf8'));
-    assert.match(persisted.pairToken, /^[A-Za-z0-9_-]{43}$/);
-    assert.equal(persisted.devices.length, 0);
+    const authHeaders = { 'x-dsh-core-secret': 'merge-test-admin' };
+    const status = JSON.parse((await rawRequest(ready.adminPort, { path: '/status', headers: authHeaders })).body);
+    assert.equal(status.statePath, homeState, 'the writable home is authoritative again');
+    assert.equal(status.devices.length, 1, 'the tombstoned device stays gone');
+    assert.equal(status.devices[0].id, 'd1');
+    assert.equal(status.devices[0].panelAccess, false, 'the later revoke outlives the stale grant');
+    assert.equal(fs.existsSync(leftover), false, 'the consumed fallback is removed');
+    const onDisk = JSON.parse(fs.readFileSync(homeState, 'utf8'));
+    assert.equal(onDisk.devices[0].panelAccess, false);
+    assert.equal('admin' in onDisk.devices[0], false, 'the rewrite emits only the new key');
   } finally {
-    if (process.env.DSH_SMOKE_DEBUG) console.error('FALLBACK TEST STDERR:\n' + stderr);
+    if (process.env.DSH_SMOKE_DEBUG) console.error('MERGE TEST STDERR:\n' + stderr);
     killCoreTree(child);
     await delay(200);
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
