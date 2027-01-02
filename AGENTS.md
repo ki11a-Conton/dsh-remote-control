@@ -27,11 +27,10 @@
 
 ## 验证快照
 
-- 2027-01-02，v3.7.5 设备面板访问（`panelAccess`，未发版，下一版本待定）：
-  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：148 passed / 0 failed（含旧状态文件只写 `admin` 键与新旧键并存时的读取、面板白名单与反斜杠/点段拒绝（`\status` 曾可绕过白名单，已修）、两文件合并取较新面板时间戳与平手规则、删除墓碑与跨 home 遗留过滤、状态目录与状态文件的来源信任（`cfg(unix)` 用例本机不执行，靠 `cargo check --target x86_64-unknown-linux-musl --all-targets` 保证编译）、旧共享临时目录在两平台都不进候选、符号链接 home 解析后判定、`DSH_HOME` 为普通文件时回退、写盘失败不报成功）。每一道门禁都做过「删掉即变红」的实测；用例只写 `random_b64url` 生成的临时目录，不碰真实 `<temp>/dsh-remote-control` 或 `~/.dsh`。
-  - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：106 项，106 passed / 0 failed / 0 skipped（含真内核 `whoami`、面板白名单放行、路径穿越拒绝、改面板开关与启动时合并遗留回退状态，面板开关交互、当前设备不自断与页脚；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
-  - Windows `bin/dsh-remote-core.exe` 已重建替换并在宿主上实测：`/status` 出 `devices[].panelAccess` 且不再有 `admin` 键，旧状态文件的 `admin:true` 经读别名迁移为 `panelAccess:true`，`POST /device-panel` 切换生效，旧路由 `/device-role` 返回 404。
-  - Linux `bin/dsh-remote-core-linux-x64` 由本机用 `x86_64-unknown-linux-musl` 交叉编译为静态 ELF（无 `PT_INTERP`）；维护者已在 Debian 12 上用该产物跑通主流程（配对、白名单、路径拒绝、宿主与迁移集成），本轮修掉了 3 处测试自身的大小写夹具问题、keep-awake 的平台断言，以及 `DSH_HOME` 为文件时的 ENOTDIR 语义。发版前仍需在 Linux 上复跑一次全量。
+- 2027-01-02，v3.7.6 设备面板访问与来源加固：
+  - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.6`。Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed（含面板白名单、反斜杠/点段拒绝、两文件角色合并、删除墓碑、目录/文件来源信任、旧共享临时目录排除、符号链接 home 与 ENOTDIR 回退）。
+  - 随包新内核下的显式 9 文件 Node 套件：Windows 106 tests / 105 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 106 passed / 0 failed / 0 skipped。含真内核 whoami、白名单、路径穿越、改面板开关、遗留回退、当前设备不自断与状态告警。
+  - 随包 Windows 与 Linux 内核重新构建；Linux 由 Debian 12 原生工具链生成（glibc ≥2.31），不再以 Windows 上交叉编译的 musl 产物发布，两个平台均直接启动核验版本。
   - 文档 435 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
 - 2026-12-31，v3.7.5 访问码弹窗预填修复：
   - Windows GNU 与 Debian 12 双平台重建，隔离启动 `ready=true`、`version=3.7.5`；Rust 各 110 passed / 0 failed。
@@ -65,7 +64,6 @@
 - [ ] 写盘失败目前只对面板接口（`/device-panel`）返回 503：`/revoke` 与配对仍静默吞掉状态写失败（既有行为），撤销写不进磁盘时重启会让设备复活。
 - [ ] 两个 DSH home 共用同一插件安装目录、且同时处于回退期时，仍会写同一份 `.runtime` 活动状态并互相覆盖；标记只过滤遗留文件，根治需按 home 指纹拆分文件名。
 - [ ] Windows 侧不解析 ACL：隔离依赖 `%LOCALAPPDATA%` 按用户划分（回退已从 `%TEMP%` 迁走）；祖先目录被并发替换的 TOCTOU 窗口仍在，叶文件已按句柄校验（Unix `O_NOFOLLOW` + fstat）。
-- [ ] Linux 内核只在 Windows 上交叉编译（`x86_64-unknown-linux-musl`，静态 ELF）；维护者已在 Debian 12 上跑通主流程，发版前需在 Linux 上复跑一次验证快照里的命令（含 `#[cfg(unix)]` 的状态目录信任用例）。
 - [ ] 自动化配套：当前无本地 pre-commit 钩子与只读 CI；`package-lock.json` 未跟踪且内容陈旧；无 `.node-version`、lint/format 配置。补齐前需维护者确认范围。
 - [ ] 大文件治理：按[拆分决策](.agents/notes/2026-12-30-large-files-modularity.md)暂不跨文件拆生产代码；新增或修改的函数保持 ≤50 行，触碰既有超限函数时原位提取子函数并补测试（例外：词典、CSS、模板数据字符串与必须源码自包含的兼容层函数）。
 
