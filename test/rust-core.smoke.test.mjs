@@ -159,6 +159,11 @@ function startMockUpstream() {
       });
       return;
     }
+    if (url.pathname.startsWith('/__remote_control__/')) {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ arrived: url.pathname }));
+      return;
+    }
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('not found');
   });
@@ -428,6 +433,57 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, admin, public guar
     assert.equal(res.status, 200);
     assert.match(res.body, /Rust core mock DSH/);
     assert.ok(setCookies(res).some((c) => c.startsWith('dsh_rc_device=') && c.includes('Max-Age=')));
+
+    // The control plane stays closed until the device is made an admin; whoami
+    // answers for any paired device so a phone can learn which it is.
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 404);
+    assert.equal(res.body, 'Not Found\n', 'core, not the upstream, answers before the role grant');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/whoami',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).admin, false);
+
+    const beforeRole = JSON.parse((await admin('GET', '/status')).body);
+    res = await admin('POST', '/device-role', JSON.stringify({ id: beforeRole.devices[0].id, admin: true }));
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).devices[0].admin, true);
+
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(JSON.parse(res.body).arrived, '/__remote_control__/status');
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/whoami',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(JSON.parse(res.body).admin, true);
+
+    // Dot segments are collapsed by the upstream parser, so the core refuses
+    // them outright instead of letting them reach a host route.
+    res = await rawRequest(proxyPort, {
+      path: '/x/../__remote_control__/status',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 400);
+    res = await rawRequest(proxyPort, {
+      path: '/__remote_control__/admin',
+      host: publicHost,
+      headers: { cookie: jar },
+    });
+    assert.equal(res.status, 404, 'the local admin page stays out of the whitelist');
 
     // API proxy: Origin is rewritten to the upstream origin; Host too; ticket
     // is not present when the DSH cookie is already valid.

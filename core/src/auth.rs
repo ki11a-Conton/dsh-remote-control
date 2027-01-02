@@ -74,7 +74,12 @@ pub(crate) fn lan_pair_url(app: &App, address: &str, token: &str) -> String {
     format!("http://{host}:{}{NS}/pair#t={token}", app.bound_port)
 }
 
-pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
+pub(crate) struct AuthDevice {
+    pub id: String,
+    pub admin: bool,
+}
+
+pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<AuthDevice> {
     let raw = parse_cookie_header(header_str(headers, "cookie"), DEVICE_COOKIE)?;
     let at = raw.find('.')?;
     if at == 0 || at + 1 >= raw.len() {
@@ -87,6 +92,7 @@ pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
     if !safe_equal(&hash_secret(secret), &state.devices[idx].token_hash) {
         return None;
     }
+    let admin = state.devices[idx].admin;
     let seen = parse_iso_ms(&state.devices[idx].last_seen_at)
         .or_else(|| parse_iso_ms(&state.devices[idx].created_at));
     let now = now_ms();
@@ -98,7 +104,7 @@ pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
     if changed {
         save_state_file(app, &state);
     }
-    Some(id)
+    Some(AuthDevice { id, admin })
 }
 
 pub(crate) fn rotate_pair_token_and_save(app: &App) {
@@ -117,6 +123,16 @@ pub(crate) fn revoke_device(app: &App, id: &str) {
     }
 }
 
+pub(crate) fn set_device_role(app: &App, id: &str, admin: bool) -> bool {
+    let mut state = app.state.lock().unwrap();
+    let Some(device) = state.devices.iter_mut().find(|d| d.id == id) else {
+        return false;
+    };
+    device.admin = admin;
+    save_state_file(app, &state);
+    true
+}
+
 pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> Response<BoxBodyType> {
     let ua = header_str(headers, "user-agent").chars().take(512).collect::<String>();
     let id = random_b64url(9);
@@ -129,6 +145,7 @@ pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> 
         user_agent: ua,
         created_at: now.clone(),
         last_seen_at: now,
+        admin: false,
     };
     {
         let mut state = app.state.lock().unwrap();
@@ -377,6 +394,7 @@ pub(crate) fn status_value(app: &App) -> Value {
                     "name": d.name,
                     "createdAt": d.created_at,
                     "lastSeenAt": d.last_seen_at,
+                    "admin": d.admin,
                 })
             })
             .collect();
@@ -539,6 +557,10 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
             }
             json_response(StatusCode::OK, &status_value(&app))
         }
+        (Method::POST, "/device-role") => match read_admin_body(req, MAX_PAIR_BODY).await {
+            Ok(bytes) => device_role_response(&app, &bytes),
+            Err(res) => res,
+        },
         (Method::POST, "/keep-awake") => {
             let (_parts, body) = req.into_parts();
             let bytes = match Limited::new(body, MAX_PAIR_BODY).collect().await {
@@ -568,7 +590,7 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
                 }
             }
         }
-        (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/keep-awake") => {
+        (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/device-role") | (_, "/keep-awake") => {
             json_response(StatusCode::METHOD_NOT_ALLOWED, &json!({"error": "method-not-allowed"}))
         }
         (_, "/config") | (_, "/config/apply") | (_, "/access-code") => {
@@ -589,6 +611,27 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
 
 fn pair_page_href() -> String {
     format!("{NS}/")
+}
+
+fn device_role_response(app: &App, bytes: &[u8]) -> Response<BoxBodyType> {
+    let value: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-id"}));
+    }
+    let Some(admin) = value.get("admin").and_then(|v| v.as_bool()) else {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-admin"}));
+    };
+    if app.invalid_mode {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "state-readonly"}));
+    }
+    {
+        let _guard = app.config_lock.lock().unwrap();
+        if !set_device_role(app, id, admin) {
+            return json_response(StatusCode::NOT_FOUND, &json!({"error": "unknown-device"}));
+        }
+    }
+    json_response(StatusCode::OK, &status_value(app))
 }
 
 pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: PairMessage, status: StatusCode) -> Response<BoxBodyType> {
@@ -723,13 +766,55 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
     complete_pairing(&app, &headers, &snap.config)
 }
 
-/// Unauthenticated route handling (pairing pages / 401). Returns None when the
-/// request is an authenticated proxy request and should continue.
+/// Control-plane paths a remote admin may reach. Everything else under the
+/// namespace stays local-only, so an unknown path can never widen access.
+const ADMIN_PATHS: &[&str] = &[
+    "access-code",
+    "config",
+    "config/apply",
+    "device-role",
+    "doctor",
+    "keep-awake",
+    "refresh",
+    "revoke",
+    "status",
+];
+
+fn panel_path_allowed(rest: &str, ws: bool, device: Option<&AuthDevice>) -> bool {
+    !ws && ADMIN_PATHS.contains(&rest) && matches!(device, Some(d) if d.admin)
+}
+
+/// The upstream URL parser collapses dot segments (raw, encoded or backslash
+/// form), so a path that reaches the namespace that way would skip the gate.
+fn is_traversal_path(path: &str) -> bool {
+    path.to_ascii_lowercase().contains("%2e")
+        || path.split(|c| c == '/' || c == '\\').any(|part| part == "." || part == "..")
+}
+
+fn whoami_response(method: &Method, device: Option<&AuthDevice>) -> Response<BoxBodyType> {
+    if *method != Method::GET && *method != Method::HEAD {
+        return text_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+    }
+    match device {
+        Some(device) => json_response(
+            StatusCode::OK,
+            &json!({"ok": true, "local": false, "admin": device.admin, "deviceId": device.id}),
+        ),
+        None => json_response(StatusCode::UNAUTHORIZED, &json!({"ok": false, "error": "pairing-required"})),
+    }
+}
+
+/// Single entry point for remote traffic: pair pages, the device whoami probe,
+/// the admin-only panel namespace, then the proxied DSH page.
 pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
     let lang = negotiate_lang(header_str(req.headers(), "accept-language"));
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());
+
+    if is_traversal_path(&path) {
+        return text_response(StatusCode::BAD_REQUEST, "Bad Request\n");
+    }
 
     if path == NS || path == format!("{NS}/") {
         if method != Method::GET && method != Method::HEAD {
@@ -756,12 +841,18 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
     if path == format!("{NS}/pair") {
         return handle_pair_route(req, peer, app).await;
     }
-    if path.starts_with(&format!("{NS}/")) {
-        return text_response(StatusCode::NOT_FOUND, "Not Found\n");
-    }
 
     let ws = is_websocket_upgrade(req.headers());
-    if authenticate(&app, req.headers()).is_none() {
+    let device = authenticate(&app, req.headers());
+    if let Some(rest) = path.strip_prefix(&format!("{NS}/")) {
+        if rest == "whoami" {
+            return whoami_response(&method, device.as_ref());
+        }
+        if !panel_path_allowed(rest, ws, device.as_ref()) {
+            return text_response(StatusCode::NOT_FOUND, "Not Found\n");
+        }
+    }
+    if device.is_none() {
         if ws {
             return text_response(StatusCode::UNAUTHORIZED, "Unauthorized\n");
         }
@@ -1160,5 +1251,82 @@ mod tests {
         assert!(!has_cjk(&en), "English locked page must not contain CJK: {en}");
         let zh = pair_page(&PairPageOptions { message, locked: true, ..Default::default() });
         assert!(zh.contains("尝试次数过多，请稍后再试。"));
+    }
+
+    fn device(id: &str, secret: &str, admin: bool) -> Device {
+        let now = iso_now();
+        Device {
+            id: id.to_string(),
+            token_hash: hash_secret(secret),
+            name: "phone".to_string(),
+            user_agent: String::new(),
+            created_at: now.clone(),
+            last_seen_at: now,
+            admin,
+        }
+    }
+
+    #[test]
+    fn panel_paths_require_admin_and_reject_websockets() {
+        let admin = AuthDevice { id: "a".to_string(), admin: true };
+        let user = AuthDevice { id: "u".to_string(), admin: false };
+        assert!(panel_path_allowed("status", false, Some(&admin)));
+        assert!(panel_path_allowed("config/apply", false, Some(&admin)));
+        for rest in ["admin", "pair", "whoami", "status/", ""] {
+            assert!(!panel_path_allowed(rest, false, Some(&admin)), "{rest}");
+        }
+        assert!(!panel_path_allowed("status", true, Some(&admin)));
+        assert!(!panel_path_allowed("status", false, Some(&user)));
+        assert!(!panel_path_allowed("status", false, None));
+    }
+
+    #[test]
+    fn traversal_paths_are_rejected_before_the_gate() {
+        assert!(is_traversal_path("/a/../__remote_control__/status"));
+        assert!(is_traversal_path("/a/%2e%2e/__remote_control__/status"));
+        assert!(is_traversal_path("/a/%2E/__remote_control__/status"));
+        assert!(is_traversal_path("\\..\\__remote_control__\\status"));
+        assert!(!is_traversal_path("/__remote_control__/status"));
+        assert!(!is_traversal_path("/api/echo"));
+    }
+
+    #[test]
+    fn authenticate_reports_the_admin_flag() {
+        let dir = temp_dir("auth-role");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("{DEVICE_COOKIE}=d1.secret")).unwrap(),
+        );
+        let auth = authenticate(&app, &headers).expect("paired device");
+        assert_eq!(auth.id, "d1");
+        assert!(auth.admin);
+
+        app.state.lock().unwrap().devices[0].admin = false;
+        assert!(!authenticate(&app, &headers).expect("paired device").admin);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_device_role_persists_and_projects_to_status() {
+        let dir = temp_dir("auth-set-role");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", false));
+        assert!(set_device_role(&app, "d1", true));
+        assert!(app.state.lock().unwrap().devices[0].admin);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&app.state_path).unwrap()).unwrap();
+        assert_eq!(saved["devices"][0]["admin"], true);
+        assert_eq!(status_value(&app)["devices"][0]["admin"], true);
+        assert!(!set_device_role(&app, "missing", true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn device_records_written_before_the_role_field_are_not_admin() {
+        let raw = r#"{"version":1,"pairToken":"","pairExpiresAt":0,"devices":[{"id":"d1","tokenHash":"h","name":"n","userAgent":"","createdAt":"2026-01-01T00:00:00.000Z","lastSeenAt":"2026-01-01T00:00:00.000Z"}]}"#;
+        let state: crate::config::State = serde_json::from_str(raw).unwrap();
+        assert!(!state.devices[0].admin);
     }
 }
