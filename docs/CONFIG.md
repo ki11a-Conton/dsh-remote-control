@@ -99,7 +99,7 @@
 - 方法：只有 `/__remote_control__/config` 同时支持 `GET` 与 `POST`；`/config/apply`、`/access-code`、`/device-role` 仅 `POST`；`/status`、`/admin`、`/doctor` 仅 `GET` / `HEAD`；`/refresh`、`/revoke`、`/keep-awake` 仅 `POST`。方法不符返回 405 与 `Allow` 头。
 - 请求头：`POST /__remote_control__/refresh`、`/revoke`、`/device-role`、`/keep-awake` 与 `POST /__remote_ui__/dirs` 需要 `x-dsh-remote-control: 1`（缺失返回 403）；`GET /__remote_control__/status`、`/admin`、`/doctor` 不要求该头。
 - 配置门禁：`/__remote_control__/config`（GET/POST）、`/config/apply`、`/access-code` 需要已登录的 DSH 会话（未登录或校验失败返回 401 / 403），并在 handler 内校验 `x-dsh-remote-control: 1`、回环对端、回环 `Host`（含 DSH 端口）与同源 `Origin` / `Sec-Fetch-Site`；写请求还要求 `Content-Type: application/json`（否则 415）。这些检查对内核代理请求恒真，远程可达性只由内核白名单决定（见「暴露范围」）。
-- 请求体上限：配置三路由 32 KiB，其它本机写路由 16 KiB；超限时配置三路由与 `/device-role` 返回 413 `payload-too-large`，`/revoke` 与 `/keep-awake` 仍返回 400 `bad-body`。
+- 请求体上限：配置三路由 32 KiB，其它本机写路由 16 KiB；超限时配置三路由返回 413 `payload-too-large`，其余本机写路由返回 400 `bad-json`。
 
 | 路径 | 方法 | 说明 |
 |---|---|---|
@@ -107,7 +107,7 @@
 | `/__remote_control__/status` | GET, HEAD | 机器可读状态（JSON）：运行状态、版本、端口、地址、设备、隧道状态、`configPath` 与 `statePath` 等（结构见下）。不要求 `x-dsh-remote-control`；非安全模式下配对 token 为空或过期时轮换并写状态文件。含访问码与一次性 token，注意保密。 |
 | `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码（完整状态）；需要 `x-dsh-remote-control: 1`。 |
 | `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要 `x-dsh-remote-control: 1`，返回完整状态。 |
-| `/__remote_control__/device-role` | POST | 设置设备角色，body 为 `{"id":"<设备 id>","admin":true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。请求体非 JSON 或字段缺失返回 400（`bad-json` / `missing-id` / `missing-admin`），超过 16 KiB 返回 413，未知 id 返回 404 `unknown-device`，安全模式返回 503 `state-readonly`。 |
+| `/__remote_control__/device-role` | POST | 设置设备角色，body 为 `{"id":"<设备 id>","admin":true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。请求体非 JSON 或字段缺失返回 400（`bad-json` / `missing-id` / `missing-admin`），未知 id 返回 404 `unknown-device`，安全模式返回 503 `state-readonly`。 |
 | `/__remote_control__/keep-awake` | POST | 切换「保持电脑唤醒」，body 为 `{"enabled": true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。非 Windows 仅「开启」返回 501 `keep-awake-unsupported`，「关闭」/ 重复关闭幂等成功；配置无效 422，其它 500。 |
 | `/__remote_control__/config` | GET | 个人配置视图 `ConfigView`（字段以代码 `config_view` 为准，含 `ok`、`apiVersion`、`pluginVersion`、`safeMode`、`configPath` / `writePath`、`backupPath`、`exists`、`writable`、`state`、`revision` / `activeRevision`、`mtimeMs`、`size`、`parseError`、`pendingFields`、`restartRequired` / `restartFields`、`warnings`、`values`（可编辑字段）、`readOnly`、`accessCode` 元数据（`configured` / `length` / `format`，不回显访问码）、`preservedUnknownKeys`、`upstreamSource` 等）。无副作用：不轮换 token、不写状态文件。需要已登录 DSH 会话 + 该头 + 同源 / 回环门禁。 |
 | `/__remote_control__/config` | POST | 保存面板可编辑字段，body 为 `{baseRevision, changes, confirm?}`；`changes` 仅允许 `lanAccess`、`port`、`accessCodeEnabled`、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`（`accessCode` 只能走 `/access-code`，`keepAwake` 只能走 `/keep-awake`，只读字段返回 400 `field-not-editable`）。返回 `{ok, changed, restartRequired, restarted, restartFields, liveApplied, config}`（`config` 为最新视图）；`lanAccess` / `port` 变化时由 relay 按需重启内核约 1 秒。需要已登录 DSH 会话 + 该头 + 同源 / 回环门禁。 |

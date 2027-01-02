@@ -45,7 +45,7 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 ### [src/auth.rs](src/auth.rs)
 - 职责：远程前门与本机 admin：配对 token/访问码登录（每 IP 失败计数与锁定）、设备 Cookie 认证与滑动续期、设备角色判定、DSH ticket 换取与缓存、`/__remote_control__/*` 路由分发、`/status` 视图、loopback admin API。
 - 关键函数：`handle_remote_request`（全部远程请求唯一入口）、`handle_pair_route`、`handle_admin`、`authenticate`（返回设备 id 与 `admin`）、`panel_path_allowed`、`whoami_response`、`complete_pairing`、`parse_pair_body`、`pair_page_response`、`rotate_pair_token_and_save`、`revoke_device`、`set_device_role`、`locked_until`/`record_pin_failure`/`pin_failure_message`、`fetch_ticket_blocking`/`get_ticket`/`with_ticket`、`status_value`、`describe_user_agent`、`pair_url_for`/`lan_pair_url`。
-- admin 路由：`GET /status`、`GET /config`、`POST /config`、`POST /config/apply`、`POST /access-code`、`POST /refresh`、`POST /revoke`、`POST /device-role`、`POST /keep-awake`；全部要求 `x-dsh-core-secret`。
+- admin 路由：`GET /status`、`GET /config`、`POST /config`、`POST /config/apply`、`POST /access-code`、`POST /refresh`、`POST /revoke`、`POST /device-role`、`POST /keep-awake`；全部要求 `x-dsh-core-secret`。请求体超限时 `/config`、`/config/apply`、`/access-code` 与 `/device-role` 返回 413，`/revoke` 与 `/keep-awake` 返回 400 `bad-body`。
 - 依赖 `config`、`request`、`pages`、`proxy`、`state`、`config_api`、`power` 与 `App.tunnels`（隧道状态）；被 `main::serve_listener` 依赖。
 - 内嵌 `tests` 模块：`status_value` 字段与派生值、端口回退、访问码可用性组合、过期 token 轮换、安全模式不写状态、问题列表、UA 名称与 PIN 文案本地化。
 - 改动影响：认证/配对/状态字段变化同步 [ARCHITECTURE.md](../docs/ARCHITECTURE.md) 与 [CONFIG.md](../docs/CONFIG.md)；必跑本模块测试、[rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs)、[wrapper.smoke.test.mjs](../test/wrapper.smoke.test.mjs)。
