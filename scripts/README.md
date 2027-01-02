@@ -39,6 +39,7 @@ node scripts/check-doc-links.mjs
 
 - 首次 Cargo 构建可能需要联网下载依赖；缓存就绪后的构建不依赖网络。
 - Windows 构建只产出 `bin/dsh-remote-core.exe`；Linux 构建产出 `bin/dsh-remote-core` 与 `bin/dsh-remote-core-linux-x64`。
+- 本机没有 Linux 时，可用 `cargo build --release --target x86_64-unknown-linux-musl`（链接器用 rust-lld）交叉产出静态 ELF 并复制为 `bin/dsh-remote-core-linux-x64`；该产物必须在真实 Linux 上实测一次才能发版。
 
 ## 脚本职责
 

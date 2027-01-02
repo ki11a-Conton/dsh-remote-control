@@ -107,7 +107,7 @@ if (remoteHead !== head) fail(`HEAD ${head.slice(0, 7)} is not pushed (origin/ma
 // ---- 2. both platform cores exist and are committed at HEAD ---------------
 const cores = [
   { label: 'Windows x64', file: 'bin/dsh-remote-core.exe', req: 'Windows 10/11 x64；隧道监督脚本需要 PowerShell 7' },
-  { label: 'Linux x64', file: 'bin/dsh-remote-core-linux-x64', req: 'Linux x86_64，glibc ≥ 2.31（Debian/Ubuntu 等；Alpine 等 musl 系需自行构建）' },
+  { label: 'Linux x64', file: 'bin/dsh-remote-core-linux-x64', req: 'Linux x86_64，静态链接（不依赖 glibc，Alpine 等 musl 系可直接运行）' },
 ];
 for (const c of cores) {
   if (!fs.existsSync(c.file)) fail(`missing ${c.file}`);
