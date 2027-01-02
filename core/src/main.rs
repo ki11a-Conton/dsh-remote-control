@@ -334,11 +334,18 @@ fn report_base_layer(home: &Path, paths: &paths::Paths) {
             "[core] no state directory is private to this user; state updates will not be saved ({})",
             home.display()
         ),
-        _ => eprintln!(
-            "[core] home {} is not writable; using data directory {} for state",
-            home.display(),
-            paths.base().display()
-        ),
+        _ => {
+            // A home this user can write still falls back when the plugin
+            // directory name is taken by a file or a link; calling that "not
+            // writable" sends the user hunting for a permission problem.
+            let base = paths::home_base(home);
+            let why = if base.exists() {
+                format!("{} is not a usable directory", base.display())
+            } else {
+                format!("home {} is not writable", home.display())
+            };
+            eprintln!("[core] {why}; using data directory {} for state", paths.base().display());
+        }
     }
 }
 
@@ -371,7 +378,12 @@ async fn main() {
     // Startup performs only first creation / empty-access-code generation /
     // override adoption (when writable), never a port fallback write-back and
     // never an overwrite of an invalid file.
-    let mut startup = config_store::load_startup_config(&config_path, &keep_awake_override_path, writable_initial);
+    let mut startup = config_store::load_startup_config(
+        &config_path,
+        &keep_awake_override_path,
+        &paths.backups(),
+        writable_initial,
+    );
     if let Some(pe) = &startup.parse_error {
         eprintln!("[core] config invalid (line {} column {}): {}", pe.line, pe.column, pe.message);
     }
@@ -618,6 +630,7 @@ async fn main() {
     let power = power::PowerManager::new(
         config_file_path.clone(),
         keep_awake_override_path.clone(),
+        paths.backups(),
         config.clone(),
     );
 
@@ -814,7 +827,12 @@ pub(crate) mod test_support {
         let revision = crate::config_store::revision_of(&active_bytes);
         let override_path = paths.keep_awake();
         let state_path = paths.state();
-        let power = power::PowerManager::for_app_test(config_path.clone(), override_path.clone(), config.clone());
+        let power = power::PowerManager::for_app_test(
+            config_path.clone(),
+            override_path.clone(),
+            paths.backups(),
+            config.clone(),
+        );
         let runtime = RuntimeConfig {
             config: config.clone(),
             public_entries: build_public_entries(&config),

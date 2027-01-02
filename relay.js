@@ -414,6 +414,9 @@ export function apply(ctx, rawConfig) {
   // parses, merges or constructs configuration JSON.
   let configFilePath = '';
   let configDisplayPath = '';
+  // The base's `backups/`, as the core reported it: derived copies belong there
+  // even when the config in effect is still the old home file.
+  let backupsDir = '';
   let lastAppliedBytes = null;
   let lastAppliedRevision = '';
   let observedActiveRevision = '';
@@ -1246,6 +1249,7 @@ export function apply(ctx, rawConfig) {
     if (ioPath) configFilePath = ioPath;
     if (typeof view.configPath === 'string' && view.configPath) configDisplayPath = view.configPath;
     else if (ioPath) configDisplayPath = ioPath;
+    if (typeof view.backupsPath === 'string' && view.backupsPath) backupsDir = view.backupsPath;
     if (typeof view.activeRevision === 'string' && SHA_REVISION_RE.test(view.activeRevision)) {
       observedActiveRevision = view.activeRevision;
     } else if (Object.hasOwn(view, 'activeRevision')) {
@@ -1385,7 +1389,9 @@ export function apply(ctx, rawConfig) {
     if (!configPath) return undefined;
     try {
       const bytes = await fs.promises.readFile(configPath);
-      const dir = path.join(path.dirname(configPath), 'backups');
+      // Older cores report no `backupsPath`; fall back to the config's own
+      // directory, which is the base whenever the migration ran.
+      const dir = backupsDir || path.join(path.dirname(configPath), 'backups');
       await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
       const stamp = formatStamp();
       for (let n = 1; n <= 20; n++) {

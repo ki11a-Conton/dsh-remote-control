@@ -1086,6 +1086,75 @@ test('Rust core: a pre-base install moves into the base without re-pairing', { t
   }
 });
 
+test('Rust core: a blocked migration keeps the old access code and writes nothing outside the base', { timeout: 60000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
+    return;
+  }
+  // A regular file sits where `<home>/remote-control` belongs, so the migration
+  // cannot run: the base is the writable data directory instead. The document in
+  // the home root is still what the user has, and starting must not replace it
+  // with a fresh access code.
+  const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-blocked-'));
+  const home = path.join(root, 'home');
+  const tmpRoot = path.join(root, 'tmp');
+  const localAppDataRoot = path.join(root, 'localappdata');
+  for (const dir of [home, tmpRoot, localAppDataRoot]) fs.mkdirSync(dir, { recursive: true });
+  const now = new Date().toISOString();
+  const legacyConfig = path.join(home, 'remote-control-config.json');
+  const legacyState = path.join(home, 'remote-control-state.json');
+  const configBytes = Buffer.from(JSON.stringify({
+    version: 1,
+    updatedAt: now,
+    config: {
+      enabled: true, port: 0, bind: ['127.0.0.1'], accessCodeEnabled: true, accessCode: '424242',
+      pairTtlMinutes: 5, deviceMaxAgeDays: 30, logLevel: 'silent', publicBaseUrl: '', publicBaseUrls: [],
+      publicLabels: {}, allowPublicAccessCode: false, tunnelScript: '', tunnelPwsh: '',
+    },
+  }, null, 2));
+  fs.writeFileSync(legacyConfig, configBytes);
+  fs.writeFileSync(legacyState, JSON.stringify({
+    version: 1, pairToken: '', pairExpiresAt: 0, revoked: {},
+    devices: [{
+      id: 'blocked-phone', tokenHash: 'hash', name: 'phone', userAgent: '',
+      createdAt: now, lastSeenAt: now, panelAccess: true, panelAccessUpdatedAt: Date.parse(now),
+    }],
+  }));
+  fs.writeFileSync(path.join(home, 'remote-control'), 'not a directory');
+  const dataDir = path.join(root, 'plugin-data');
+  const runtime = path.join(dataDir, '.runtime');
+  const secret = 'blocked-layout-admin';
+  const env = {
+    DSH_HOME: home,
+    DSH_REMOTE_DATA_DIR: dataDir,
+    DSH_REMOTE_ADMIN_SECRET: secret,
+    TEMP: tmpRoot, TMP: tmpRoot, TMPDIR: tmpRoot, LOCALAPPDATA: localAppDataRoot,
+  };
+  let core = null;
+  try {
+    core = startCore(bin, env);
+    const status = JSON.parse((await rawRequest((await core.ready).adminPort, {
+      path: '/status',
+      headers: { 'x-dsh-core-secret': secret },
+    })).body);
+    assert.equal(status.configPath, path.join(runtime, 'config.json'), 'the base in effect is the data directory');
+    assert.equal(status.statePath, path.join(runtime, 'state.json'));
+    assert.equal(status.accessCode, '424242', 'the old access code is still the one in effect');
+    assert.equal(status.devices.length, 1, 'the paired device is still there');
+    assert.equal(status.devices[0].id, 'blocked-phone');
+    assert.equal(status.devices[0].panelAccess, true);
+    assert.deepEqual(fs.readFileSync(legacyConfig), configBytes, 'the old document is left untouched');
+    assert.equal(fs.existsSync(path.join(home, 'backups')), false, 'no directory is derived beside it');
+    assert.equal(fs.existsSync(path.join(runtime, 'backups')), false, 'and nothing was copied that had no reason to be');
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('BLOCKED LAYOUT STDERR:\n' + (core ? core.stderr : ''));
+    if (core) killCoreTree(core.child);
+    await delay(200);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
 test('Rust core: tunnel supervisor starts as a child and dies with the core tree', { timeout: 45000 }, async (t) => {
   const bin = corePath();
   if (!bin) {

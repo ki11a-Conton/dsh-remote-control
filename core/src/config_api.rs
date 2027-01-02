@@ -733,7 +733,7 @@ pub(crate) fn post_config(app: &App, body: &[u8]) -> (StatusCode, Value) {
         return confirmation_required(missing);
     }
 
-    let result = match commit_patch(&app.config_path, base, &patches) {
+        let result = match commit_patch(&app.paths.backups(), &app.config_path, base, &patches) {
         Ok(r) => r,
         Err(e) => return store_error_response(app, e),
     };
@@ -873,11 +873,12 @@ pub(crate) fn post_config_apply(app: &App, body: &[u8]) -> (StatusCode, Value) {
     let needs_code = doc.config.access_code_enabled && doc.config.access_code.trim().is_empty();
     if writable && needs_code {
         let code = crate::config::random_digits6();
-        match commit_patch(
-            &app.config_path,
-            DocBase::Existing(doc.clone()),
-            &[("accessCode".to_string(), Value::String(code))],
-        ) {
+            match commit_patch(
+                &app.paths.backups(),
+                &app.config_path,
+                DocBase::Existing(doc.clone()),
+                &[("accessCode".to_string(), Value::String(code))],
+            ) {
             Ok(res) => {
                 new_revision = res.revision;
                 new_raw = res.raw_bytes;
@@ -886,7 +887,7 @@ pub(crate) fn post_config_apply(app: &App, body: &[u8]) -> (StatusCode, Value) {
             Err(e) => return store_error_response(app, e),
         }
     } else if writable {
-        match config_store::canonicalize_for_apply(&app.config_path, &doc) {
+        match config_store::canonicalize_for_apply(&app.paths.backups(), &app.config_path, &doc) {
             Ok(Some(res)) => {
                 new_revision = res.revision;
                 new_raw = res.raw_bytes;
@@ -1034,11 +1035,12 @@ pub(crate) fn post_access_code(app: &App, body: &[u8]) -> (StatusCode, Value) {
     if !missing.is_empty() {
         return confirmation_required(missing);
     }
-    let result = match commit_patch(
-        &app.config_path,
-        base,
-        &[("accessCode".to_string(), Value::String(new_code))],
-    ) {
+        let result = match commit_patch(
+            &app.paths.backups(),
+            &app.config_path,
+            base,
+            &[("accessCode".to_string(), Value::String(new_code))],
+        ) {
         Ok(r) => r,
         Err(e) => return store_error_response(app, e),
     };
@@ -1129,11 +1131,12 @@ pub(crate) fn persist_keep_awake(app: &App, want: bool) -> Result<(), String> {
                     }
                     return Ok(());
                 }
-                match commit_patch(
-                    &app.config_path,
-                    DocBase::Existing(doc),
-                    &[("keepAwake".to_string(), Value::Bool(want))],
-                ) {
+                    match commit_patch(
+                        &app.paths.backups(),
+                        &app.config_path,
+                        DocBase::Existing(doc),
+                        &[("keepAwake".to_string(), Value::Bool(want))],
+                    ) {
                     Ok(res) => {
                         let _ = std::fs::remove_file(&app.override_path);
                         app.keep_awake_override_active.store(false, Ordering::SeqCst);

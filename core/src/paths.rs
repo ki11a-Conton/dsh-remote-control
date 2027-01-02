@@ -107,17 +107,6 @@ pub(crate) fn legacy_home_state(home: &Path) -> PathBuf {
     home.join(LEGACY_STATE)
 }
 
-/// A base already resolves to a directory, so a config path is all its owner
-/// holds: the base of a file is the directory that file lives in — including
-/// the read-only home file a seed may come from.
-pub(crate) fn backups_of(config_path: &Path) -> PathBuf {
-    let base = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    backups_in(base)
-}
-
 /// One derived document in `backups/`. `stamp` is the raw text after the kind's
 /// prefix, so a name carried over from the old layout keeps its timestamp.
 fn derived_name(kind: Derived, stamp: &str, seq: u32) -> String {
@@ -381,6 +370,14 @@ impl Paths {
 
     pub(crate) fn url(&self) -> PathBuf {
         url_in(&self.base)
+    }
+
+    /// Rolling backups, corrupt copies and the migration snapshot. They always
+    /// belong to the base this run resolved, never to the directory of whatever
+    /// config file is in effect: a seed read from the old home file would
+    /// otherwise pull them back out of the base.
+    pub(crate) fn backups(&self) -> PathBuf {
+        backups_in(&self.base)
     }
 }
 

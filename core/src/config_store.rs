@@ -587,13 +587,12 @@ pub fn lan_access(config: &Config) -> &'static str {
 // backups / corrupt copies
 // ---------------------------------------------------------------------------
 
-/// Rolling backups of the config, oldest first. They live in the base's own
-/// `backups/` directory, so the rolling set never mixes with the documents the
-/// plugin reads at startup.
-pub fn list_backups(config_path: &Path) -> Vec<PathBuf> {
-    let dir = crate::paths::backups_of(config_path);
+/// Rolling backups of the config, oldest first. `dir` is the base's own
+/// `backups/`, so the rolling set never mixes with the documents the plugin
+/// reads at startup.
+pub fn list_backups(dir: &Path) -> Vec<PathBuf> {
     let mut found: Vec<(String, u32, PathBuf)> = Vec::new();
-    if let Ok(entries) = fs::read_dir(&dir) {
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             if let Some((stamp, seq)) = crate::paths::backup_stamp(&name) {
@@ -605,15 +604,14 @@ pub fn list_backups(config_path: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, _, p)| p).collect()
 }
 
-pub fn latest_backup(config_path: &Path) -> Option<PathBuf> {
-    list_backups(config_path).pop()
+pub fn latest_backup(dir: &Path) -> Option<PathBuf> {
+    list_backups(dir).pop()
 }
 
-fn write_backup(config_path: &Path, raw: &[u8]) -> std::io::Result<PathBuf> {
-    let dir = crate::paths::backups_of(config_path);
-    fs::create_dir_all(&dir)?;
+fn write_backup(dir: &Path, raw: &[u8]) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let target = dir.join(crate::paths::backup_name(&stamp, next_backup_seq(&dir, &stamp)));
+    let target = dir.join(crate::paths::backup_name(&stamp, next_backup_seq(dir, &stamp)));
     crate::config::write_atomic_bytes(&target, raw)?;
     Ok(target)
 }
@@ -635,8 +633,8 @@ fn next_backup_seq(dir: &Path, stamp: &str) -> u32 {
     highest.map_or(0, |h| h + 1)
 }
 
-fn prune_backups(config_path: &Path) {
-    let backups = list_backups(config_path);
+fn prune_backups(dir: &Path) {
+    let backups = list_backups(dir);
     if backups.len() > MAX_BACKUPS {
         for old in backups.iter().take(backups.len() - MAX_BACKUPS) {
             let _ = fs::remove_file(old);
@@ -645,24 +643,22 @@ fn prune_backups(config_path: &Path) {
 }
 
 /// Copy an unparseable config aside for the user. Never overwrites an existing
-/// copy, and takes the first candidate directory it may actually write in: the
-/// reference copy must not be lost just because the config itself sits in a
-/// read-only place.
-pub fn save_corrupt_copy(dirs: &[PathBuf], raw: &[u8]) -> Option<PathBuf> {
+/// copy. `dir` is the base's `backups/`: a config file in a read-only place
+/// still gets its reference copy, and one still sitting in the old home layout
+/// cannot drag the copy out of the base.
+pub fn save_corrupt_copy(dir: &Path, raw: &[u8]) -> Option<PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    for dir in dirs {
-        if !crate::paths::probe_writable_dir(dir) {
-            continue;
-        }
-        let mut seq = 0u32;
-        let mut target = dir.join(crate::paths::corrupt_name(&stamp, seq));
-        while target.exists() {
-            seq += 1;
-            target = dir.join(crate::paths::corrupt_name(&stamp, seq));
-        }
-        if crate::config::write_atomic_bytes(&target, raw).is_ok() {
-            return Some(target);
-        }
+    if !crate::paths::probe_writable_dir(dir) {
+        return None;
+    }
+    let mut seq = 0u32;
+    let mut target = dir.join(crate::paths::corrupt_name(&stamp, seq));
+    while target.exists() {
+        seq += 1;
+        target = dir.join(crate::paths::corrupt_name(&stamp, seq));
+    }
+    if crate::config::write_atomic_bytes(&target, raw).is_ok() {
+        return Some(target);
     }
     None
 }
@@ -702,10 +698,14 @@ pub fn resolve_effective_config_path(paths: &crate::paths::Paths, home: &Path) -
     // instead of minting a new document beside a perfectly good one.
     // The home's own base counts only when that directory is ours: a junction
     // planted at that name would hand the seed to whoever points it elsewhere.
-    let home_config =
-        crate::state::trusted_dir_nofollow(&crate::paths::home_base(&real_home)).then_some(home_config);
+    // A blocked migration is the ordinary case, though — the name is taken by a
+    // file, or the home is read-only, so nothing sits in the base at all. That
+    // is no reason to skip the document left in the home root: only a base that
+    // exists and is not ours is.
+    let base_seed = crate::state::trusted_dir_nofollow(&crate::paths::home_base(&real_home))
+        .then_some(home_config);
     let (source, kind) =
-        seed_source(home_config.as_deref(), &crate::paths::legacy_home_config(&real_home));
+        seed_source(base_seed.as_deref(), &crate::paths::legacy_home_config(&real_home));
     match kind {
         DiskKind::Valid(doc) => match create_new_file(&base_config, &doc.raw_bytes) {
             Ok(()) => base_config,
@@ -720,22 +720,21 @@ pub fn resolve_effective_config_path(paths: &crate::paths::Paths, home: &Path) -
 /// The document a fresh base may start from: the home's own base first, then
 /// the pre-base file left in the home root when that home could not be migrated.
 fn seed_source(home_config: Option<&Path>, legacy_config: &Path) -> (Option<PathBuf>, DiskKind) {
-    let Some(home_config) = home_config else {
-        return (None, DiskKind::Missing);
-    };
-    let (path, kind) = (home_config.to_path_buf(), read_disk(home_config).kind);
-    if !matches!(kind, DiskKind::Missing) {
-        return (Some(path), kind);
+    if let Some(home_config) = home_config {
+        let kind = read_disk(home_config).kind;
+        if !matches!(kind, DiskKind::Missing) {
+            return (Some(home_config.to_path_buf()), kind);
+        }
     }
     // The pre-layout document may sit in a directory this process does not own
     // outright, so it counts only as a plain file: a link could be repointed at
     // a document with an access code the attacker already knows.
     if !crate::paths::is_plain_file(legacy_config) {
-        return (Some(path), DiskKind::Missing);
+        return (None, DiskKind::Missing);
     }
     let legacy = read_disk(legacy_config).kind;
     if matches!(legacy, DiskKind::Missing) {
-        return (Some(path), DiskKind::Missing);
+        return (None, DiskKind::Missing);
     }
     (Some(legacy_config.to_path_buf()), legacy)
 }
@@ -863,7 +862,7 @@ pub fn config_view(app: &App) -> Value {
         // after the file is repaired to the defaults.
         restart_fields.push("enabled".to_string());
     }
-    let backup_path = latest_backup(&app.config_path).map(|p| p.to_string_lossy().to_string());
+      let backup_path = latest_backup(&app.paths.backups()).map(|p| p.to_string_lossy().to_string());
     let parse_error_value = match &parse_error {
         Some(pe) => json!({"line": pe.line, "column": pe.column, "message": pe.message}),
         None => Value::Null,
@@ -875,9 +874,10 @@ pub fn config_view(app: &App) -> Value {
         "apiVersion": 1,
         "pluginVersion": env!("CARGO_PKG_VERSION"),
         "safeMode": app.invalid_mode,
-        "configPath": app.config_path.to_string_lossy(),
-        "writePath": app.config_path.to_string_lossy(),
-        "backupPath": backup_path,
+          "configPath": app.config_path.to_string_lossy(),
+          "writePath": app.config_path.to_string_lossy(),
+          "backupPath": backup_path,
+          "backupsPath": app.paths.backups().to_string_lossy(),
         "exists": exists,
         "writable": writable,
         "state": state,
@@ -1088,6 +1088,7 @@ fn restore_original(path: &Path, old_raw: &[u8]) {
 /// changed the file since it was read, the transaction aborts with
 /// `StoreError::Conflict` and the newer disk content is left untouched.
 fn write_verified_with_backup(
+    backups: &Path,
     path: &Path,
     old_raw: &[u8],
     new_bytes: &[u8],
@@ -1107,7 +1108,7 @@ fn write_verified_with_backup(
         }
         Err(err) => return Err(map_io_error(err)),
     }
-    let backup_path = Some(write_backup(path, old_raw).map_err(map_io_error)?);
+    let backup_path = Some(write_backup(backups, old_raw).map_err(map_io_error)?);
     if let Err(err) = crate::config::write_atomic_bytes(path, new_bytes) {
         // The remove+rename fallback may have removed the target before
         // failing; put the original bytes back from the backup.
@@ -1127,7 +1128,7 @@ fn write_verified_with_backup(
         restore_original(path, old_raw);
         return Err(StoreError::WriteFailed("read-back verification failed".to_string()));
     }
-    prune_backups(path);
+    prune_backups(backups);
     Ok(CommitResult {
         changed: true,
         revision: revision_of(&readback),
@@ -1141,7 +1142,12 @@ fn write_verified_with_backup(
 /// produces no semantic change is a byte-idempotent no-op. A missing base
 /// rebuilds the file from `active_raw_bytes` without a backup, using atomic
 /// create-new so a concurrently recreated file is never overwritten.
-pub fn commit_patch(path: &Path, base: DocBase, patches: &[(String, Value)]) -> Result<CommitResult, StoreError> {
+pub fn commit_patch(
+    backups: &Path,
+    path: &Path,
+    base: DocBase,
+    patches: &[(String, Value)],
+) -> Result<CommitResult, StoreError> {
     let existed = matches!(base, DocBase::Existing(_));
     let base_doc = match &base {
         DocBase::Existing(doc) => doc.clone(),
@@ -1158,7 +1164,7 @@ pub fn commit_patch(path: &Path, base: DocBase, patches: &[(String, Value)]) -> 
         });
     }
     if existed {
-        write_verified_with_backup(path, &base_doc.raw_bytes, &built.bytes, built.config)
+        write_verified_with_backup(backups, path, &base_doc.raw_bytes, &built.bytes, built.config)
     } else {
         create_new_file(path, &built.bytes).map_err(|err| map_create_error(path, err))?;
         let readback = fs::read(path).map_err(map_io_error)?;
@@ -1178,7 +1184,11 @@ pub fn commit_patch(path: &Path, base: DocBase, patches: &[(String, Value)]) -> 
 /// First explicit apply of a legacy flat / aliased / BOM document wraps it
 /// into the canonical nested form (backup kept). Returns `None` when the file
 /// is already canonical and untouched.
-pub fn canonicalize_for_apply(path: &Path, doc: &Doc) -> Result<Option<CommitResult>, StoreError> {
+pub fn canonicalize_for_apply(
+    backups: &Path,
+    path: &Path,
+    doc: &Doc,
+) -> Result<Option<CommitResult>, StoreError> {
     if doc.nested && !doc.had_alias && !doc.had_bom {
         return Ok(None);
     }
@@ -1186,7 +1196,7 @@ pub fn canonicalize_for_apply(path: &Path, doc: &Doc) -> Result<Option<CommitRes
     if built.bytes == doc.raw_bytes {
         return Ok(None);
     }
-    write_verified_with_backup(path, &doc.raw_bytes, &built.bytes, built.config).map(Some)
+    write_verified_with_backup(backups, path, &doc.raw_bytes, &built.bytes, built.config).map(Some)
 }
 
 // ---------------------------------------------------------------------------
@@ -1225,9 +1235,15 @@ where
     }
 }
 
-pub fn persist_keep_awake_standalone(path: &Path, override_path: &Path, enabled: bool) -> Result<(), StoreError> {
+pub fn persist_keep_awake_standalone(
+    backups: &Path,
+    path: &Path,
+    override_path: &Path,
+    enabled: bool,
+) -> Result<(), StoreError> {
     let mut commit = |path: &Path, doc: Doc, want: bool| {
         commit_patch(
+            backups,
             path,
             DocBase::Existing(doc),
             &[("keepAwake".to_string(), Value::Bool(want))],
@@ -1319,7 +1335,12 @@ impl StartupConfig {
 /// write that races an external edit re-reads the newest bytes and retries, or
 /// skips the write. An invalid file is never touched (admin-only safe mode
 /// with a corrupt copy).
-pub fn load_startup_config(config_path: &Path, override_path: &Path, writable: bool) -> StartupConfig {
+pub fn load_startup_config(
+    config_path: &Path,
+    override_path: &Path,
+    backups: &Path,
+    writable: bool,
+) -> StartupConfig {
     let disk = read_disk(config_path);
     let override_value = crate::config::read_keep_awake_override(override_path);
     let override_active_after = |path: &Path| crate::config::read_keep_awake_override(path).is_some();
@@ -1365,7 +1386,7 @@ pub fn load_startup_config(config_path: &Path, override_path: &Path, writable: b
                         warnings,
                     );
                 }
-                match commit_patch(config_path, DocBase::Existing(doc.clone()), &patches) {
+                    match commit_patch(backups, config_path, DocBase::Existing(doc.clone()), &patches) {
                     Ok(res) => {
                         if adopt_override {
                             let _ = fs::remove_file(override_path);
@@ -1480,16 +1501,13 @@ pub fn load_startup_config(config_path: &Path, override_path: &Path, writable: b
             let config = Config::default().normalize();
             let bytes = first_document_bytes(&config);
             let revision = revision_of(&bytes);
-            let base_dir = override_path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .or_else(|| config_path.parent().filter(|p| !p.as_os_str().is_empty()))
-                .unwrap_or_else(|| Path::new("."));
-            let candidate_dirs = [crate::paths::backups_of(config_path), crate::paths::backups_in(base_dir)];
+            // The reference copy lands in the resolved base and nowhere else: a
+            // config path still pointing at the old home file must not decide
+            // where this run writes.
             let corrupt_copy = disk
                 .raw
                 .as_ref()
-                .and_then(|raw| save_corrupt_copy(&candidate_dirs, raw));
+                .and_then(|raw| save_corrupt_copy(backups, raw));
             warnings.push("config-invalid".to_string());
             if corrupt_copy.is_some() {
                 warnings.push("corrupt-copy-saved".to_string());
