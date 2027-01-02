@@ -352,7 +352,7 @@ async fn main() {
     // only while the home is unwritable; otherwise a revoke written to the
     // fallback would be ignored once the home becomes writable again.
     let leftovers = state_candidates(&home, &state_path);
-    let home_tag = home.to_string_lossy().to_string();
+    let home_tag = state_home_tag(&home);
     let (mut state, consumed) = load_merged_state(&state_path, &leftovers, &home_tag);
     let mut state_dirty = (data_dir != home || !consumed.is_empty()) && !invalid_mode;
     if state.home != home_tag {

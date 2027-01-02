@@ -80,6 +80,21 @@ pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Stable owner marker for a home directory: canonical when possible, without a
+/// trailing separator, case-folded on Windows. A different spelling of the same
+/// home must never make our own leftovers look foreign.
+pub(crate) fn state_home_tag(home: &Path) -> String {
+    let canonical = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    let mut text = canonical.to_string_lossy().to_string();
+    while text.len() > 1 && (text.ends_with('/') || text.ends_with('\\')) {
+        text.pop();
+    }
+    if cfg!(windows) {
+        text = text.to_lowercase();
+    }
+    text
+}
+
 /// Fold leftover state files into the active one and report which were
 /// consumed, so the caller can rewrite the authoritative file and drop them.
 pub(crate) fn load_merged_state(active: &Path, leftovers: &[PathBuf], current_home: &str) -> (State, Vec<PathBuf>) {
@@ -413,5 +428,13 @@ mod tests {
         assert!(consumed.is_empty(), "another home's file is not ours to consume");
         assert!(foreign.exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_home_tag_ignores_a_trailing_separator() {
+        assert_eq!(
+            state_home_tag(Path::new("/tmp/dsh-home/")),
+            state_home_tag(Path::new("/tmp/dsh-home"))
+        );
     }
 }
