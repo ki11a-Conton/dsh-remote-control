@@ -64,6 +64,9 @@
 - 访问码：6 位数字；同一客户端 IP 在 10 分钟窗口内累计 5 次错误则锁定 10 分钟（不影响一次性二维码 / 链接）。失败计数仅保存在内核内存、仅用于访问码路径；配对 POST token 成功或输入正确访问码会清除该 IP 计数，旧式 `GET ?t=` 配对不清计数。
 - 请求体上限：128 MiB（内存中完整缓冲，响应体流式透传）。
 - 默认访问端口 18765；示例 SSH 隧道远端端口 18766。
+- 内核重建：基础退避 1 秒、逐次翻倍、上限 30 秒、默认预算 5 次；内核稳定运行 60 秒后预算归零，人工恢复成功也归零。
+- 重建等待：请求最多等 `RESTART_WAIT_TIMEOUT_MS`（10 秒）才返回 `503 core-restarting` 与 `retry-after: 1`。
+- 重建策略覆盖：环境变量 `DSH_REMOTE_CORE_RESTART_BASE_MS` 覆盖基础退避（低于 20 或非数值视为未设置，回退默认 1000 毫秒），`DSH_REMOTE_CORE_RESTART_ATTEMPTS` 覆盖预算（`0` 关闭自动重建，仅用于测试与排障）。
 - 设备 secret 只以 SHA-256 哈希形式保存（配置与状态文件中都没有明文 secret）。
 - 面板访问：`panelAccess` 默认 `false`；为 `true` 的设备可使用远程管理面板（控制面接口），与它在 DSH 里的会话、终端能力无关。本机（回环直连 DSH 端口）不写入设备表，也不受该字段影响，始终有面板，因此不存在把全部面板都收回的死锁。
 
@@ -121,11 +124,12 @@
 
 ### `status` 返回结构
 
-- 顶层字段：`version`、`running`、`enabled`、`upstream` / `upstreamSource`、`port` / `requestedPort` / `effectivePort` / `portFallback`、`lanAccess`、`deviceMaxAgeDays`、`pairExpiresAt`、`accessCodeEnabled`、`accessCode`（仅访问码登录启用时非空）、`accessCodeUsable`、`accessCodePublic`、`allowPublicAccessCode`、`addresses`、`devices`、`warnings` / `errors` / `issues`、`configState`、`configPath`、`statePath`、`adminPath`、`qrDiagnostic`、`tunnel`、`tunnels`、`keepAwake`。
+- 顶层字段：`version`、`running`、`enabled`、`upstream` / `upstreamSource`、`port` / `requestedPort` / `effectivePort` / `portFallback`、`lanAccess`、`deviceMaxAgeDays`、`pairExpiresAt`、`accessCodeEnabled`、`accessCode`（仅访问码登录启用时非空）、`accessCodeUsable`、`accessCodePublic`、`allowPublicAccessCode`、`addresses`、`devices`、`warnings` / `errors` / `issues`、`configState`、`configPath`、`statePath`、`adminPath`、`qrDiagnostic`、`tunnel`、`tunnels`、`keepAwake`、`coreSupervisor`。
 - `addresses[]`：每项 `{address, kind, label, url, qrSvg}`；`kind` 为 `public` / `lan` / `tailscale`，relay 用 `qrcode` 为每个入口生成 `qrSvg`。
 - `devices[]`：每项 `{id, name, createdAt, lastSeenAt, panelAccess}`；`panelAccess` 表示该设备可使用远程管理面板，默认 `false`；不含 token 哈希与 secret。
 - `tunnel`：首条隧道监督状态（主通道 `tunnelScript` 优先；未配置主通道而配置了 `tunnels[]` 时反映第一条额外隧道），字段含 `configured` / `managed` / `active` / `pid` / `parentPid` / `spawnCount` / `lastExit` / `lastError` 等；`tunnels` 按同样格式列出所有通道（含 `name`）。`active: true` 只表示监督脚本进程存活，不代表隧道已连通；Tailscale Funnel 或 Cloudflare Token 服务不由插件托管，`tunnel` 不反映它们的状态（未配置其它隧道时为 `false` 属正常）。
 - `keepAwake`：`supported`（平台是否支持）、`enabled`（已保存的开关）、`active`（内核已成功申请且尚未释放电源请求；系统可能因电池或用户主动睡眠提前撤销，不代表当前一定生效）、`error`、`acLine`（`ac` / `dc` / `unknown`）。
+- `coreSupervisor`：`restarts`（累计自动重建次数）、`attempts`（当前连续重建尝试数；内核稳定运行 60 秒后或人工恢复成功后归零）、`recovering`（是否已排期重建或正在重建）、`nextRestartInMs`（距下一次尝试的毫秒数，0 表示未排期）、`exhausted`（预算耗尽，需人工恢复）、`lastExit`（`{code, signal, at, stderr}`：`stderr` 是退出那一刻的最后 5 行内核 stderr，重建成功也不会丢）与 `lastStderr`（当前这一代内核的最近 5 行，重建后清空）；同一字段也出现在 `/status` 的 `503 core-restarting` 与 `503 rust-core-unavailable` 响应体里。
 - `configState`：`state`（`in-sync` / `external-change` / `invalid` / `missing`）、`pendingFields`、`revision`、`mtimeMs`、`parseError`、`writable`、`safeMode`；只含状态摘要，不含配置值。
 
 ### `doctor` 返回结构

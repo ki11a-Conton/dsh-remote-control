@@ -27,6 +27,10 @@
 
 ## 验证快照
 
+- 2027-01-02，内核意外退出后自动重建（独立分支 `fix-core-auto-restart`）：
+  - `npm test`：114 项，110 passed / 0 failed / 4 skipped（跳过的是可选真内核配置 API 用例）；`test/config-api.test.mjs` 单项 21 项 17 passed，含 8 个新增自愈用例（自动重建、预算耗尽可见、重建窗口内请求等待、dispose 取消排期、手动 apply 只启一代内核、就绪后秒退持续重试、人工恢复清空预算、配置事务期间延迟的重建不丢）。
+  - 缺陷与修复：`relay.js` 的子进程退出回调原先只记 `coreFailed`，内核退出后公网入口一直 502 且没有自动恢复；现按指数退避重建内核并熔断，窗口内 relay 的 `__remote_control__` 路由仍返回 `503 core-restarting`（公网页面入口在内核重新监听前表现为 502）。
+  - `node --check relay.js`、`node --check test/config-api.test.mjs`、`git diff --check` 通过；`node scripts/check-doc-links.mjs` 通过。
 - 2027-01-02，v3.7.6 设备面板访问与来源加固：
   - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.6`。Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed（含面板白名单、反斜杠/点段拒绝、两文件角色合并、删除墓碑、目录/文件来源信任、旧共享临时目录排除、符号链接 home 与 ENOTDIR 回退）。
   - 随包新内核下的显式 9 文件 Node 套件：Windows 106 tests / 105 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 106 passed / 0 failed / 0 skipped。含真内核 whoami、白名单、路径穿越、改面板开关、遗留回退、当前设备不自断与状态告警。

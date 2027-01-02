@@ -58,6 +58,11 @@
 - 退出回收：插件 `dispose` 杀内核进程树（Windows `taskkill /T /F`，Unix 先杀进程组再杀进程）；Unix 下内核自成进程组。
 - 父进程看护：内核用 `DSH_REMOTE_PARENT_PID` 看护 DSH 进程（Windows `OpenProcess` + `WaitForSingleObject`，Unix 轮询 `getppid()`），父进程消失即回收全部隧道监督器并退出；Unix 另捕获 SIGTERM/SIGINT 回收隧道后退出。
 - 安全模式与 `enabled=false` 的内核同样受父进程看护，不会在 DSH 退出后成为孤儿。
+- 内核意外退出由 relay 自动重建：按指数退避与尝试预算启动下一代内核（数值与覆盖方式见 [CONFIG](CONFIG.md) 契约常量），而不是留下一个已退出的内核。
+- 重建窗口内，relay 的 `__remote_control__` 路由请求经 `waitForCore` 等待重建完成，等待超过 `RESTART_WAIT_TIMEOUT_MS` 才返回 `503 core-restarting` 与 `retry-after: 1`；公网页面入口由内核代理端口直接服务，内核尚未重新监听时对外是 502。
+- 重建的取消以 `generation` 为准：`dispose`、配置重启与手动停机都会 `generation++`，自动重建不会复活一个被有意停掉的内核；`doStopCore` 与 `dispose` 另外立即清掉排期定时器并释放屏障，配置事务期间的重建改为延迟执行而不是丢弃。
+- 重建是幂等的：内核进程仍存活且已就绪时 `doStartCore` 直接返回成功，恢复路径不会复制出第二个内核进程。
+- 预算耗尽后不再自动尝试，停在 `coreFailed`，并在 `/status` 的 `coreSupervisor.exhausted` 与 `coreSupervisor.lastStderr` 里可见。
 
 ### 2.5 配对流程
 
@@ -132,7 +137,7 @@
 - keep-awake 写回若磁盘上仍有其它待生效字段，内核不推进 `activeRevision`，避免回滚缓存吸收未确认的外部修改。
 - 重启失败处理：保存被拒副本 `remote-control-config.rejected-<stamp>.json`；只有缓存存在、`lastAppliedRevision === expectedAppliedRevision` 且字节哈希吻合时，才原子写回缓存字节并再次重启内核。
 - 失败结果分级：写回并重启成功返回 `restart-failed` 且 `rolledBack:true`；没有可信缓存则先重试启动一次，仍失败才保存被拒副本并返回 `rolledBack:false`；缓存不可信时不改盘，保存被拒副本后返回 `rolledBack:false, reason:'cache-unverified'`；写回或回滚重启失败返回 `rollback-failed`（500）。
-- `POST /config/apply` 兼作恢复入口：内核处于失败态（`coreFailed`）时从当前磁盘配置重新拉起一代内核；配置文件仍然无效则返回 `recovery-failed`。
+- `POST /config/apply` 兼作恢复入口：内核处于失败态（`coreFailed`）时从当前磁盘配置重新拉起一代内核；配置文件仍然无效则返回 `recovery-failed`。自动重建预算耗尽后，这条手动入口能在不重启 DSH 的前提下恢复；重启 DSH 或 reload 插件同样会重建内核并清零预算。
 - 配置写与重启在 Node 侧串行化：写锁、`configOpActive`、单一 lifecycle 队列；重启窗口内请求返回 `503 core-restarting` 与 `retry-after: 1`。
 
 ### 保持唤醒边界

@@ -266,8 +266,8 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 | **nginx** `nginx -t` 报缺 `options-ssl-nginx.conf` / `ssl-dhparams.pem` | certbot 没生成这两个文件 | 删掉示例里对应两行，换成 `ssl_protocols TLSv1.2 TLSv1.3;`（或装 `python3-certbot-nginx`）后重跑 `nginx -t` |
 | **nginx** 打开是 404 / 默认站点 | `server_name` 不对，或请求到了别的站点 | 检查 `server_name`、DNS、`sudo nginx -T \| grep server_name`；不要覆盖已有站点；重启 nginx |
 | **nginx** 页面能开但消息不实时 / WebSocket 断开 | 缺 Upgrade/Connection 头、开了 buffering、超时太短 | 用示例的 `proxy_http_version 1.1`、Upgrade/Connection、`proxy_buffering off`、`proxy_read_timeout 3600s`；改完 reload |
-| **SSH/隧道** 公网 502 Bad Gateway | SSH 隧道没建立 / DSH 没运行 / 端口不对 | VPS：`ss -lntp \| grep 18766`、`tail -n 50 /var/log/nginx/error.log`；电脑：看 `tunnel.log`，`ssh my-vps "echo ok"` 测免密，确认 `http://127.0.0.1:<插件端口>/` 有响应、DSH 在运行 |
-| **SSH/隧道** 502 且日志 `connect() failed (111: Connection refused)` | VPS 18766 没有监听（隧道断了） | 看电脑端 `tunnel.log` 的 SSH 错误；手动 `ssh -N -T my-vps` 看报错；重启 DSH |
+| **SSH/隧道** 公网 502 Bad Gateway | SSH 隧道没建立 / DSH 没运行 / 端口不对 / 内核正在自动重建 | 内核意外退出时 relay 自动重建内核，新内核重新拉起隧道监督进程，先重试一次页面；仍未恢复再查 VPS：`ss -lntp \| grep 18766`、`tail -n 50 /var/log/nginx/error.log`；电脑：看 `tunnel.log`，`ssh my-vps "echo ok"` 测免密，确认 `http://127.0.0.1:<插件端口>/` 有响应、DSH 在运行 |
+| **SSH/隧道** 502 且日志 `connect() failed (111: Connection refused)` | VPS 18766 没有监听（隧道断了；常见于电脑侧内核退出后的重建间隙） | 在电脑上轮询 `GET http://127.0.0.1:<DSH 端口>/__remote_control__/status`，等 `coreSupervisor.recovering` 变为 `false`（公网入口只转发到内核端口，看不到该字段）；若 `coreSupervisor.exhausted` 为 `true`，按人工恢复处理（`POST /config/apply` 或重启 DSH）；看电脑端 `tunnel.log` 的 SSH 错误；手动 `ssh -N -T my-vps` 看报错 |
 | **SSH/隧道** 502 且 `remote port forwarding failed for listen port 18766` | VPS 上旧 SSH 会话仍占着 18766，或端口被别的程序占用 | VPS：`sudo ss -lntp \| grep 18766`，结束陈旧 ssh 会话（`ps aux \| grep sshd`）或改 `$RemotePort` + nginx `proxy_pass` 两处；再重启 DSH |
 | **SSH/隧道** `Permission denied (publickey)` | 公钥没装好/私钥路径错/密钥有口令 | `ssh -v my-vps` 看用了哪把 key；确认服务器 `~/.ssh/authorized_keys` 含对应公钥；Linux 权限 700/600；不要用需交互口令的 key |
 | **SSH/隧道** `connect to host ... port 22: Connection timed out` | 安全组没放行 22；SSH 端口不是 22；VPS 关机 | 检查云安全组与 `~/.ssh/config` 的 `Port`；确认 VPS 运行；测试端口连通 |
