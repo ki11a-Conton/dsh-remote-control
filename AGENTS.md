@@ -28,7 +28,7 @@
 ## 验证快照
 
 - 2027-01-02，v3.7.5 设备管理员角色（未发版，下一版本待定）：
-  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：124 passed / 0 failed（Windows 124；Linux 同为 124，本轮未跑；含角色白名单、点段拒绝、角色鉴权、两文件合并取较新角色与平手不授予、删除墓碑、写盘失败不报成功）。
+  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：126 passed / 0 failed（Windows 126；Linux 同为 126，本轮未跑；含角色白名单、点段拒绝、角色鉴权、两文件合并取较新角色与平手不授予、删除墓碑与跨 home 遗留过滤、写盘失败不报成功）。
   - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：105 项，105 passed / 0 failed / 0 skipped（含真内核 `whoami`、管理员白名单放行、路径穿越拒绝、改角色与启动时合并遗留回退状态，面板开关交互与页脚；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
   - Windows `bin/dsh-remote-core.exe` 已重建并替换（停核心后复制，哈希与 `core/target/release` 一致），宿主重启后实测 `devices[].admin` 与 `POST /device-role` 生效；Linux x64 内核仍未重建，发版前必须补并复跑本快照全部命令。
   - 文档 431 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
