@@ -397,6 +397,7 @@ export function apply(ctx, rawConfig) {
   const adminSecret = randomBytes(32).toString('hex');
   const restartMaxAttempts = envNumber('DSH_REMOTE_CORE_RESTART_ATTEMPTS', CORE_RESTART_MAX_ATTEMPTS, 0);
   const restartBaseMs = envNumber('DSH_REMOTE_CORE_RESTART_BASE_MS', CORE_RESTART_BASE_MS, 20);
+  const restartStableMs = envNumber('DSH_REMOTE_CORE_RESTART_STABLE_MS', CORE_RESTART_STABLE_MS, 20);
 
   let expectedProto = 'http:';
   let expectedDshPort = 80;
@@ -435,6 +436,7 @@ export function apply(ctx, rawConfig) {
   // dead core.
   let coreRestartAttempts = 0;
   let coreRestartTimer = null;
+  let coreStableTimer = null;
   let coreRestartAt = 0;
   let coreRestartPending = false;
   let coreRestartWait = null;
@@ -768,11 +770,13 @@ export function apply(ctx, rawConfig) {
         coreFailed = true;
         if (!settled) settle(false);
         else if (core === child) { core = null; adminPort = 0; }
+        disarmCoreStableReset();
         if (readySeen && !disposed) scheduleCoreRestart('error', coreUptimeMs());
       });
       child.on('exit', (code, signal) => {
         if (gen !== generation) return;
         if (core === child) { core = null; adminPort = 0; coreInfo = null; }
+        disarmCoreStableReset();
         // Measure the stability window before clearing it: the rebuild decision
         // must not depend on state this handler just reset.
         const uptimeMs = coreUptimeMs();
@@ -833,6 +837,25 @@ export function apply(ctx, rawConfig) {
 
   function coreUptimeMs() {
     return coreReadyAt > 0 ? Date.now() - coreReadyAt : 0;
+  }
+
+  // A core that stays up for the stability window earns a fresh budget, and the
+  // counters are reset when that happens rather than at the next crash, so
+  // /status never reports a recovery that is already over.
+  function armCoreStableReset() {
+    disarmCoreStableReset();
+    coreStableTimer = setTimeout(() => {
+      coreStableTimer = null;
+      coreRestartAttempts = 0;
+      coreRestartExhausted = false;
+    }, restartStableMs);
+    if (typeof coreStableTimer.unref === 'function') coreStableTimer.unref();
+  }
+
+  function disarmCoreStableReset() {
+    if (!coreStableTimer) return;
+    clearTimeout(coreStableTimer);
+    coreStableTimer = null;
   }
 
   function rememberCoreExit(code, signal) {
@@ -914,7 +937,9 @@ export function apply(ctx, rawConfig) {
       coreRestartDeferred = true;
       return;
     }
-    if (uptimeMs >= CORE_RESTART_STABLE_MS) {
+    // Backstop only: the stability timer normally clears the counters first, and
+    // it stays inert when a dead core keeps the budget spent.
+    if (uptimeMs >= restartStableMs) {
       coreRestartAttempts = 0;
       coreRestartExhausted = false;
     }
@@ -968,6 +993,7 @@ export function apply(ctx, rawConfig) {
     const started = startCoreAttempt(gen).then((ok) => {
       if (ok) {
         coreReadyAt = Date.now();
+        armCoreStableReset();
         return true;
       }
       if (!disposed && !coreRestartPending && gen === generation) scheduleCoreRestart(lastFailureReason || 'start');
@@ -1016,6 +1042,7 @@ export function apply(ctx, rawConfig) {
       clearTimeout(coreRestartTimer);
       coreRestartTimer = null;
     }
+    disarmCoreStableReset();
     finishCoreRestart(false);
     const child = core;
     core = null;
@@ -1134,15 +1161,21 @@ export function apply(ctx, rawConfig) {
   }
 
   async function waitForCore(waitMs = RESTART_WAIT_TIMEOUT_MS) {
+    // One absolute budget for the whole wait: a retry chain would otherwise hand
+    // every barrier a fresh timeout and turn a 10s limit into tens of seconds.
+    const deadline = Date.now() + waitMs;
+    const remaining = () => Math.max(0, deadline - Date.now());
     for (;;) {
       if (disposed) throw coreUnavailableError();
       if (coreRestartInFlight()) {
+        const left = remaining();
+        if (left <= 0) throw coreRestartingError();
         const wait = coreRestartBarrier();
         if (wait) {
-          const outcome = await waitWithTimeout(wait, waitMs);
+          const outcome = await waitWithTimeout(wait, left);
           if (outcome === TIMEOUT) throw coreRestartingError();
         } else {
-          await delay(20);
+          await delay(Math.min(20, left));
         }
         continue;
       }
@@ -2173,6 +2206,7 @@ export function apply(ctx, rawConfig) {
       clearTimeout(coreRestartTimer);
       coreRestartTimer = null;
     }
+    disarmCoreStableReset();
     finishCoreRestart(false);
     try { ticketReadyResolve?.(false); } catch { /* ignore */ }
     for (const disposeRoute of hostDisposers) {

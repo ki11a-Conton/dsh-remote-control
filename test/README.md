@@ -30,6 +30,7 @@ npm run test:rust
 | `DSH_HOME` | 测试隔离用 home | 由测试临时设到 `mkdtemp` 目录并在 `finally` 恢复；不要手动指向真实 `~/.dsh` 或 profile |
 | `DSH_REMOTE_CORE_RESTART_ATTEMPTS` | relay 内核自动重建的尝试预算 | harness 按用例设置：`0` 关闭重建（既有「内核停住，只有 apply 能恢复」用例保持原语义），`5` 开启；生产默认 5 |
 | `DSH_REMOTE_CORE_RESTART_BASE_MS` | 内核重建的基础退避毫秒数 | 仅在需要缩短退避的自愈用例里设置（如 `20`、`1500`）；生产默认 1000，下限 20 |
+| `DSH_REMOTE_CORE_RESTART_STABLE_MS` | 内核重建的稳定窗口毫秒数（窗口到期即清零 `attempts` 与 `exhausted`） | 仅在需要验证归零的用例里设置（如 `300`）；生产默认 60000，下限 20 |
 
 ## 逐文件覆盖映射
 
