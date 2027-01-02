@@ -28,7 +28,7 @@
 ## 验证快照
 
 - 2027-01-02，内核意外退出后自动重建（独立分支 `fix-core-auto-restart`）：
-  - `npm test`：114 项，110 passed / 0 failed / 4 skipped（跳过的是可选真内核配置 API 用例）；`test/config-api.test.mjs` 单项 21 项 17 passed，含 8 个新增自愈用例（自动重建、预算耗尽可见、重建窗口内请求等待、dispose 取消排期、手动 apply 只启一代内核、就绪后秒退持续重试、人工恢复清空预算、配置事务期间延迟的重建不丢）。
+  - `npm test`：117 项，113 passed / 0 failed / 4 skipped（跳过的是可选真内核配置 API 用例）；`test/config-api.test.mjs` 单项 24 项 20 passed，含 11 个新增自愈用例（自动重建、预算耗尽可见、重建窗口内请求等待、dispose 取消排期、手动 apply 只启一代内核、就绪后秒退持续重试、人工恢复清空预算、配置事务期间延迟的重建不丢、跨多次失败重试仍遵守等待上限、稳定窗口到期归零计数、内核持续死亡时耗尽的预算不被稳定窗口复活）。
   - 缺陷与修复：`relay.js` 的子进程退出回调原先只记 `coreFailed`，内核退出后公网入口一直 502 且没有自动恢复；现按指数退避重建内核并熔断，窗口内 relay 的 `__remote_control__` 路由仍返回 `503 core-restarting`（公网页面入口在内核重新监听前表现为 502）。
   - `node --check relay.js`、`node --check test/config-api.test.mjs`、`git diff --check` 通过；`node scripts/check-doc-links.mjs` 通过。
 - 2027-01-02，v3.7.6 设备面板访问与来源加固：
