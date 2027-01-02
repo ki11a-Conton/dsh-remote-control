@@ -27,6 +27,11 @@
 
 ## 验证快照
 
+- 2027-01-02，v3.7.8 统一数据目录与内核自愈合并：
+  - PR #22 以 merge commit `5ca6520` 合入 v3.7.7 之后；仅两枚二进制冲突保留 main 版本并随后重建，relay 自动合并保留内核自动重建与 `backupsPath` 两套逻辑。
+  - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.8`。Rust `cargo test --release`：Windows 164 passed / 0 failed，Linux 175 passed / 0 failed。
+  - 随包新内核的显式 9 文件 Node 套件：Windows 119 tests / 118 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 119 passed / 0 failed / 0 skipped。覆盖统一 base 的首次迁移/冲突/回滚、受阻迁移保留访问码与 base 外零副本，以及 v3.7.7 自动重建、预算熔断、总等待预算和稳定计数复位。
+  - Windows GNU 内核无 VC 运行库依赖，remap 后无本机绝对路径；Linux 内核由 Debian 12 原生工具链构建。文档 441 链接 / 26 文件通过；`node --check`、`git diff --check`、`npm pack --dry-run`（71 项）通过。
 - 2027-01-02，v3.7.7 内核意外退出自动重建：
   - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.7`；Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed。本次无 Rust 逻辑变更，重建用于四处版本字段与内核报告版本一致。
   - 随包新内核的显式 9 文件 Node 套件：Windows 117 tests / 116 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 117 passed / 0 failed / 0 skipped，含 4 个真实内核配置 API 可选用例。`config-api` 含 11 条自愈用例：自动重建、预算耗尽可见、重建窗口请求等待、dispose 取消、手动 apply 只启一代、秒退续试、人工恢复清预算、配置事务延迟重建、跨多次失败总等待上限、稳定窗口归零、耗尽预算不被误清零。
