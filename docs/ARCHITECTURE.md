@@ -11,7 +11,8 @@
 - 自托管、无云中继、无账号：应用逻辑、配对状态、设备凭据与代理全部在本机完成，插件不登录任何外部账号，也不提供中继服务。
 - 数据离开这台电脑只取决于用户配置的入口：默认只访问本机回环上游与用户配置的公网入口（诊断探测），不发起其它外部网络请求，无遥测；`upstream` 与票据回调只校验 `http` scheme、不强制 host 为回环，手改 `upstream` 或环境变量指向其它 http 地址时会访问该地址。
 - 四个角色：DSH 宿主插件 `relay.js`（Node 薄包装）、Rust 内核 `dsh-remote-core`（鉴权与代理数据面）、浏览器端 `client.js`（设置面板与兼容层）、用户自备的入口反代或隧道（TLS 终止）。
-- 信任边界：配对成功后，远程设备获得这台电脑 DSH 网页端的同等权限（看会话、发消息、审批、终端输出），内核不做设备分级。
+- 信任边界：配对成功后，远程设备获得这台电脑 DSH 网页端的能力（看会话、发消息、审批、终端输出）；面板开关 `panelAccess` 不改变这些能力，只决定这台设备能否打开远程管理面板、调用控制面接口。
+- 面板不是安全边界：能操作这台电脑的人（改本机文件，或已配对会话本身能跑命令）等价于已持有面板；内核按 `panelAccess` 分级的只是接口可达范围，不是操作者身份。它收敛的是误操作与影响范围：换访问码、改配置、撤销设备默认只在本机发生，远程设备须被显式打开，也随时可收回。
 - 单用户、单实例假设：一个 DSH 进程、一个内核子进程、一份生效配置（至多一个可写副本）；不做多租户、并发容量与跨进程协调设计。
 - 插件不是系统服务：DSH 退出后远程入口随之停止；HTTPS 由用户入口提供，插件不终结 TLS，也不应把明文 HTTP 端口直接暴露到公网。
 - 内核进程是 DSH 进程的子进程，生命周期跟随 DSH；Node 包装不承载远程流量，只负责 DSH 宿主集成。
@@ -22,7 +23,7 @@
 
 1. 另一台设备的浏览器访问用户入口（局域网地址、Tailscale、自建反代或 Cloudflare Tunnel）。
 2. 用户自备的反代或隧道终止 TLS，把请求转发到内核的远程监听器；实际端口以 `effectivePort` 为准。
-3. `handle_remote_request` 是远程流量的唯一入口：先判 `/__remote_control__/*` 路由，再做设备鉴权与同源检查，最后交给 `proxy_http` 或 `proxy_ws`。
+3. `handle_remote_request` 是远程流量的唯一入口：先处理配对页与 `/__remote_control__/whoami`，再按设备的面板开关决定 `/__remote_control__/*` 白名单是否放行，最后做同源检查并交给 `proxy_http` 或 `proxy_ws`。
 4. HTTP 请求发往 DSH 网页服务：上游 origin 来自 relay 的 `webServer.getOrigin()`，内核为每次上游尝试新建一条本机回环连接。
 5. 响应头经改写后流式回传；只有 PDF 预览 chunk、401 登录页回退、Location 与 Set-Cookie 改写涉及有界缓冲或改写。
 6. WebSocket 在握手后按原始 TCP 双向透传帧；远程设备的会话、终端与审批都经这条路径到达 DSH 原生网页端。
@@ -32,14 +33,14 @@
 - 远程监听器：按 `bind` 绑定；`auto` 发现私有 IPv4（10/8、172.16/12、192.168/16、100.64/10）以及接口名含 `tailscale` 的非私有 IPv4，忽略回环也不广告回环；显式 IP 与 `0.0.0.0` 按配置；非通配绑定时额外监听 `127.0.0.1`。
 - 端口回退：`config.port` 被占用或为 `0` 时最多尝试 4 个候选端口（首次绑定加 3 次空闲端口重试），绝不回写 `config.port`；请求端口、实际端口、是否回退见状态 `requestedPort`、`effectivePort`、`portFallback`，其中 `portFallback` 仅在 `requestedPort != 0` 且实际端口不同时为 true（`port=0` 不标回退）。
 - 管理监听器：`127.0.0.1` 上的随机端口，只接受带 `x-dsh-core-secret`（relay 生成的随机 `DSH_REMOTE_ADMIN_SECRET`）的请求，不暴露给任何浏览器。
-- 管理监听器路由：`GET /status`、`GET|POST /config`、`POST /config/apply`、`POST /access-code`、`POST /refresh`、`POST /revoke`、`POST /keep-awake`；其它路径 404，方法不符 405。
+- 管理监听器路由：`GET /status`、`GET|POST /config`、`POST /config/apply`、`POST /access-code`、`POST /refresh`、`POST /revoke`、`POST /device-panel`、`POST /keep-awake`；其它路径 404，方法不符 405。
 - 票据回调：relay 在 `127.0.0.1` 随机端口上的 `GET /ticket`，要求 `x-dsh-core-secret: DSH_REMOTE_TICKET_SECRET`，返回 `{url}` 或 `{error}`。
 
 ### 2.3 relay（Node 宿主）契约
 
 - 只注入 `webServer`；`connection`、`logger`、`ctx.on` 全部懒读取，缺失即降级。
-- 注册 DSH 本机网页路由：`/__remote_control__/` 下的 `status`、`admin`、`refresh`、`revoke`、`keep-awake`、`doctor`、`config`、`config/apply`、`access-code`，以及 `/__remote_ui__/dirs`。
-- 向内核提供启动票据回调；给 `/status` 与 `refresh`、`revoke`、`keep-awake` 的响应用 `qrcode` 本地生成二维码 SVG（按 URL 缓存，上限约 32 条）。
+- 注册 DSH 本机网页路由：`/__remote_control__/` 下的 `status`、`admin`、`refresh`、`revoke`、`device-panel`、`keep-awake`、`doctor`、`config`、`config/apply`、`access-code`，以及 `/__remote_ui__/dirs`。
+- 向内核提供启动票据回调；给 `/status` 与 `refresh`、`revoke`、`device-panel`、`keep-awake` 的响应用 `qrcode` 本地生成二维码 SVG（按 URL 缓存，上限约 32 条）。
 - 提供运行诊断 `/doctor`：探测上游、局域网地址、配对状态、隧道监督进程与每个公网入口，输出语言中立的 `{code,status,params}` 项。
 - 串行管理内核进程：单一 lifecycle 队列、`generation` 守卫、`restartCore`、经管理监听器访问内核的 `coreRequest`、配置写锁与重启互斥。
 - 只用不透明字节做配置回滚缓存，不解析、不合并、不构造配置 JSON（见「配置回滚缓存」）。
@@ -77,6 +78,8 @@
 - 设备 Cookie 的 secret 只在状态文件保存 SHA-256 哈希，校验用常量时间比较；移除设备后其 Cookie 的下一请求即失效。
 - 设备 Cookie 用 `HttpOnly`、`SameSite=Lax`、`Path=/`，同时带 `Max-Age` 与 `Expires`（兼容旧 Safari 重启后保留）；导航请求与 `/api/*` 响应会滑动续期；`lastSeenAt` 最多每 60 秒写一次。
 - 设备过期只在启动时按 `deviceMaxAgeDays` 清理；运行期调小有效期不会立即移除已有设备。
+- 面板访问：状态文件里的 `panelAccess` 布尔值是唯一来源，缺字段即 `false`；旧文件的 `admin` / `adminUpdatedAt` 只作读取别名，任何写入只写 `panelAccess` / `panelAccessUpdatedAt`；`authenticate` 一次返回设备 id 与面板开关。远程 `/__remote_control__/*` 的放行只由内核判定，relay 不重复判别——内核代理把 Host/Origin 改写成上游值、连接来自回环，宿主侧的回环 / Host / Origin 门禁对代理请求恒真，不能当成本机判别器。
+- 面板持久化：陈旧状态文件不得在合并路径上复活已收回的面板访问，写状态失败不得谎报成功；合并顺序、平手规则与 503 形态见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)。
 - 转发给上游的 Cookie 是请求自带的整条 Cookie 头（包含 `dsh_rc_device`）；该 Cookie 是插件自用，但实现会透传，安全分析不得假设它不离开内核。
 - 回传上游 `Set-Cookie` 时，`dsh-auth-*` 的 `SameSite=Strict` 改写为 `SameSite=Lax`，避免从其它 App 打开时在换票重定向链上丢 Cookie；CSRF 由内核的同源检查兜底。
 - 公网入口判定（`is_public_request`）：对端是回环且带 `X-Forwarded-For` 或 `CF-Connecting-IP`，或 Host 头命中已配置的公网入口主机名（大小写不敏感，只比较主机名、不比较端口，缺省或其他端口同样命中）。
@@ -86,21 +89,22 @@
 - 访问码锁定：键为 `client_ip`（`X-Forwarded-For` 最后一段 → `CF-Connecting-IP` → 对端地址，IPv4-mapped IPv6 归一为 IPv4）；同一 IP 在窗口内累计输错达到阈值即临时锁定（阈值与窗口见 [CONFIG.md 契约常量](CONFIG.md#契约常量)），锁定期间返回 `429`；仅 POST 提交正确 token 或正确访问码才清除计数（旧式 GET `?t=` 配对成功不清计数）；锁定表只在内存，重启清零，只作用于访问码路径。
 - 配对 POST 请求体上限 16 KiB，接受 JSON（`t`/`token`、`code`）或表单编码；token 无效返回 `410`，访问码错误返回 `401` 配对页并提示剩余次数。
 - 未配对请求的分流：WebSocket 握手 `401` 文本；文档导航（GET/HEAD 且 `Accept` 含 `text/html`，或路径为 `/`、`/index.html`）返回配对页；`/api/*` 返回 `401` JSON `pairing-required`；其余 `401` 文本。
-- 远程监听器路由：`/__remote_control__` 与 `/__remote_control__/` 只做配对页或 `?t=` 配对；`/__remote_control__/pair` 做 GET 页面、GET `?t=` 配对或 POST 配对；其余 `/__remote_control__/*` 一律 `404`。
-- DSH 宿主侧注册的 `/__remote_control__/*` 管理路由与配置路由只存在于 DSH 本机网页服务，经远程监听器不可达。
+- 远程监听器路由：`/__remote_control__` 与 `/__remote_control__/` 只做配对页或 `?t=` 配对；`/__remote_control__/pair` 做 GET 页面、GET `?t=` 配对或 POST 配对；`/__remote_control__/whoami` 对任何已配对设备返回 `{ok, local:false, panelAccess, deviceId}`；其余 `/__remote_control__/*` 仅 `panelAccess` 为真的设备命中白名单——`status`、`doctor`、`refresh`、`revoke`、`keep-awake`、`config`、`config/apply`、`access-code`、`device-panel`——其他路径与任何 WebSocket 升级一律 `404`。
+- 远程路径在判定前先拒未归一化形式：反斜杠（含 `%5c`）、点段与编码点段一律 400（触发条件见 [CONFIG · 暴露范围](CONFIG.md#暴露范围)）——上游把反斜杠当分隔符并按 WHATWG 折叠点段，只按字面前缀判定会被绕过。
+- DSH 宿主侧注册的 `/__remote_control__/*` 管理路由与配置路由只存在于 DSH 本机网页服务；远程设备只有 `panelAccess` 为真者经内核白名单可达，`/admin` 本机管理页仍只在本机可用。
 - `/__remote_ui__/dirs` 有意开放给已配对远程设备：它不在 `/__remote_control__/` 命名空间下，经代理到达 DSH，供远程页面「添加工作区」浏览宿主目录；宿主路由声明 `auth: 'anonymous'`，处理器要求 `x-dsh-remote-control: 1`，且内核只转发已配对设备；它没有路径白名单（宿主操作者自己的机器），每层最多返回 1000 项，返回绝对路径（相对输入按宿主 cwd 解析）。
 - 同源检查（`is_cross_site`）：`Sec-Fetch-Site: cross-site` 直接拒绝；有 `Origin` 时解析为 http/https 并把 host[:port] 与 Host 头比较，不等、非 http(s) 或不可解析即拒绝；无 `Origin` 且非 cross-site 时放行旧客户端。
 - `Origin: null` 例外：普通请求仅在 `Sec-Fetch-Site: same-origin` 时放行（Chromium 在 no-referrer 页面做同源表单 POST）；配对 POST（`is_cross_site_pair`）在不显式为 cross-site 时放行 `Origin: null`（WebKit 在 no-referrer 表单下不带 Sec-Fetch 元数据），配对本身仍要求一次性 token 或访问码。
 - 已配对请求的跨站拒绝作用于 WebSocket 握手（不享受任何豁免）与非导航请求（`403`）；跨站顶层文档导航放行，因为从聊天 App 或扫码器打开站点是正常入口。
 - 宿主侧配置路由门禁（`runConfigGate`）：仅回环对端；Host 必须是回环主机且端口等于 DSH 端口；`Sec-Fetch-Site` 若存在必须为 `same-origin`；`Origin` 必须精确等于 `proto//host`；写请求必须有 `Origin` 或 `Sec-Fetch-Site: same-origin`；必须带 `x-dsh-remote-control: 1`；写请求的 `Content-Type` 必须是 `application/json`。
-- 旧宿主路由的写操作（`refresh`、`revoke`、`keep-awake`、`/__remote_ui__/dirs`）要求 `x-dsh-remote-control: 1`；`status`、`admin`、`doctor` 是只读 GET；这些旧路由不重复 Host/Origin 校验，依赖 DSH 网页服务只监听回环以及 DSH 0.3+ 对 `auth: 'anonymous'` 路由的 Host/Origin 信任检查。
-- `/status` 返回访问码与带 token 的配对链接，属本机敏感输出；状态文件 `remote-control-url.txt` 不含访问码与 token，但含入口地址。
+- 旧宿主路由的写操作（`refresh`、`revoke`、`device-panel`、`keep-awake`、`/__remote_ui__/dirs`）要求 `x-dsh-remote-control: 1`；`status`、`admin`、`doctor` 是只读 GET；这些旧路由不重复 Host/Origin 校验，远程可达性由内核白名单决定，直接写入仍靠 DSH 网页服务只监听回环以及 DSH 0.3+ 对 `auth: 'anonymous'` 路由的 Host/Origin 信任检查。
+- `/status` 返回访问码与带 token 的配对链接；它的使用与转发限制见「安全不变量与防错清单」的凭证不回显一条。状态文件 `remote-control-url.txt` 不含访问码与 token，但含入口地址。
 
 ### 配置模型（single-writer）
 
 - 唯一生效配置：默认是 `$DSH_HOME`（或 `%USERPROFILE%\.dsh`）下的 `remote-control-config.json`；`$DSH_HOME` 对内核只读而回退目录可写时，首次启动把有效的 home 配置按字节复制为 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json` 并改用该副本。
 - 只读 home 的配置选择（`resolve_effective_config_path`）：回退目录已有配置则用它；否则 home 有效则按字节种入副本；home 缺失则在回退目录新建；home 无效则不复制，留在只读 home 上进安全模式以便修复原文件；home 原文件永不被修改。
-- 数据目录回退：home 写探测失败时依次尝试 `DSH_REMOTE_DATA_DIR/.runtime`、系统临时目录 `dsh-remote-control`；状态文件在两处按设备 id 合并（最近使用优先，配对 token 取过期较晚者）。
+- 数据目录回退：home 写探测失败时依次尝试 `DSH_REMOTE_DATA_DIR/.runtime` 与当前用户私有的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`；Windows `%LOCALAPPDATA%\dsh-remote-control`）；每一层都要先通过「真实目录、不是符号链接/联结、属于本用户、group/other 不可写」的判定，未通过就不用它也不从那里导入。旧版共享临时目录不再参与——字符串标记只能区分良性 profile，不能证明状态由本用户写入。Windows 侧不解析 ACL：只判「是目录、不是符号链接/联结」，隔离来自 `%LOCALAPPDATA%` 按用户划分这一事实，因此 `%TEMP%` 被重定向到共享路径不再构成风险；路径本身来自进程环境（`DSH_HOME`、`DSH_REMOTE_DATA_DIR`、`LOCALAPPDATA`），能控制这些变量的人已能控制本进程，不构成新的信任面。状态文件如何取舍见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)。
 - 面板、本机管理 API 与手改编辑同一份生效文件；状态接口的 `configPath` 是唯一权威路径。
 - 运行时快照 `RuntimeConfig { config, public_entries, active_revision, active_raw_bytes }` 一次整体替换（`install_runtime` 由 config 派生 public entries），请求只读快照，不会出现新配置配旧公网入口。
 - 启动只允许三类写：首次创建文件；`accessCodeEnabled=true` 且配置可写时为空访问码生成新的随机访问码；采纳只读 home 场景的 keep-awake 覆盖（仅可写时，采纳后删除覆盖文件）；已存在的有效文件不因其它理由重写，无效文件绝不触碰，端口回退绝不回写。
@@ -117,7 +121,7 @@
 - 手改后 apply：先做 `validate_effective`，再比较 `pendingFields`（全部字段的规范化比较，只读覆盖生效时忽略 `keepAwake`）；为空即返回 `changed:false` 的 no-op，早于任何写入与规范化；非空才要求确认，并在可写时补生成空访问码或规范化旧文档；有重启字段差异时全有或全无，只返回 `restartRequired`，不提前应用任何 live 字段；否则校验磁盘 revision 后换快照，并把 `keepAwake` 变化交给 `reconcile_lease`。
 - 安全模式（整份配置无效，`invalid_mode`）：只启动管理监听器；不监听远程、不起隧道、不生成也不显示访问码、不申请 keep-awake、不写配置与状态文件（`/refresh` 只在内存轮换 token，不落盘）；尽力把损坏原文原样另存为 `remote-control-config.corrupt-<stamp>.json` 参考副本（不覆盖已有文件，优先配置目录、其次可写数据目录；Unix 仅 0600 权限，不设只读属性，不参与启动、不被内核读取或改写；两个目录都不可写时可能不生成，副本路径只写 stderr 日志，不进 `/status` 与 ConfigView）。
 - 安全模式下修复文件后必须重启内核才能离开安全模式：`restart_for_safe_mode` 把 `enabled` 追加为重启字段，即使修复后的配置等于默认值也触发重启。
-- 锁顺序固定为 `power.inner → config_lock → runtime(RwLock)`；配置写、keep-awake 写以及 `/refresh`、`/revoke` 在 `config_lock` 下串行，`GET /config` 与 `/status` 也取锁读快照与磁盘摘要；配对 token 本身的读写由 `state` 互斥锁保护。
+- 锁顺序固定为 `power.inner → config_lock → runtime(RwLock)`；配置写、keep-awake 写以及 `/refresh`、`/revoke`、`/device-panel` 在 `config_lock` 下串行，`GET /config` 与 `/status` 也取锁读快照与磁盘摘要；配对 token 本身的读写由 `state` 互斥锁保护。
 - `writable` 是缓存值：`POST /config` 与 `POST /access-code` 在缓存为 false 时会重新探测，写失败路径也会重探测，目录权限修复后无需重启内核即可恢复；`POST /config/apply` 直接使用缓存的 `writable` 判断，不主动重探测。
 
 ### 配置回滚缓存（Node 侧）
@@ -162,7 +166,7 @@
 - `inject` 只声明 `webServer`；`connection` 经 `readService`（`ctx[name]` 或 `ctx.get`）懒读取，`logger` 与 `ctx.on` 按存在与否直接探测；读不到就降级、不抛异常。
 - 双票据通道：`webserver/entry-url` 监听只要存在 `ctx.on` 就总是注册，从事件参数 `entries`（优先）或 `baseUrl` 中取第一个带 `token` 的 URL，并在下一 tick 再扫一次以避开监听器注册顺序。
 - 票据解析优先 `connection.authenticatedUrl(origin)`（DSH 0.2.x），拿不到再回退事件 URL（DSH 0.3.x / 0.4.x）；等待票据最长约 1.8 秒，两者都没有时票据回调返回 `500`，内核按无票据处理。
-- 路由鉴权自适应：旧宿主路由（`status`、`admin`、`refresh`、`revoke`、`keep-awake`、`doctor`、`/__remote_ui__/dirs`）显式声明 `auth: 'anonymous'`；DSH 0.3 起未声明默认 `required` 且附带 Host/Origin 信任检查，旧版忽略该字段，门禁由插件处理器自己完成。
+- 路由鉴权自适应：旧宿主路由（`status`、`admin`、`refresh`、`revoke`、`device-panel`、`keep-awake`、`doctor`、`/__remote_ui__/dirs`）显式声明 `auth: 'anonymous'`；DSH 0.3 起未声明默认 `required` 且附带 Host/Origin 信任检查，旧版忽略该字段，门禁由插件处理器自己完成。
 - 配置路由（`/config`、`/config/apply`、`/access-code`）声明 `auth: 'required'`，并在处理器内重复回环、Host、Origin、Sec-Fetch-Site、CSRF 与 Content-Type 检查，为不执行路由准入的旧版 DSH 兜底；未登录由 DSH 返回 `401`/`403`。
 - 客户端清单 `dsh.client` 声明 `platform: 'web'`、`immediately: true`、`inject: ['@deepseek-ai/dsh-client-ui-plugin-manager']`、`external: ['react', '@deepseek-ai/dsh-client-ui-primitives']`；0.3 用模块表提供，0.2.x 的静态表已有 `react`，多余声明被忽略。
 - 设置面板用 `slots.inject` / `ctx.slots.register` 注册到 `settings.section` 与 `plugins.bundle.config`，标签为函数型 thunk；宿主 `Button`、`Modal`、`Tag`、`StateDot`、`Switch` 等取不到时退回内置轻量组件与样式，面板仍可打开。
@@ -180,7 +184,8 @@
 - Worker 包装只拦截 `blob:` 且 `{type:'module'}` 的脚本：同步 XHR 读出 blob 源码，前置 `(installDshLegacyApis)(self)` 生成新 blob URL 再构造原生 Worker，保留 options 与原型链，60 秒后回收临时 URL；classic Worker 与其它 Worker 不处理。
 - `installDshUrlCompat` 只在 `new URL('dsh-resource://file/probe').hostname === ''` 时包装 `hostname` getter，仅对 `dsh-resource://` 且原生值为空时返回 authority，其它 URL 与属性保持原生行为。
 - 兼容层对同一全局幂等，内核升级后自动退回原生实现，无需移除；真机 ArkWeb 的最终效果仍需在对应设备上验收。
-- 该模块在远程页面也会被加载（插件以顶层脚本下发），这是兼容层能在远程设备生效的原因；设置面板本身只在 `isLocalPage()`（`dsh-app:` 协议或回环主机名）注册，远程页面只安装宿主目录选择器的覆盖实现（`remote.directoryPicker.pick`）。
+- 该模块在远程页面也会被加载（插件以顶层脚本下发），这是兼容层能在远程设备生效的原因；本机页面（`dsh-app:` 协议或回环主机名）直接注册设置面板，远程页面先装宿主目录选择器覆盖实现（`remote.directoryPicker.pick`），再经 `/__remote_control__/whoami` 确认 `panelAccess` 后才注册同一面板，否则保持 DSH 原样。
+- 面板里「当前设备」那一行只显示标记，不给面板开关与移除按钮：远程把自己关在门外后，唯一恢复入口是本机，而远程操作者可能正好不在电脑旁。这条是界面约束而非服务端规则——面板的写操作经代理到达宿主，内核无法从请求里识别调用设备。
 
 #### PDF 画布预算与前端依赖
 
@@ -210,12 +215,13 @@
 - 每次内核启停或重启递增 `generation`，旧代子进程的 stdout、exit、error 事件被丢弃；`disposed` 之后所有异步续作直接返回，dispose 时取消等待中的锁与启动，防止旧代写状态或留下孤儿进程。
 - 只有可信缓存才可回滚：缓存必须来自 in-sync 且磁盘哈希等于 `activeRevision` 的读取，回滚前还须 `lastAppliedRevision === expectedAppliedRevision` 且字节哈希吻合；否则只保留 rejected 副本，不改磁盘。
 - 安全模式零派生写：`invalid_mode` 下不写配置、不写状态文件（`/refresh` 的内存 token 轮换不落盘）、不生成访问码、不监听远程、不起隧道、不申请电源请求，只尽力写一份损坏原文的参考副本（不设只读属性，配置目录与可写数据目录都不可写时可能不生成）。
-- 凭证不回显：`ConfigView` 只返回 `accessCode` 的元数据（是否配置、长度、格式），不返回值；`parseError` 剥离回显值；日志不打印访问码、token、secret；`/status` 与配对链接属于本机敏感输出，不得转发。
+- 凭证不回显：`ConfigView` 只返回 `accessCode` 的元数据（是否配置、长度、格式），不返回值；`parseError` 剥离回显值；日志不打印访问码、token、secret；`/status` 与配对链接只在本机管理页与远程管理面板内使用，不得转发、不得进日志或文档（载荷事实见 [CONFIG · 本机管理接口](CONFIG.md#本机管理接口)）。
 - `cordis.patch.yml` 插入项的 `name` 必须是裸包名 `dsh-remote-control`。
 - `package.json` 的 dependencies 只有 `qrcode`；不写 `engines.dsh`（仅保留 `engines.node`）；不写任何 `@deepseek-ai/dsh*` peer 依赖。
 - `client.js` 是单文件直接下发：兼容 IIFE 必须位于 `window.__ModuleLoader__.load` 之前，`installDshLegacyApis` 必须保持源码自包含以供 `.toString()` 注入 module Worker。
-- 宿主路由的两种鉴权姿态不可混用：旧宿主路由 `auth: 'anonymous'` 加各自处理器门禁；配置路由 `auth: 'required'` 加回环、Host、Origin、Sec-Fetch、CSRF 自检。
-- 远程监听器上的 `/__remote_control__/*` 只开放配对页与 `/pair`，其余 404；需要远程设备访问的宿主能力放在 `/__remote_ui__/` 并自带 `x-dsh-remote-control: 1` 门禁，不要加进 `NS` 命名空间。
+- 宿主路由的两种鉴权姿态不可混用：旧宿主路由 `auth: 'anonymous'` 加各自处理器门禁；配置路由 `auth: 'required'` 加回环、Host、Origin、Sec-Fetch、CSRF 自检。这些门禁对内核代理请求恒真，只防直接跨站写入，面板开关判定只在核心里做。
+- 远程监听器上的 `/__remote_control__/*` 只开放配对页、`/pair`、`/whoami` 与 `panelAccess` 为真设备的固定白名单，其余（含 `/admin` 与任何 WebSocket 升级）404；白名单 `PANEL_PATHS` 是唯一扩展点，新增远程管理路由必须同时加进它并补用例。需要远程设备访问的其它宿主能力仍放在 `/__remote_ui__/` 并自带 `x-dsh-remote-control: 1` 门禁。
+- 面板开关既不是安全边界也不是装饰：不得把 `status` / `doctor` 挪出 `PANEL_PATHS`，不得放开成所有人可读的只读面板，也不得把判定下放到 relay 或 `client.js`；白名单外一律 404 是为了不暴露接口是否存在，不是更强的隔离。同样不得为精简删掉面板时间戳（`panelAccessUpdatedAt`）、合并平手不授予、写盘失败 503，以及删除墓碑 `revoked` 与合并时按墓碑时间戳丢弃更早记录。
 - 配置写入必须经 `commit_patch`（CAS、备份、原子替换、读回校验）并持有 `config_lock`；keep-awake 只 patch `keepAwake`，读不了或解析不了的配置绝不覆盖。
 - Node 不解析配置内容，只做 revision 与哈希校验以及字节级复制回滚；字段级合并逻辑只存在于内核。
 - 上游必须是 `http` scheme；`DSH_REMOTE_UPSTREAM` 只作运行时回退，不写盘。
