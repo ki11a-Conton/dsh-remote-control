@@ -65,8 +65,8 @@
 - 请求体上限：128 MiB（内存中完整缓冲，响应体流式透传）。
 - 默认访问端口 18765；示例 SSH 隧道远端端口 18766。
 - 内核重建：基础退避 1 秒、逐次翻倍、上限 30 秒、默认预算 5 次；内核稳定运行 60 秒后预算归零，人工恢复成功也归零。
-- 重建等待：请求最多等 `RESTART_WAIT_TIMEOUT_MS`（10 秒）才返回 `503 core-restarting` 与 `retry-after: 1`。
-- 重建策略覆盖：环境变量 `DSH_REMOTE_CORE_RESTART_BASE_MS` 覆盖基础退避（低于 20 或非数值视为未设置，回退默认 1000 毫秒），`DSH_REMOTE_CORE_RESTART_ATTEMPTS` 覆盖预算（`0` 关闭自动重建，仅用于测试与排障）。
+- 重建等待：请求等重建最多等 `RESTART_WAIT_TIMEOUT_MS`（10 秒）才返回 `503 core-restarting` 与 `retry-after: 1`；首次启动不受该上限约束，由 `CORE_READY_TIMEOUT_MS`（15 秒）封顶。
+- 重建策略覆盖：环境变量 `DSH_REMOTE_CORE_RESTART_BASE_MS` 覆盖基础退避（低于 20 或非数值视为未设置，回退默认 1000 毫秒），`DSH_REMOTE_CORE_RESTART_STABLE_MS` 覆盖稳定窗口（同样规则，回退默认 60000 毫秒），`DSH_REMOTE_CORE_RESTART_ATTEMPTS` 覆盖预算（`0` 关闭自动重建，仅用于测试与排障）。
 - 设备 secret 只以 SHA-256 哈希形式保存（配置与状态文件中都没有明文 secret）。
 - 面板访问：`panelAccess` 默认 `false`；为 `true` 的设备可使用远程管理面板（控制面接口），与它在 DSH 里的会话、终端能力无关。本机（回环直连 DSH 端口）不写入设备表，也不受该字段影响，始终有面板，因此不存在把全部面板都收回的死锁。
 
