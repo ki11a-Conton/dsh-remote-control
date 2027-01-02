@@ -974,7 +974,7 @@
         let app = test_app(&dir, base_config(), None);
         let blocker = dir.join("blocker-file");
         std::fs::write(&blocker, b"x").unwrap();
-        let blocked_path = blocker.join("remote-control-config.json");
+        let blocked_path = blocker.join(crate::paths::CONFIG_FILE);
         let mut app = app;
         {
             let m = Arc::get_mut(&mut app).unwrap();

@@ -1246,9 +1246,9 @@ mod tests {
             std::fs::remove_dir_all(&dir).ok();
             return;
         };
-        let usable = dir.join(crate::state::STATE_FILE);
+        let usable = dir.join(crate::paths::STATE_FILE);
         app.state.lock().unwrap().devices.push(device("d1", "s1", false));
-        Arc::get_mut(&mut app).unwrap().state_path = alias.join(crate::state::STATE_FILE);
+        Arc::get_mut(&mut app).unwrap().state_path = alias.join(crate::paths::STATE_FILE);
 
         revoke_device(&app, "d1");
 
@@ -1497,7 +1497,7 @@ mod tests {
     fn state_files_written_with_the_old_key_names_still_load() {
         let dir = temp_dir("auth-legacy-keys");
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(crate::state::STATE_FILE);
+        let path = dir.join(crate::paths::STATE_FILE);
         let raw = r#"{"version":1,"pairToken":"","pairExpiresAt":0,"devices":[{"id":"d1","tokenHash":"h","name":"n","userAgent":"","createdAt":"2026-01-01T00:00:00.000Z","lastSeenAt":"2026-01-01T00:00:00.000Z","admin":true,"adminUpdatedAt":1234}]}"#;
         std::fs::write(&path, raw).unwrap();
         let state = crate::state::load_state_at(&path).expect("an older file still loads");

@@ -2,7 +2,7 @@
 //!
 //! Every write goes through `commit_patch`, which re-reads the raw document,
 //! patches only the named fields on top of the original JSON keys (keeping
-//! unknown keys), round-trip validates, writes a rolling `.bak-<ts>` backup,
+//! unknown keys), round-trip validates, writes a rolling backup into `backups/`,
 //! atomically replaces the file and verifies it by reading it back. Missing
 //! documents can be rebuilt from the resident `active_raw_bytes` snapshot.
 
@@ -17,7 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-pub const CONFIG_FILE_NAME: &str = "remote-control-config.json";
 pub const MAX_CONFIG_BODY: usize = 32 * 1024;
 pub const MAX_BACKUPS: usize = 5;
 
@@ -588,36 +587,17 @@ pub fn lan_access(config: &Config) -> &'static str {
 // backups / corrupt copies
 // ---------------------------------------------------------------------------
 
-fn backup_prefix(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or(CONFIG_FILE_NAME);
-    format!("{name}.bak-")
-}
-
-fn backup_sort_key(rest: &str) -> (String, u32) {
-    let mut parts = rest.splitn(3, '-');
-    let date = parts.next().unwrap_or("");
-    let time = parts.next();
-    let suffix = parts.next();
-    match (time, suffix) {
-        (Some(time), Some(suffix)) => (format!("{date}-{time}"), suffix.parse().unwrap_or(0)),
-        _ => (rest.to_string(), 0),
-    }
-}
-
-/// `.bak-<YYYYMMDD-HHMMSS>` files for `path`, oldest first.
-pub fn list_backups(path: &Path) -> Vec<PathBuf> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let prefix = backup_prefix(path);
+/// Rolling backups of the config, oldest first. They live in the base's own
+/// `backups/` directory, so the rolling set never mixes with the documents the
+/// plugin reads at startup.
+pub fn list_backups(config_path: &Path) -> Vec<PathBuf> {
+    let dir = crate::paths::backups_of(config_path);
     let mut found: Vec<(String, u32, PathBuf)> = Vec::new();
-    if let Ok(entries) = fs::read_dir(parent) {
+    if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(rest) = name.strip_prefix(&prefix) {
-                let (stamp, suffix) = backup_sort_key(rest);
-                found.push((stamp, suffix, entry.path()));
+            if let Some((stamp, seq)) = crate::paths::backup_stamp(&name) {
+                found.push((stamp, seq, entry.path()));
             }
         }
     }
@@ -625,37 +605,38 @@ pub fn list_backups(path: &Path) -> Vec<PathBuf> {
     found.into_iter().map(|(_, _, p)| p).collect()
 }
 
-pub fn latest_backup(path: &Path) -> Option<PathBuf> {
-    list_backups(path).pop()
+pub fn latest_backup(config_path: &Path) -> Option<PathBuf> {
+    list_backups(config_path).pop()
 }
 
-fn write_backup(path: &Path, raw: &[u8]) -> std::io::Result<PathBuf> {
-    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-    let prefix = backup_prefix(path);
+fn write_backup(config_path: &Path, raw: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = crate::paths::backups_of(config_path);
+    fs::create_dir_all(&dir)?;
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let base_name = format!("{prefix}{stamp}");
-    let mut target = parent.join(&base_name);
-    let base_prefix = format!("{base_name}-");
-    let mut highest: Option<u32> = if target.exists() { Some(0) } else { None };
-    if let Ok(entries) = fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if let Some(rest) = name.strip_prefix(&base_prefix) {
-                if let Ok(n) = rest.parse::<u32>() {
-                    highest = Some(highest.map_or(n, |h| h.max(n)));
-                }
-            }
-        }
-    }
-    if let Some(h) = highest {
-        target = parent.join(format!("{base_name}-{}", h + 1));
-    }
+    let target = dir.join(crate::paths::backup_name(&stamp, next_backup_seq(&dir, &stamp)));
     crate::config::write_atomic_bytes(&target, raw)?;
     Ok(target)
 }
 
-fn prune_backups(path: &Path) {
-    let backups = list_backups(path);
+/// The next free suffix within one second. A pruned backup leaves its name free
+/// again, so reusing it would let a newer backup sort before an older one.
+fn next_backup_seq(dir: &Path, stamp: &str) -> u32 {
+    let mut highest: Option<u32> = None;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if let Some((found, seq)) = crate::paths::backup_stamp(&name) {
+                if found == stamp {
+                    highest = Some(highest.map_or(seq, |h: u32| h.max(seq)));
+                }
+            }
+        }
+    }
+    highest.map_or(0, |h| h + 1)
+}
+
+fn prune_backups(config_path: &Path) {
+    let backups = list_backups(config_path);
     if backups.len() > MAX_BACKUPS {
         for old in backups.iter().take(backups.len() - MAX_BACKUPS) {
             let _ = fs::remove_file(old);
@@ -663,24 +644,21 @@ fn prune_backups(path: &Path) {
     }
 }
 
-/// Copy an unparseable config aside for the user. Never overwrites an
-/// existing copy, prefers the config directory and falls back to the writable
-/// data directory.
-pub fn save_corrupt_copy(config_path: &Path, data_dir: &Path, raw: &[u8]) -> Option<PathBuf> {
-    let parent = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(data_dir);
+/// Copy an unparseable config aside for the user. Never overwrites an existing
+/// copy, and takes the first candidate directory it may actually write in: the
+/// reference copy must not be lost just because the config itself sits in a
+/// read-only place.
+pub fn save_corrupt_copy(dirs: &[PathBuf], raw: &[u8]) -> Option<PathBuf> {
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    for dir in [parent, data_dir] {
-        if !crate::state::probe_writable_dir(dir) {
+    for dir in dirs {
+        if !crate::paths::probe_writable_dir(dir) {
             continue;
         }
-        let mut target = dir.join(format!("remote-control-config.corrupt-{stamp}.json"));
-        let mut n = 1;
+        let mut seq = 0u32;
+        let mut target = dir.join(crate::paths::corrupt_name(&stamp, seq));
         while target.exists() {
-            target = dir.join(format!("remote-control-config.corrupt-{stamp}-{n}.json"));
-            n += 1;
+            seq += 1;
+            target = dir.join(crate::paths::corrupt_name(&stamp, seq));
         }
         if crate::config::write_atomic_bytes(&target, raw).is_ok() {
             return Some(target);
@@ -694,13 +672,14 @@ pub fn probe_writable(config_path: &Path) -> bool {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    crate::state::probe_writable_dir(dir)
+    crate::paths::probe_writable_dir(dir)
 }
 
-/// Pick the config file in effect. With a writable, private home this is
-/// always the home file. When `data_dir` differs (read-only home, or a home
-/// another account can write), a config already in the writable data
-/// directory wins; otherwise an existing valid home config is copied there
+/// Pick the config file in effect. The base holds it, and with a writable,
+/// private home the base sits inside that home, so this is simply the file in
+/// it. When the base is another layer (read-only home, or a home another
+/// account can write), a valid config from the home's own base — or the
+/// pre-base file a home too locked down to migrate still carries — is copied in
 /// once as the seed so panel saves keep working. Invalid home configs are left
 /// in place as the effective read-only path (admin-only safe mode) so the user
 /// can repair the original. The home file itself is never modified.
@@ -708,26 +687,57 @@ pub fn probe_writable(config_path: &Path) -> bool {
 /// The home config is only ever adopted or seeded from a trusted home: an
 /// untrusted one can be swapped for a document with a known access code, which
 /// would hand out pairings that then land in the trusted state directory.
-pub fn resolve_effective_config_path(home: &Path, data_dir: &Path) -> PathBuf {
-    let home_config = home.join(CONFIG_FILE_NAME);
-    if data_dir == home {
-        // Nothing else is writable, so the home is the only place a config can
-        // live; `resolve_data_dir` already refuses to write state there.
-        return home_config;
+pub fn resolve_effective_config_path(paths: &crate::paths::Paths, home: &Path) -> PathBuf {
+    let base_config = paths.config();
+    let Some(real_home) = crate::state::trusted_home_dir(home) else {
+        return base_config;
+    };
+    let home_config = crate::paths::home_config(&real_home);
+    if base_config.exists() {
+        return base_config;
     }
-    let data_config = data_dir.join(CONFIG_FILE_NAME);
-    if data_config.exists() || crate::state::trusted_home_dir(home).is_none() {
-        return data_config;
-    }
-    match read_disk(&home_config).kind {
-        DiskKind::Valid(doc) => match create_new_file(&data_config, &doc.raw_bytes) {
-            Ok(()) => data_config,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => data_config,
-            Err(_) => home_config,
+    // The base config can be missing while the home still holds the old file —
+    // a migration that could not finish, or a rollback that started writing in
+    // the home root again. Seeding from it keeps the access code and pairings
+    // instead of minting a new document beside a perfectly good one.
+    // The home's own base counts only when that directory is ours: a junction
+    // planted at that name would hand the seed to whoever points it elsewhere.
+    let home_config =
+        crate::state::trusted_dir_nofollow(&crate::paths::home_base(&real_home)).then_some(home_config);
+    let (source, kind) =
+        seed_source(home_config.as_deref(), &crate::paths::legacy_home_config(&real_home));
+    match kind {
+        DiskKind::Valid(doc) => match create_new_file(&base_config, &doc.raw_bytes) {
+            Ok(()) => base_config,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => base_config,
+            Err(_) => source.unwrap_or(base_config),
         },
-        DiskKind::Missing => data_config,
-        DiskKind::Invalid(_) => home_config,
+        DiskKind::Missing => base_config,
+        DiskKind::Invalid(_) => source.unwrap_or(base_config),
     }
+}
+
+/// The document a fresh base may start from: the home's own base first, then
+/// the pre-base file left in the home root when that home could not be migrated.
+fn seed_source(home_config: Option<&Path>, legacy_config: &Path) -> (Option<PathBuf>, DiskKind) {
+    let Some(home_config) = home_config else {
+        return (None, DiskKind::Missing);
+    };
+    let (path, kind) = (home_config.to_path_buf(), read_disk(home_config).kind);
+    if !matches!(kind, DiskKind::Missing) {
+        return (Some(path), kind);
+    }
+    // The pre-layout document may sit in a directory this process does not own
+    // outright, so it counts only as a plain file: a link could be repointed at
+    // a document with an access code the attacker already knows.
+    if !crate::paths::is_plain_file(legacy_config) {
+        return (Some(path), DiskKind::Missing);
+    }
+    let legacy = read_disk(legacy_config).kind;
+    if matches!(legacy, DiskKind::Missing) {
+        return (Some(path), DiskKind::Missing);
+    }
+    (Some(legacy_config.to_path_buf()), legacy)
 }
 
 // ---------------------------------------------------------------------------
@@ -1470,15 +1480,16 @@ pub fn load_startup_config(config_path: &Path, override_path: &Path, writable: b
             let config = Config::default().normalize();
             let bytes = first_document_bytes(&config);
             let revision = revision_of(&bytes);
-            let data_dir = override_path
+            let base_dir = override_path
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .or_else(|| config_path.parent().filter(|p| !p.as_os_str().is_empty()))
                 .unwrap_or_else(|| Path::new("."));
+            let candidate_dirs = [crate::paths::backups_of(config_path), crate::paths::backups_in(base_dir)];
             let corrupt_copy = disk
                 .raw
                 .as_ref()
-                .and_then(|raw| save_corrupt_copy(config_path, data_dir, raw));
+                .and_then(|raw| save_corrupt_copy(&candidate_dirs, raw));
             warnings.push("config-invalid".to_string());
             if corrupt_copy.is_some() {
                 warnings.push("corrupt-copy-saved".to_string());

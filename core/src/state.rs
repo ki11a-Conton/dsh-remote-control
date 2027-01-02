@@ -1,10 +1,11 @@
 //! Config/state persistence and address discovery.
 //!
-//! Where the core keeps its files (with a writable fallback when the DSH home
-//! is read-only for this process), how state is loaded, merged and saved
-//! atomically, and which local addresses a remote device can actually reach.
+//! How state is loaded, merged and saved atomically, which directories may
+//! supply it, and which local addresses a remote device can actually reach.
+//! Where the files live is [`crate::paths`]'s question, not this module's.
 
 use crate::config::{now_ms, random_b64url, write_atomic, Config, State};
+use crate::paths::{self, Layers};
 use crate::{AddrEntry, App};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -13,113 +14,6 @@ use tokio::net::TcpListener;
 // ---------------------------------------------------------------------------
 // persistence
 // ---------------------------------------------------------------------------
-
-/// Some sandboxed DSH launches give plugin children a token that can read the
-/// user's DSH home but not write it. Probe with a real write so state and
-/// pairing tokens survive core restarts there too.
-pub(crate) fn probe_writable_dir(dir: &Path) -> bool {
-    if std::fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    let probe = dir.join(format!(
-        ".remote-control-write-probe-{}-{}",
-        std::process::id(),
-        random_b64url(3).replace(['-', '_'], "x")
-    ));
-    match std::fs::write(&probe, b"ok") {
-        Ok(_) => {
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-pub(crate) fn resolve_data_dir(home: &Path) -> PathBuf {
-    resolve_data_dir_from(home, &platform_layers())
-}
-
-/// A writable directory is not automatically ours. The runtime and fallback
-/// layers live in paths other local accounts can pre-create, so each one must
-/// also pass the directory gate before this run writes state into it.
-fn resolve_data_dir_from(home: &Path, layers: &StateLayers) -> PathBuf {
-    // The resolved home, not the spelling the caller passed: state then lands in
-    // the directory whose facts were checked instead of being written through a
-    // link that can be repointed afterwards.
-    if let Some(real) = trusted_home_dir(home) {
-        if probe_writable_dir(&real) {
-            return real;
-        }
-    }
-    if ensure_trusted_dir(&layers.runtime) && probe_writable_dir(&layers.runtime) {
-        return layers.runtime.clone();
-    }
-    if let Some(fallback) = layers.private_fallback() {
-        if create_private_dir(fallback) && probe_writable_dir(fallback) {
-            return fallback.to_path_buf();
-        }
-    }
-    // Nothing writable and trustworthy is left, so no state can be saved: keep
-    // the caller's home as a stable path and let `state_dir_is_trusted` stop
-    // the write rather than persisting a pairing token where another account
-    // can read it.
-    home.to_path_buf()
-}
-
-pub(crate) const STATE_FILE: &str = "remote-control-state.json";
-
-fn data_base() -> PathBuf {
-    std::env::var("DSH_REMOTE_DATA_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("."))
-        })
-}
-
-/// Every directory a run may take state from besides the home, resolved once
-/// from the platform. Tests inject a scratch base instead, so no case can read,
-/// write or delete a real user directory.
-pub(crate) struct StateLayers {
-    /// Where a home this process cannot write falls back to: the data directory
-    /// this build runs from.
-    pub(crate) runtime: PathBuf,
-    /// Last resort, absent where the platform offers no private location.
-    pub(crate) fallback: Option<PathBuf>,
-    /// The pre-migration shared `<tmp>/dsh-remote-control`. It is named here
-    /// only to be refused: every local account can write it, so a state file
-    /// found there belongs to nobody in particular.
-    pub(crate) legacy_shared: PathBuf,
-}
-
-impl StateLayers {
-    /// The fallback this run may use. Naming the legacy shared directory there
-    /// (the obvious slip when restoring an old code path) yields nothing.
-    fn private_fallback(&self) -> Option<&Path> {
-        self.fallback
-            .as_deref()
-            .filter(|dir| *dir != self.legacy_shared.as_path())
-    }
-}
-
-fn platform_layers() -> StateLayers {
-    StateLayers {
-        runtime: data_base().join(".runtime"),
-        fallback: fallback_dir(),
-        legacy_shared: legacy_shared_dir(),
-    }
-}
-
-/// The name of the old shared temp directory. It is derived in one place so
-/// that one place can refuse it, instead of every layer quietly knowing it.
-fn legacy_shared_dir() -> PathBuf {
-    std::env::temp_dir().join("dsh-remote-control")
-}
 
 /// Everything the platform can say about a candidate directory. Collecting it
 /// is platform-specific, deciding on it is not: `dir_is_trusted` is pure so
@@ -200,7 +94,7 @@ pub(crate) fn trusted_home_dir(path: &Path) -> Option<PathBuf> {
 /// separator makes one directory look like two. Both spellings reach the shell,
 /// the tunnel scripts and `/status`, so they are normalized in one place: the
 /// data directory, its state path and the home tag must agree.
-fn plain_path(path: &Path) -> PathBuf {
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
     let text = path.to_string_lossy();
     let mut text = match text.strip_prefix(r"\\?\UNC\") {
         Some(rest) => format!(r"\\{rest}"),
@@ -213,7 +107,7 @@ fn plain_path(path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn effective_uid() -> u32 {
+pub(crate) fn effective_uid() -> u32 {
     // SAFETY: geteuid takes no arguments, has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
@@ -221,57 +115,8 @@ fn effective_uid() -> u32 {
 /// Off Unix there is no uid to compare, and `DirFacts::owner` is always `None`
 /// there, so this value is never consulted.
 #[cfg(not(unix))]
-fn effective_uid() -> u32 {
+pub(crate) fn effective_uid() -> u32 {
     0
-}
-
-/// Last-resort writable location for one user's state. The old
-/// `<tmp>/dsh-remote-control` is writable by every local account, so nothing
-/// found there can be attributed to us: on Unix the euid belongs in the name,
-/// and on Windows the directory sits in the account's own local application
-/// data instead of the temp directory.
-fn fallback_dir() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        Some(std::env::temp_dir().join(format!("dsh-remote-control-{}", effective_uid())))
-    }
-    #[cfg(not(unix))]
-    {
-        private_app_dir(std::env::var_os("LOCALAPPDATA"))
-    }
-}
-
-/// The Windows fallback is per-account application data, which is only per-user
-/// when the OS supplies it. `%TEMP%` is not a substitute: service accounts and
-/// redirected profiles point it at shared directories and network drives, whose
-/// contents any other local account may write, so a missing `%LOCALAPPDATA%`
-/// means this layer does not exist rather than that a weaker one applies.
-#[cfg(not(unix))]
-fn private_app_dir(base: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    base.filter(|base| !base.is_empty())
-        .map(|base| PathBuf::from(base).join("dsh-remote-control"))
-}
-
-/// Create the fallback directory owner-only on Unix, then let the directory
-/// gate decide. Creation alone proves nothing: the name is predictable, so
-/// another account may have created it first.
-fn create_private_dir(dir: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let _ = std::fs::DirBuilder::new().mode(0o700).create(dir);
-    }
-    #[cfg(not(unix))]
-    let _ = std::fs::create_dir_all(dir);
-    trusted_dir_nofollow(dir)
-}
-
-/// Create a shared layer when it is missing, then require that it is ours.
-/// Every caller probes writability afterwards, and that probe writes a file:
-/// it must never land inside another account's directory or through a symlink.
-fn ensure_trusted_dir(dir: &Path) -> bool {
-    let _ = std::fs::create_dir_all(dir);
-    trusted_dir_nofollow(dir)
 }
 
 /// The directory holding a state file must itself pass the directory gate
@@ -289,19 +134,32 @@ pub(crate) fn state_dir_is_trusted(path: &Path) -> bool {
 /// shared writable directory is never imported nor deleted. `load_merged_state`
 /// repeats the check on each path, because that is the code reading the bytes.
 pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
-    state_candidates_from(home, active, &platform_layers())
+    state_candidates_from(active, &paths::layers(home))
 }
 
-fn state_candidates_from(home: &Path, active: &Path, layers: &StateLayers) -> Vec<PathBuf> {
-    // The resolved home again: a candidate named through a link would be dropped
-    // by the gate below, and the state file there would never be merged.
-    let mut dirs: Vec<PathBuf> = trusted_home_dir(home).into_iter().collect();
-    dirs.push(layers.runtime.clone());
-    dirs.extend(layers.private_fallback().map(Path::to_path_buf));
+/// The home layer is only in the list once the home passed the directory gate,
+/// which `paths::layers` decides: a home another account can write may have its
+/// base directory swapped out from under us, so nothing inside it is ours.
+fn state_candidates_from(active: &Path, layers: &Layers) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
-    dirs.into_iter()
-        .filter(|dir| trusted_dir_nofollow(dir))
-        .map(|dir| dir.join(STATE_FILE))
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    // A rollback release writes state into the home root again, so a re-upgrade
+    // must merge that file rather than judge it a foreign document.
+    if let Some(home) = layers.home.as_deref() {
+        candidates.push(paths::legacy_home_state(home));
+    }
+    for dir in paths::state_layer_dirs(layers) {
+        if !trusted_dir_nofollow(&dir) {
+            continue;
+        }
+        candidates.push(paths::state_in(&dir));
+        // A migration that could not move this file (another account's file
+        // already holds the base name, or the move failed) leaves it readable
+        // under the old name rather than dropping it.
+        candidates.push(paths::legacy_state_in(&dir));
+    }
+    candidates
+        .into_iter()
         .filter(|path| path != active && seen.insert(path.clone()))
         .collect()
 }
@@ -665,6 +523,7 @@ pub(crate) async fn free_port() -> Option<u16> {
 mod tests {
     use super::*;
     use crate::config::Device;
+    use crate::paths::STATE_FILE;
     use std::sync::Arc;
 
     fn device(id: &str, last_seen: &str, panel_access: bool, panel_access_updated_at: i64) -> Device {
@@ -852,15 +711,21 @@ mod tests {
     /// directory: no case may read, write or delete a real user directory, so
     /// the injected base stands in for `<tmp>`, `%LOCALAPPDATA%` and the
     /// executable's directory.
-    fn scratch_layers(dir: &Path) -> StateLayers {
+    fn scratch_layers(dir: &Path) -> Layers {
         let fallback = dir.join("local-app-data").join("dsh-remote-control");
         std::fs::create_dir_all(fallback.parent().unwrap()).unwrap();
         std::fs::create_dir_all(dir.join("tmp")).unwrap();
-        StateLayers {
+        Layers {
+            home: None,
             runtime: dir.join("runtime"),
             fallback: Some(fallback),
             legacy_shared: dir.join("tmp").join("dsh-remote-control"),
         }
+    }
+
+    /// The base a layer list resolves to, without naming a file in it.
+    fn resolve_base(home: &Path, layers: &Layers) -> PathBuf {
+        paths::Paths::resolve_with(home, layers).base().to_path_buf()
     }
 
     #[cfg(unix)]
@@ -1029,12 +894,42 @@ mod tests {
         assert!(trusted_dir_nofollow(&layers.runtime));
         let home = unwritable_home(&dir);
         assert_eq!(
-            resolve_data_dir_from(&home, &layers),
+            resolve_base(&home, &layers),
             layers.runtime,
             "an owner-only directory is usable"
         );
-        let candidates = state_candidates_from(&home, &dir.join("active.json"), &layers);
+        let candidates = state_candidates_from(&dir.join("active.json"), &layers);
         assert!(candidates.contains(&layers.runtime.join(STATE_FILE)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A rollback release writes into the home root again; the re-upgrade must
+    /// fold that file in, or the devices paired while rolled back vanish.
+    #[test]
+    fn a_state_file_a_rollback_left_in_the_home_root_is_merged() {
+        let dir = scratch("rollback-state");
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        #[cfg(unix)]
+        set_mode(&home, 0o700);
+        let mut layers = scratch_layers(&dir);
+        layers.home = trusted_home_dir(&home);
+        assert!(layers.home.is_some(), "the scratch home is this user's own");
+
+        let active = paths::home_base(&home).join(STATE_FILE);
+        plant_state(&active, "after-upgrade");
+        let legacy = home.join("remote-control-state.json");
+        plant_state(&legacy, "from-rollback");
+
+        let candidates = state_candidates_from(&active, &layers);
+        assert!(candidates.contains(&legacy), "the rolled-back file is a source");
+        let (merged, consumed) = load_merged_state(&active, &candidates, &state_home_tag(&home));
+        let ids: Vec<&str> = merged.devices.iter().map(|d| d.id.as_str()).collect();
+        assert!(
+            ids.contains(&"after-upgrade") && ids.contains(&"from-rollback"),
+            "both pairings survive the round trip: {ids:?}"
+        );
+        assert_eq!(consumed, vec![legacy], "and the stale copy is cleaned up after the merge");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -1050,10 +945,10 @@ mod tests {
         assert!(!trusted_dir_nofollow(&shared), "a directory any account can write is not ours");
         let home = unwritable_home(&dir);
         let active = dir.join("active.json");
-        let candidates = state_candidates_from(&home, &active, &layers);
+        let candidates = state_candidates_from(&active, &layers);
         assert!(!candidates.contains(&state_file));
         assert_eq!(
-            resolve_data_dir_from(&home, &layers),
+            resolve_base(&home, &layers),
             layers.fallback.clone().unwrap(),
             "the private fallback is the layer that still works"
         );
@@ -1079,13 +974,14 @@ mod tests {
         plant_state(&state_file, "planted");
         let home = unwritable_home(&dir);
         let active = dir.join("active.json");
-        let layers = StateLayers {
+        let layers = Layers {
+            home: None,
             runtime: link.clone(),
             fallback: None,
             legacy_shared: dir.join("legacy"),
         };
-        assert!(!state_candidates_from(&home, &active, &layers).contains(&state_file));
-        assert_ne!(resolve_data_dir_from(&home, &layers), link);
+        assert!(!state_candidates_from(&active, &layers).contains(&state_file));
+        assert_ne!(resolve_base(&home, &layers), link);
         assert!(state_file.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1095,13 +991,18 @@ mod tests {
     fn an_untrusted_home_is_not_a_state_source() {
         let dir = scratch("trust-home");
         let home = dir.join("home");
-        let home_state = home.join(STATE_FILE);
-        plant_state(&home_state, "planted");
+        std::fs::create_dir_all(&home).unwrap();
         set_mode(&home, 0o777);
-        let layers = scratch_layers(&dir);
+        // A home another account can write may have its base directory swapped
+        // out, so the home never even becomes a layer of this run.
+        let home_state = paths::home_base(&home).join(STATE_FILE);
+        plant_state(&home_state, "planted");
+        let mut layers = scratch_layers(&dir);
+        assert!(trusted_home_dir(&home).is_none(), "nothing in it is attributable to us");
+        layers.home = trusted_home_dir(&home);
         std::fs::create_dir_all(&layers.runtime).unwrap();
         let active = layers.runtime.join(STATE_FILE);
-        let candidates = state_candidates_from(&home, &active, &layers);
+        let candidates = state_candidates_from(&active, &layers);
         assert!(!candidates.contains(&home_state), "a home others can write is not attributable to us");
         let (merged, consumed) = load_merged_state(&active, &candidates, "tag");
         assert!(merged.devices.iter().all(|d| d.id != "planted"));
@@ -1142,45 +1043,6 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn the_private_directory_is_created_owner_only() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("private-create");
-        let target = dir.join("private");
-        assert!(create_private_dir(&target));
-        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o700, "other accounts must not be able to write the fallback");
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_fallback_directory_belongs_to_this_user_only() {
-        let fallback = fallback_dir().expect("unix always has a temp fallback");
-        assert_ne!(
-            fallback,
-            legacy_shared_dir(),
-            "the shared temp name cannot be attributed to one user"
-        );
-        assert_eq!(
-            fallback.file_name().unwrap().to_string_lossy(),
-            format!("dsh-remote-control-{}", effective_uid())
-        );
-        let layers = platform_layers();
-        assert_eq!(
-            layers.fallback.as_deref(),
-            Some(fallback.as_path()),
-            "the layer list must carry the real fallback, not an empty slot"
-        );
-        assert_eq!(
-            layers.legacy_shared,
-            std::env::temp_dir().join("dsh-remote-control"),
-            "the refused name must be the directory the old build used"
-        );
-        assert!(layers.runtime.ends_with(".runtime"));
-    }
-
     /// The old shared `<tmp>/dsh-remote-control` was writable by every local
     /// account, so a state file there belongs to nobody in particular: reading
     /// it would adopt another account's devices and its pairing token, and
@@ -1197,7 +1059,8 @@ mod tests {
         plant_state(&planted, "planted");
         // Offered as the fallback on purpose: restoring the old code path is how
         // this directory would come back, and it must still be refused there.
-        let layers = StateLayers {
+        let layers = Layers {
+            home: None,
             runtime: dir.join("runtime"),
             fallback: Some(legacy.clone()),
             legacy_shared: legacy.clone(),
@@ -1205,12 +1068,12 @@ mod tests {
         let home = unwritable_home(&dir);
         let active = dir.join("active.json");
 
-        let candidates = state_candidates_from(&home, &active, &layers);
+        let candidates = state_candidates_from(&active, &layers);
         assert!(
             !candidates.contains(&planted),
             "the shared temp directory must never be read: {candidates:?}"
         );
-        assert_ne!(resolve_data_dir_from(&home, &layers), legacy, "nor written");
+        assert_ne!(resolve_base(&home, &layers), legacy, "nor written");
         let (merged, consumed) = load_merged_state(&active, &candidates, "tag");
         assert!(
             merged.devices.iter().all(|d| d.id != "planted"),
@@ -1230,7 +1093,8 @@ mod tests {
         let base = dir.join("local-app-data");
         std::fs::create_dir_all(&base).unwrap();
         let fallback = base.join("dsh-remote-control");
-        let layers = StateLayers {
+        let layers = Layers {
+            home: None,
             runtime: dir.join("runtime"),
             fallback: Some(fallback.clone()),
             legacy_shared: dir.join("legacy"),
@@ -1240,17 +1104,22 @@ mod tests {
         // fails, so only the last layer can answer.
         std::fs::write(dir.join("runtime"), b"x").unwrap();
 
-        let resolved = resolve_data_dir_from(&home, &layers);
+        let resolved = resolve_base(&home, &layers);
         assert_eq!(resolved, fallback, "the fallback is the layer that still works");
         assert!(resolved.starts_with(&base), "and it sits inside the injected base");
         let app = crate::test_support::test_app(&resolved, Config::default(), None);
         try_save_state_file(&app, &State::default()).unwrap();
         assert!(fallback.join(STATE_FILE).exists(), "the state file really lands there");
-        let candidates = state_candidates_from(&home, &dir.join("active.json"), &layers);
+        let candidates = state_candidates_from(&dir.join("active.json"), &layers);
+        assert_eq!(
+            candidates.first(),
+            Some(&fallback.join(STATE_FILE)),
+            "the base name is read back first: {candidates:?}"
+        );
         assert_eq!(
             candidates,
-            vec![fallback.join(STATE_FILE)],
-            "and it is the only place state is read back from: {candidates:?}"
+            vec![fallback.join(STATE_FILE), fallback.join("remote-control-state.json")],
+            "plus the old name a failed migration may leave beside it: {candidates:?}"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1277,16 +1146,21 @@ mod tests {
             plain_path(&std::fs::canonicalize(&real_home).unwrap()),
             "the link resolves to the directory it names"
         );
-        let layers = StateLayers {
+        let layers = Layers {
+            home: trusted_home_dir(&link),
             runtime: dir.join("runtime"),
             fallback: None,
             legacy_shared: dir.join("legacy"),
         };
-        assert_eq!(resolve_data_dir_from(&link, &layers), resolved, "state goes to the resolved home");
-        let planted = resolved.join(STATE_FILE);
+        assert_eq!(
+            resolve_base(&link, &layers),
+            paths::home_base(&resolved),
+            "state goes to the base of the resolved home"
+        );
+        let planted = paths::home_base(&resolved).join(STATE_FILE);
         plant_state(&planted, "mine");
         let active = dir.join("active.json");
-        let candidates = state_candidates_from(&link, &active, &layers);
+        let candidates = state_candidates_from(&active, &layers);
         assert!(candidates.contains(&planted), "and its leftovers are adopted: {candidates:?}");
         let (merged, _) = load_merged_state(&active, &candidates, "tag");
         assert!(merged.devices.iter().any(|d| d.id == "mine"));
@@ -1309,40 +1183,15 @@ mod tests {
         assert!(trusted_home_dir(&link).is_some(), "only the home rule resolves a link");
         assert!(!trusted_dir_nofollow(&link));
         std::fs::write(dir.join("runtime"), b"x").unwrap();
-        let layers = StateLayers {
+        let layers = Layers {
+            home: None,
             runtime: dir.join("runtime"),
             fallback: Some(link.clone()),
             legacy_shared: dir.join("legacy"),
         };
         let home = unwritable_home(&dir);
-        assert_ne!(resolve_data_dir_from(&home, &layers), link, "nothing is written through it");
+        assert_ne!(resolve_base(&home, &layers), link, "nothing is written through it");
         std::fs::remove_dir_all(&dir).ok();
-    }
-
-    /// A missing `%LOCALAPPDATA%` must not fall back to the temp directory, and
-    /// the real layer list must carry the per-account directory the run does get:
-    /// a layer that silently disappears would look exactly like this one.
-    #[cfg(not(unix))]
-    #[test]
-    fn the_windows_fallback_needs_local_app_data_and_never_the_temp_directory() {
-        assert_eq!(private_app_dir(None), None);
-        assert_eq!(private_app_dir(Some(std::ffi::OsString::from(""))), None);
-        let base = r"C:\Users\someone\AppData\Local";
-        assert_eq!(
-            private_app_dir(Some(std::ffi::OsString::from(base))),
-            Some(PathBuf::from(base).join("dsh-remote-control"))
-        );
-        let fallback = fallback_dir().expect("a Windows run always has %LOCALAPPDATA%");
-        assert!(
-            !fallback.starts_with(std::env::temp_dir()),
-            "the temp directory is never a fallback: {}",
-            fallback.display()
-        );
-        assert_eq!(
-            platform_layers().fallback.as_deref(),
-            Some(fallback.as_path()),
-            "the layer list must carry it, not an empty slot"
-        );
     }
 
     /// A state file reached through a link at its own name is not read: the

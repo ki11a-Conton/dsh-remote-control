@@ -13,9 +13,22 @@
     }
 
     fn write_doc(dir: &Path, text: &str) -> PathBuf {
-        let path = dir.join(CONFIG_FILE_NAME);
+        let path = dir.join(crate::paths::CONFIG_FILE);
         fs::write(&path, text).unwrap();
         path
+    }
+
+    /// The base a run would use, as the selection would hand it over.
+    fn base_at(dir: &Path) -> crate::paths::Paths {
+        crate::paths::Paths::at(dir.to_path_buf())
+    }
+
+    /// Write a config into a home's own base: that is the only place this build
+    /// reads a home config from.
+    fn write_home_doc(home: &Path, text: &str) -> PathBuf {
+        let base = crate::paths::home_base(home);
+        fs::create_dir_all(&base).unwrap();
+        write_doc(&base, text)
     }
 
     fn valid_doc(port: u16, ttl: u32) -> String {
@@ -76,7 +89,7 @@
         assert_eq!(preserved_unknown_keys(&doc), vec!["config.note".to_string()]);
 
         // Reading/startup with no auto changes never rewrites the BOM file.
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let started = load_startup_config(&path, &ov, true);
         assert!(!started.invalid_mode);
         assert_eq!(started.active_revision, revision_of(raw.as_bytes()));
@@ -105,7 +118,7 @@
         let dir = temp_dir("invalid");
         let raw = "{\n  \"config\": {\n    \"port\": 18765,\n  }\n}\n";
         let path = write_doc(&dir, raw);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         fs::write(&ov, "{\"enabled\":true}").unwrap();
 
         let disk = read_disk(&path);
@@ -127,7 +140,7 @@
         let copy = started.corrupt_copy.expect("corrupt copy");
         assert_eq!(fs::read(&copy).unwrap(), raw.as_bytes());
         let name = copy.file_name().unwrap().to_string_lossy().to_string();
-        assert!(name.starts_with("remote-control-config.corrupt-"));
+        assert!(name.starts_with("config.corrupt-"));
         assert!(name.ends_with(".json"));
         assert!(list_backups(&path).is_empty());
 
@@ -141,7 +154,7 @@
     #[test]
     fn structural_errors_and_alias_conflicts_are_invalid_without_leaking_values() {
         let dir = temp_dir("invalid-shapes");
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let path = write_doc(&dir, "[1, 2, 3]");
         assert!(matches!(read_disk(&path).kind, DiskKind::Invalid(_)));
         fs::write(&path, r#"{"version":1,"config":"nope"}"#).unwrap();
@@ -357,7 +370,7 @@
     #[test]
     fn missing_base_rebuilds_document_without_backup() {
         let dir = temp_dir("missing");
-        let path = dir.join(CONFIG_FILE_NAME);
+        let path = dir.join(crate::paths::CONFIG_FILE);
         let active_raw = serde_json::to_vec(&json!({
             "version": 1,
             "config": {
@@ -390,8 +403,8 @@
     #[test]
     fn startup_missing_creates_file_with_empty_upstream() {
         let dir = temp_dir("startup-missing");
-        let path = dir.join(CONFIG_FILE_NAME);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let path = dir.join(crate::paths::CONFIG_FILE);
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let started = load_startup_config(&path, &ov, true);
         assert!(!started.invalid_mode);
         assert!(path.exists());
@@ -413,7 +426,7 @@
         let dir = temp_dir("startup-code");
         let raw = r#"{"version":1,"config":{"port":18765,"accessCodeEnabled":true,"accessCode":"","customNote":1}}"#;
         let path = write_doc(&dir, raw);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let started = load_startup_config(&path, &ov, true);
         assert!(!started.invalid_mode);
         assert!(is_digits6(&started.config.access_code), "missing code is generated");
@@ -432,7 +445,7 @@
         let dir = temp_dir("startup-override");
         let raw = valid_doc(18765, 30);
         let path = write_doc(&dir, &raw);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         fs::write(&ov, "{\"enabled\":true}").unwrap();
 
         // Read-only home: override stays the effective keepAwake, no writes.
@@ -461,7 +474,7 @@
         let dir = temp_dir("port-zero");
         let raw = r#"{"version":1,"config":{"port":0,"accessCode":"123456","bind":[" auto "],"publicBaseUrls":["https://x.test/path"],"publicLabels":{"*.Example.COM.":"Label"},"pairTtlMinutes":30,"keepAwake":false}}"#;
         let path = write_doc(&dir, raw);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let started = load_startup_config(&path, &ov, true);
         assert!(!started.invalid_mode);
         assert_eq!(started.config.port, 0, "requested port must not be rewritten");
@@ -575,7 +588,7 @@
     fn keep_awake_falls_back_to_override_and_refuses_bad_files() {
         let dir = temp_dir("keep-awake");
         let path = write_doc(&dir, &valid_doc(18765, 30));
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let before = fs::read(&path).unwrap();
         persist_keep_awake_with_failing_commit(&path, &ov, true).unwrap();
         assert_eq!(fs::read(&path).unwrap(), before, "failed write must not touch the file");
@@ -649,7 +662,7 @@
 
         // Transaction validation refuses to write while an invalid field is on disk.
         let dir = temp_dir("semantic");
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let raw = serde_json::to_string(&json!({
             "version": 1,
             "config": {"port": 18765, "accessCode": "123456", "upstream": "https://bad.example"}
@@ -717,7 +730,7 @@
         let dir = temp_dir("startup-ro-code");
         let raw = r#"{"version":1,"config":{"port":18765,"accessCodeEnabled":true,"accessCode":"","customNote":1}}"#;
         let path = write_doc(&dir, raw);
-        let ov = dir.join("remote-control-keep-awake.json");
+        let ov = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let ro = load_startup_config(&path, &ov, false);
         assert!(!ro.invalid_mode);
         assert_eq!(ro.config.access_code, "", "read-only home must not invent an in-memory code");
@@ -752,10 +765,10 @@
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data).unwrap();
         let raw = valid_doc(18888, 45);
-        let home_config = write_doc(&home, &raw);
-        let data_config = data.join(CONFIG_FILE_NAME);
+        let home_config = write_home_doc(&home, &raw);
+        let data_config = data.join(crate::paths::CONFIG_FILE);
 
-        let picked = resolve_effective_config_path(&home, &data);
+        let picked = resolve_effective_config_path(&base_at(&data), &home);
 
         assert_eq!(picked, data_config);
         assert_eq!(fs::read(&picked).unwrap(), raw.as_bytes());
@@ -764,7 +777,7 @@
 
         // The migrated copy is a normal writable startup config: a prior
         // read-only keepAwake override is adopted and then removed.
-        let override_path = data.join(crate::config::KEEP_AWAKE_OVERRIDE_FILE);
+        let override_path = data.join(crate::paths::KEEP_AWAKE_FILE);
         crate::config::write_keep_awake_override(&override_path, true).unwrap();
         let startup = load_startup_config(&picked, &override_path, probe_writable(&picked));
         assert!(startup.config.keep_awake);
@@ -786,10 +799,10 @@
         fs::create_dir_all(&data).unwrap();
         let home_raw = valid_doc(18888, 45);
         let data_raw = valid_doc(19999, 60);
-        write_doc(&home, &home_raw);
+        write_home_doc(&home, &home_raw);
         let data_config = write_doc(&data, &data_raw);
 
-        let picked = resolve_effective_config_path(&home, &data);
+        let picked = resolve_effective_config_path(&base_at(&data), &home);
 
         assert_eq!(picked, data_config);
         assert_eq!(fs::read(&data_config).unwrap(), data_raw.as_bytes());
@@ -811,16 +824,16 @@
         let data = root.join("data");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data).unwrap();
-        let home_config = write_doc(&home, &valid_doc(18888, 45));
+        let home_config = write_home_doc(&home, &valid_doc(18888, 45));
         fs::set_permissions(&home, fs::Permissions::from_mode(0o777)).unwrap();
-        let data_config = data.join(CONFIG_FILE_NAME);
+        let data_config = data.join(crate::paths::CONFIG_FILE);
 
-        assert_eq!(resolve_effective_config_path(&home, &data), data_config);
+        assert_eq!(resolve_effective_config_path(&base_at(&data), &home), data_config);
         assert!(!data_config.exists(), "nothing may be seeded out of an untrusted home");
 
         fs::write(&home_config, "{ not json").unwrap();
         assert_eq!(
-            resolve_effective_config_path(&home, &data),
+            resolve_effective_config_path(&base_at(&data), &home),
             data_config,
             "nor may its damaged file become the effective config"
         );
@@ -838,15 +851,15 @@
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data).unwrap();
         let home_raw = valid_doc(18888, 45);
-        write_doc(&home, &home_raw);
+        write_home_doc(&home, &home_raw);
         let Some(alias) = crate::test_support::alias_to(&home) else {
             eprintln!("[core] skipped: this account cannot create a directory alias");
             fs::remove_dir_all(&root).ok();
             return;
         };
-        let data_config = data.join(CONFIG_FILE_NAME);
+        let data_config = data.join(crate::paths::CONFIG_FILE);
 
-        assert_eq!(resolve_effective_config_path(&alias, &data), data_config);
+        assert_eq!(resolve_effective_config_path(&base_at(&data), &alias), data_config);
         assert_eq!(
             fs::read(&data_config).unwrap(),
             home_raw.as_bytes(),
@@ -862,30 +875,95 @@
         let data = root.join("data");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&data).unwrap();
-        let home_config = write_doc(&home, "{ not json");
+        let home_config = write_home_doc(&home, "{ not json");
 
-        let picked = resolve_effective_config_path(&home, &data);
-        assert_eq!(picked, home_config, "invalid home config stays the effective path");
-        assert!(!data.join(CONFIG_FILE_NAME).exists());
+        let picked = resolve_effective_config_path(&base_at(&data), &home);
+        assert_eq!(picked, home_config, "an invalid home config stays the effective path");
+        assert!(!data.join(crate::paths::CONFIG_FILE).exists());
 
         fs::remove_file(&home_config).unwrap();
-        let picked = resolve_effective_config_path(&home, &data);
-        assert_eq!(picked, data.join(CONFIG_FILE_NAME));
+        let picked = resolve_effective_config_path(&base_at(&data), &home);
+        assert_eq!(picked, data.join(crate::paths::CONFIG_FILE));
         assert!(!picked.exists(), "missing config is created by startup in the data dir");
         fs::remove_dir_all(&root).ok();
     }
 
     #[test]
-    fn effective_config_path_uses_home_when_data_dir_is_home() {
+    fn effective_config_path_uses_the_home_base_directly() {
         let root = temp_dir("cfg-same-home");
         let home = root.join("home");
         fs::create_dir_all(&home).unwrap();
         let raw = valid_doc(18765, 30);
-        let home_config = write_doc(&home, &raw);
+        let home_config = write_home_doc(&home, &raw);
 
-        assert_eq!(resolve_effective_config_path(&home, &home), home_config);
+        assert_eq!(
+            resolve_effective_config_path(&base_at(&crate::paths::home_base(&home)), &home),
+            home_config,
+            "the home layer is its own base: nothing is copied anywhere"
+        );
         assert_eq!(fs::read(&home_config).unwrap(), raw.as_bytes());
         fs::remove_dir_all(&root).ok();
+    }
+
+    /// A migration that could not finish leaves the old document in the home
+    /// root. Starting must adopt those bytes, not mint a new access code beside
+    /// a perfectly good config.
+    #[test]
+    fn a_base_without_config_adopts_the_old_home_document() {
+        let root = temp_dir("cfg-adopt-legacy");
+        let home = root.join("home");
+        fs::create_dir_all(crate::paths::home_base(&home)).unwrap();
+        let raw = valid_doc(18765, 30);
+        fs::write(home.join("remote-control-config.json"), &raw).unwrap();
+
+        let picked = resolve_effective_config_path(&base_at(&crate::paths::home_base(&home)), &home);
+
+        assert_eq!(picked, crate::paths::home_config(&home), "the seed lands in the base");
+        assert_eq!(fs::read(&picked).unwrap(), raw.as_bytes(), "with the old bytes");
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// The old document may sit in a directory this working copy does not own
+    /// outright, so a link there is not a document to adopt.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_old_document_is_not_adopted() {
+        let root = temp_dir("cfg-legacy-link");
+        let home = root.join("home");
+        fs::create_dir_all(crate::paths::home_base(&home)).unwrap();
+        let outside = root.join("outside.json");
+        let raw = valid_doc(18765, 30);
+        fs::write(&outside, &raw).unwrap();
+        std::os::unix::fs::symlink(&outside, home.join("remote-control-config.json")).unwrap();
+
+        let picked = resolve_effective_config_path(&base_at(&crate::paths::home_base(&home)), &home);
+
+        assert_eq!(picked, crate::paths::home_config(&home));
+        assert!(!picked.exists(), "nothing was minted from a link");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A junction or link at the base name hands every file inside it to
+    /// whoever points it elsewhere, so a document reached through one is not a
+    /// seed — even when the home itself is this user's own.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_home_base_is_not_a_seed_source() {
+        let root = temp_dir("cfg-linked-base");
+        let home = root.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let elsewhere = root.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("config.json"), valid_doc(18765, 30)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, crate::paths::home_base(&home)).unwrap();
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+
+        let picked = resolve_effective_config_path(&base_at(&data), &home);
+
+        assert_eq!(picked, data.join(crate::paths::CONFIG_FILE));
+        assert!(!picked.exists(), "the linked document was not adopted");
+        std::fs::remove_dir_all(&root).ok();
     }
 
     /// A DSH_HOME that is a regular file makes every path inside it unusable:
@@ -898,12 +976,15 @@
         fs::write(&home, b"not a directory").unwrap();
         let data = root.join("data");
         fs::create_dir_all(&data).unwrap();
-        let home_config = home.join(CONFIG_FILE_NAME);
+        let home_config = crate::paths::home_config(&home);
 
         assert!(matches!(read_disk(&home_config).kind, DiskKind::Missing));
         let startup = load_startup_config(&home_config, &root.join("keep-awake.json"), false);
         assert!(!startup.invalid_mode, "an unusable location is not a corrupt document");
         assert!(startup.parse_error.is_none(), "{:?}", startup.parse_error);
-        assert_eq!(resolve_effective_config_path(&home, &data), data.join(CONFIG_FILE_NAME));
+        assert_eq!(
+            resolve_effective_config_path(&base_at(&data), &home),
+            data.join(crate::paths::CONFIG_FILE)
+        );
         fs::remove_dir_all(&root).ok();
     }

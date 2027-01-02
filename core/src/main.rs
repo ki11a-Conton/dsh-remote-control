@@ -2,6 +2,7 @@ mod config;
 mod config_api;
 mod config_store;
 mod pages;
+mod paths;
 mod power;
 mod proxy;
 mod request;
@@ -26,7 +27,7 @@ use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -82,7 +83,8 @@ pub(crate) struct FailEntry {
 /// `proxy` (HTTP + WebSocket), `state` (persistence, address discovery),
 /// `config_store` / `config_api` (single-writer config transactions + views).
 pub(crate) struct App {
-    pub(crate) data_dir: PathBuf,
+    /// Every file this run writes is a name inside this directory.
+    pub(crate) paths: paths::Paths,
     pub(crate) config_path: PathBuf,
     pub(crate) override_path: PathBuf,
     pub(crate) state_path: PathBuf,
@@ -117,7 +119,7 @@ pub(crate) struct App {
     /// Whole-document invalid at startup: admin-only safe mode (no remote
     /// listener, no tunnels, no access code, no keep-awake request).
     pub(crate) invalid_mode: bool,
-    /// Read-only home keeps `remote-control-keep-awake.json` effective.
+    /// Read-only home keeps the keep-awake override file effective.
     pub(crate) keep_awake_override_active: AtomicBool,
 }
 
@@ -297,7 +299,7 @@ fn write_status_file(app: &App) {
     lines.extend(public_lines);
     lines.extend(lan_lines);
     if lines.last().map(|l| l == "访问入口:").unwrap_or(false) {
-        lines.push("  (没有可用的访问地址; 检查 remote-control-config.json 的 bind/publicBaseUrl)".to_string());
+        lines.push("  (没有可用的访问地址; 检查 config.json 的 bind/publicBaseUrl)".to_string());
     }
     lines.push(format!(
         "已配对设备: {}",
@@ -317,9 +319,26 @@ fn write_status_file(app: &App) {
         "[info] rust-core pairTokenLength={} devices={} port={}",
         token_len, device_count, app.bound_port
     ));
-    let path = app.data_dir.join("remote-control-url.txt");
+    let path = app.paths.url();
     if let Err(err) = write_atomic(&path, &format!("{}\n", lines.join("\n"))) {
         eprintln!("[core] write status file failed: {err}");
+    }
+}
+
+/// Say where this run keeps its files when that is not the home's own base: a
+/// read-only home and a home this user does not own have different fixes.
+fn report_base_layer(home: &Path, paths: &paths::Paths) {
+    match paths.layer() {
+        paths::Layer::Home => {}
+        paths::Layer::Unusable => eprintln!(
+            "[core] no state directory is private to this user; state updates will not be saved ({})",
+            home.display()
+        ),
+        _ => eprintln!(
+            "[core] home {} is not writable; using data directory {} for state",
+            home.display(),
+            paths.base().display()
+        ),
     }
 }
 
@@ -335,26 +354,17 @@ async fn main() {
     // state rewritten on every start.
     let home_dir = trusted_home_dir(&home);
     let known_home = home_dir.clone().unwrap_or_else(|| home.clone());
-    let data_dir = resolve_data_dir(&home);
-    if data_dir != known_home {
-        eprintln!(
-            "[core] home {} is not writable; using data directory {} for state",
-            home.display(),
-            data_dir.display()
-        );
-    } else if home_dir.is_none() {
-        eprintln!(
-            "[core] no state directory is private to this user; state updates will not be saved ({})",
-            home.display()
-        );
-    }
+    // Resolving the base also moves an older install onto it, so every read
+    // below already sees the one layout this build uses.
+    let paths = paths::Paths::resolve(&home);
+    report_base_layer(&known_home, &paths);
     let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
 
-    // A writable home keeps using its own config; when the home is read-only
-    // for this process, a valid home config is seeded once into the writable
-    // data directory so panel saves continue to work there.
-    let config_path = config_store::resolve_effective_config_path(&known_home, &data_dir);
-    let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
+    // The base inside a writable home holds the config; when the base had to be
+    // another layer (read-only home), a valid home config is seeded into it once
+    // so panel saves continue to work there.
+    let config_path = config_store::resolve_effective_config_path(&paths, &known_home);
+    let keep_awake_override_path = paths.keep_awake();
     let writable_initial = config_store::probe_writable(&config_path);
 
     // ---- config ---------------------------------------------------------
@@ -378,14 +388,14 @@ async fn main() {
     let keep_awake_override_active = startup.keep_awake_override_active;
 
     // ---- state ----------------------------------------------------------
-    let state_path = data_dir.join(STATE_FILE);
+    let state_path = paths.state();
     // Any leftover state from an earlier run is folded in on every start, not
     // only while the home is unwritable; otherwise a revoke written to the
     // fallback would be ignored once the home becomes writable again.
     let leftovers = state_candidates(&home, &state_path);
     let home_tag = state_home_tag(&home);
     let (mut state, consumed) = load_merged_state(&state_path, &leftovers, &home_tag);
-    let mut state_dirty = (data_dir != known_home || !consumed.is_empty()) && !invalid_mode;
+    let mut state_dirty = (paths.layer() != paths::Layer::Home || !consumed.is_empty()) && !invalid_mode;
     if state.home != home_tag {
         state.home = home_tag;
         state_dirty = state_dirty || !invalid_mode;
@@ -565,7 +575,7 @@ async fn main() {
             Ok(()) => {
                 // Once the authoritative file holds the merge, the leftovers
                 // are stale copies that could otherwise resurrect deletions.
-                if data_dir == known_home {
+                if paths.layer() == paths::Layer::Home {
                     for path in &consumed {
                         if let Err(err) = std::fs::remove_file(path) {
                             eprintln!("[core] remove stale state failed {}: {err}", path.display());
@@ -633,7 +643,7 @@ async fn main() {
     let admin_port = admin_listener.local_addr().map(|a| a.port()).unwrap_or(0);
 
     let app = Arc::new(App {
-        data_dir,
+        paths,
         config_path,
         override_path: keep_awake_override_path,
         state_path,
@@ -783,29 +793,27 @@ pub(crate) mod test_support {
         Some(link)
     }
 
+    /// Write the app's on-disk document and answer the bytes the live snapshot
+    /// must act on: exactly what the file now holds.
+    fn test_app_document(config_path: &Path, config: &Config, raw: Option<&[u8]>) -> Vec<u8> {
+        let bytes = raw.map(|raw| raw.to_vec()).unwrap_or_else(|| {
+            crate::config_store::first_document_bytes(config)
+        });
+        std::fs::write(config_path, &bytes).unwrap();
+        bytes
+    }
+
     /// Build an App backed by a temp directory and a fake power backend.
     /// `config` is the running snapshot; the disk file holds `raw` when given,
     /// otherwise the canonical first document of `config` (so state is
     /// in-sync out of the box).
     pub(crate) fn test_app(home: &Path, config: Config, raw: Option<&[u8]>) -> Arc<App> {
-        let config_path = home.join(crate::config_store::CONFIG_FILE_NAME);
-        let disk_bytes = match raw {
-            Some(bytes) => {
-                std::fs::write(&config_path, bytes).unwrap();
-                bytes.to_vec()
-            }
-            None => {
-                let bytes = crate::config_store::first_document_bytes(&config);
-                std::fs::write(&config_path, &bytes).unwrap();
-                bytes
-            }
-        };
-        let active_bytes = match raw {
-            Some(bytes) => bytes.to_vec(),
-            None => disk_bytes.clone(),
-        };
+        let paths = crate::paths::Paths::at(home.to_path_buf());
+        let config_path = paths.config();
+        let active_bytes = test_app_document(&config_path, &config, raw);
         let revision = crate::config_store::revision_of(&active_bytes);
-        let override_path = home.join(config::KEEP_AWAKE_OVERRIDE_FILE);
+        let override_path = paths.keep_awake();
+        let state_path = paths.state();
         let power = power::PowerManager::for_app_test(config_path.clone(), override_path.clone(), config.clone());
         let runtime = RuntimeConfig {
             config: config.clone(),
@@ -814,10 +822,10 @@ pub(crate) mod test_support {
             active_raw_bytes: Arc::new(active_bytes),
         };
         Arc::new(App {
-            data_dir: home.to_path_buf(),
+            paths,
             config_path,
             override_path,
-            state_path: home.join("remote-control-state.json"),
+            state_path,
             runtime: RwLock::new(runtime),
             power,
             upstream: parse_upstream("http://127.0.0.1:5433").unwrap(),

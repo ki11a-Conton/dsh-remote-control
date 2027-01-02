@@ -461,11 +461,11 @@ mod tests {
             crate::config::random_b64url(4)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("remote-control-config.json");
+        let path = dir.join(crate::paths::CONFIG_FILE);
         // Startup always writes the config before the UI can toggle; mirror
         // that here so persist_keep_awake has a real document to patch.
         std::fs::write(&path, r#"{"version":1,"config":{"keepAwake":false}}"#).unwrap();
-        let override_path = dir.join(crate::config::KEEP_AWAKE_OVERRIDE_FILE);
+        let override_path = dir.join(crate::paths::KEEP_AWAKE_FILE);
         (path, override_path)
     }
 
