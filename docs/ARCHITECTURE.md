@@ -88,7 +88,7 @@
 - 配对 POST 请求体上限 16 KiB，接受 JSON（`t`/`token`、`code`）或表单编码；token 无效返回 `410`，访问码错误返回 `401` 配对页并提示剩余次数。
 - 未配对请求的分流：WebSocket 握手 `401` 文本；文档导航（GET/HEAD 且 `Accept` 含 `text/html`，或路径为 `/`、`/index.html`）返回配对页；`/api/*` 返回 `401` JSON `pairing-required`；其余 `401` 文本。
 - 远程监听器路由：`/__remote_control__` 与 `/__remote_control__/` 只做配对页或 `?t=` 配对；`/__remote_control__/pair` 做 GET 页面、GET `?t=` 配对或 POST 配对；`/__remote_control__/whoami` 对任何已配对设备返回 `{ok, local:false, admin, deviceId}`；其余 `/__remote_control__/*` 仅 `admin` 设备命中白名单——`status`、`doctor`、`refresh`、`revoke`、`keep-awake`、`config`、`config/apply`、`access-code`、`device-role`——其他路径与任何 WebSocket 升级一律 `404`。
-- 含点段、编码点或反斜杠点段的远程路径在任何判定前直接 `400`：上游按 WHATWG 归一化路径，只按字面前缀判定会被折叠后的同名路径绕过。
+- 远程路径在判定前先拒点段（触发条件与状态码见 [CONFIG · 暴露范围](CONFIG.md#暴露范围)）：上游按 WHATWG 归一化会折叠进白名单命名空间，只按字面前缀判定会被绕过。
 - DSH 宿主侧注册的 `/__remote_control__/*` 管理路由与配置路由只存在于 DSH 本机网页服务；远程设备只有管理员经内核白名单可达，`/admin` 本机管理页仍只在本机可用。
 - `/__remote_ui__/dirs` 有意开放给已配对远程设备：它不在 `/__remote_control__/` 命名空间下，经代理到达 DSH，供远程页面「添加工作区」浏览宿主目录；宿主路由声明 `auth: 'anonymous'`，处理器要求 `x-dsh-remote-control: 1`，且内核只转发已配对设备；它没有路径白名单（宿主操作者自己的机器），每层最多返回 1000 项，返回绝对路径（相对输入按宿主 cwd 解析）。
 - 同源检查（`is_cross_site`）：`Sec-Fetch-Site: cross-site` 直接拒绝；有 `Origin` 时解析为 http/https 并把 host[:port] 与 Host 头比较，不等、非 http(s) 或不可解析即拒绝；无 `Origin` 且非 cross-site 时放行旧客户端。
