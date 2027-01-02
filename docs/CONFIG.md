@@ -75,7 +75,7 @@
 
 - `$DSH_HOME`（默认 `%USERPROFILE%\.dsh` / `~/.dsh`）对内核可写时直接使用。
 - 否则先试 `DSH_REMOTE_DATA_DIR`（relay 传入插件目录）下的 `.runtime/`；仍不可写时回退系统临时目录 `dsh-remote-control`；都不可写时退回 `$DSH_HOME`。
-- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（较新的 `lastSeenAt` 优先，配对 token 取过期更晚者），之后以 `statePath` 为准。
+- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`admin` 取较新 `adminUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后只读 home 文件，上一轮写进可写目录的那份不再参与合并。
 - 配置：见[配置文件与生效路径](#配置文件与生效路径)；home 只读且配置有效时首次按字节复制到可写数据目录的 `remote-control-config.json`，之后该副本为唯一生效文件。
 
 ### 生成文件
@@ -107,7 +107,7 @@
 | `/__remote_control__/status` | GET, HEAD | 机器可读状态（JSON）：运行状态、版本、端口、地址、设备、隧道状态、`configPath` 与 `statePath` 等（结构见下）。不要求 `x-dsh-remote-control`；非安全模式下配对 token 为空或过期时轮换并写状态文件。含访问码与一次性 token，注意保密。 |
 | `/__remote_control__/refresh` | POST | 轮换配对 token 并返回新二维码（完整状态）；需要 `x-dsh-remote-control: 1`。 |
 | `/__remote_control__/revoke` | POST | 移除设备，body 为 `{"id":"<设备 id>"}`；需要 `x-dsh-remote-control: 1`，返回完整状态。 |
-| `/__remote_control__/device-role` | POST | 设置设备角色，body 为 `{"id":"<设备 id>","admin":true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。请求体非 JSON 或字段缺失返回 400（`bad-json` / `missing-id` / `missing-admin`），未知 id 返回 404 `unknown-device`，安全模式返回 503 `state-readonly`。 |
+| `/__remote_control__/device-role` | POST | 设置设备角色，body 为 `{"id":"<设备 id>","admin":true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。请求体非 JSON 或字段缺失返回 400（`bad-json` / `missing-id` / `missing-admin`），未知 id 返回 404 `unknown-device`，安全模式返回 503 `state-readonly`，状态文件写入失败返回 503 `state-write-failed`（body 带 `applied: true`：改动已在本进程生效，重启后会回到改动前的值）。 |
 | `/__remote_control__/keep-awake` | POST | 切换「保持电脑唤醒」，body 为 `{"enabled": true 或 false}`；需要 `x-dsh-remote-control: 1`，返回完整状态。非 Windows 仅「开启」返回 501 `keep-awake-unsupported`，「关闭」/ 重复关闭幂等成功；配置无效 422，其它 500。 |
 | `/__remote_control__/config` | GET | 个人配置视图 `ConfigView`（字段以代码 `config_view` 为准，含 `ok`、`apiVersion`、`pluginVersion`、`safeMode`、`configPath` / `writePath`、`backupPath`、`exists`、`writable`、`state`、`revision` / `activeRevision`、`mtimeMs`、`size`、`parseError`、`pendingFields`、`restartRequired` / `restartFields`、`warnings`、`values`（可编辑字段）、`readOnly`、`accessCode` 元数据（`configured` / `length` / `format`，不回显访问码）、`preservedUnknownKeys`、`upstreamSource` 等）。无副作用：不轮换 token、不写状态文件。需要已登录 DSH 会话 + 该头 + 同源 / 回环门禁。 |
 | `/__remote_control__/config` | POST | 保存面板可编辑字段，body 为 `{baseRevision, changes, confirm?}`；`changes` 仅允许 `lanAccess`、`port`、`accessCodeEnabled`、`pairTtlMinutes`、`deviceMaxAgeDays`、`publicBaseUrls`、`publicLabels`（`accessCode` 只能走 `/access-code`，`keepAwake` 只能走 `/keep-awake`，只读字段返回 400 `field-not-editable`）。返回 `{ok, changed, restartRequired, restarted, restartFields, liveApplied, config}`（`config` 为最新视图）；`lanAccess` / `port` 变化时由 relay 按需重启内核约 1 秒。需要已登录 DSH 会话 + 该头 + 同源 / 回环门禁。 |
