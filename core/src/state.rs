@@ -67,16 +67,26 @@ pub(crate) fn load_state_at(path: &Path) -> Option<State> {
         .and_then(|text| serde_json::from_str::<State>(&text).ok())
 }
 
-/// Merge two state files by device id (newest lastSeen wins) and keep the
-/// pair token with the later expiry. Used when the primary file still has
-/// older devices but the writable fallback has newer pairings.
+/// Merge two state files by device id and keep the pair token with the later
+/// expiry. Device facts follow `lastSeenAt`, but the role follows its own
+/// timestamp: whichever file recorded the role last wins, and an exact tie
+/// keeps the role only when both agree, so a stale file can never re-grant.
 pub(crate) fn merge_states(mut a: State, b: State) -> State {
     for device in b.devices {
         match a.devices.iter_mut().find(|d| d.id == device.id) {
             Some(existing) => {
+                let (admin, admin_updated_at) = if device.admin_updated_at > existing.admin_updated_at {
+                    (device.admin, device.admin_updated_at)
+                } else if device.admin_updated_at < existing.admin_updated_at {
+                    (existing.admin, existing.admin_updated_at)
+                } else {
+                    (existing.admin && device.admin, existing.admin_updated_at)
+                };
                 if device.last_seen_at > existing.last_seen_at {
                     *existing = device;
                 }
+                existing.admin = admin;
+                existing.admin_updated_at = admin_updated_at;
             }
             None => a.devices.push(device),
         }
@@ -89,15 +99,21 @@ pub(crate) fn merge_states(mut a: State, b: State) -> State {
     a
 }
 
-pub(crate) fn save_state_file(app: &App, state: &State) {
+pub(crate) fn try_save_state_file(app: &App, state: &State) -> std::io::Result<()> {
     // Admin-only safe mode must not write state (including /refresh and
     // /revoke); the in-memory state still updates for the current process.
+    // Callers that must report a role write check invalid_mode first, so this
+    // Ok(()) is never mistaken for a saved role.
     if app.invalid_mode {
-        return;
+        return Ok(());
     }
     let value = serde_json::to_value(state).unwrap_or_else(|_| json!({}));
     let text = format!("{}\n", serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string()));
-    if let Err(err) = write_atomic(&app.state_path, &text) {
+    write_atomic(&app.state_path, &text)
+}
+
+pub(crate) fn save_state_file(app: &App, state: &State) {
+    if let Err(err) = try_save_state_file(app, state) {
         eprintln!("[core] write state failed: {err}");
     }
 }
@@ -232,4 +248,71 @@ pub(crate) async fn free_port() -> Option<u16> {
         .ok()
         .and_then(|l| l.local_addr().ok())
         .map(|a| a.port())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Device;
+
+    fn device(id: &str, last_seen: &str, admin: bool, admin_updated_at: i64) -> Device {
+        Device {
+            id: id.to_string(),
+            token_hash: "hash".to_string(),
+            name: "phone".to_string(),
+            user_agent: String::new(),
+            created_at: last_seen.to_string(),
+            last_seen_at: last_seen.to_string(),
+            admin,
+            admin_updated_at,
+        }
+    }
+
+    fn state(devices: Vec<Device>) -> State {
+        State { version: 1, pair_token: String::new(), pair_expires_at: 0, devices }
+    }
+
+    #[test]
+    fn role_from_the_later_write_survives_an_equal_last_seen() {
+        let primary = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 0)]);
+        let fallback = state(vec![device("d1", "2026-01-01T00:00:00.000Z", true, 10)]);
+        let merged = merge_states(primary, fallback);
+        assert!(merged.devices[0].admin);
+        assert_eq!(merged.devices[0].admin_updated_at, 10);
+    }
+
+    #[test]
+    fn a_newer_revoke_beats_a_stale_grant() {
+        let primary = state(vec![device("d1", "2026-01-02T00:00:00.000Z", true, 20)]);
+        let fallback = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 30)]);
+        let merged = merge_states(primary, fallback);
+        assert!(!merged.devices[0].admin, "a revoked admin must not come back");
+        assert_eq!(merged.devices[0].admin_updated_at, 30);
+    }
+
+    #[test]
+    fn an_exact_role_tie_never_grants() {
+        let primary = state(vec![device("d1", "2026-01-01T00:00:00.000Z", true, 7)]);
+        let fallback = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 7)]);
+        let merged = merge_states(primary, fallback);
+        assert!(!merged.devices[0].admin);
+    }
+
+    #[test]
+    fn a_later_grant_in_the_primary_survives() {
+        let primary = state(vec![device("d1", "2026-01-02T00:00:00.000Z", true, 40)]);
+        let fallback = state(vec![device("d1", "2026-01-03T00:00:00.000Z", false, 10)]);
+        let merged = merge_states(primary, fallback);
+        assert!(merged.devices[0].admin, "the later role wins regardless of which file it sits in");
+        assert_eq!(merged.devices[0].admin_updated_at, 40);
+    }
+
+    #[test]
+    fn devices_that_exist_in_only_one_file_are_kept() {
+        let primary = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 0)]);
+        let fallback = state(vec![device("d2", "2026-01-01T00:00:00.000Z", true, 5)]);
+        let merged = merge_states(primary, fallback);
+        assert_eq!(merged.devices.len(), 2);
+        assert!(merged.devices.iter().any(|d| d.id == "d2" && d.admin));
+    }
 }

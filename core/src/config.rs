@@ -193,6 +193,8 @@ pub struct Device {
     #[serde(rename = "lastSeenAt")]
     pub last_seen_at: String,
     pub admin: bool,
+    #[serde(rename = "adminUpdatedAt")]
+    pub admin_updated_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

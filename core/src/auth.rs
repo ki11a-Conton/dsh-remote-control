@@ -123,14 +123,24 @@ pub(crate) fn revoke_device(app: &App, id: &str) {
     }
 }
 
-pub(crate) fn set_device_role(app: &App, id: &str, admin: bool) -> bool {
+pub(crate) enum RoleWrite {
+    Updated,
+    Unknown,
+    Unpersisted,
+}
+
+pub(crate) fn set_device_role(app: &App, id: &str, admin: bool) -> RoleWrite {
     let mut state = app.state.lock().unwrap();
     let Some(device) = state.devices.iter_mut().find(|d| d.id == id) else {
-        return false;
+        return RoleWrite::Unknown;
     };
     device.admin = admin;
-    save_state_file(app, &state);
-    true
+    device.admin_updated_at = now_ms();
+    if let Err(err) = crate::state::try_save_state_file(app, &state) {
+        eprintln!("[core] write state failed: {err}");
+        return RoleWrite::Unpersisted;
+    }
+    RoleWrite::Updated
 }
 
 pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> Response<BoxBodyType> {
@@ -146,6 +156,7 @@ pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> 
         created_at: now.clone(),
         last_seen_at: now,
         admin: false,
+        admin_updated_at: 0,
     };
     {
         let mut state = app.state.lock().unwrap();
@@ -627,8 +638,19 @@ fn device_role_response(app: &App, bytes: &[u8]) -> Response<BoxBodyType> {
     }
     {
         let _guard = app.config_lock.lock().unwrap();
-        if !set_device_role(app, id, admin) {
-            return json_response(StatusCode::NOT_FOUND, &json!({"error": "unknown-device"}));
+        match set_device_role(app, id, admin) {
+            RoleWrite::Updated => {}
+            RoleWrite::Unknown => {
+                return json_response(StatusCode::NOT_FOUND, &json!({"error": "unknown-device"}));
+            }
+            RoleWrite::Unpersisted => {
+                // The role already applies in this process; say so instead of
+                // pretending the write succeeded.
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({"error": "state-write-failed", "applied": true}),
+                );
+            }
         }
     }
     json_response(StatusCode::OK, &status_value(app))
@@ -1263,6 +1285,7 @@ mod tests {
             created_at: now.clone(),
             last_seen_at: now,
             admin,
+            admin_updated_at: if admin { now_ms() } else { 0 },
         }
     }
 
@@ -1314,12 +1337,40 @@ mod tests {
         let dir = temp_dir("auth-set-role");
         let app = test_app(&dir, cfg(), None);
         app.state.lock().unwrap().devices.push(device("d1", "secret", false));
-        assert!(set_device_role(&app, "d1", true));
+        assert!(matches!(set_device_role(&app, "d1", true), RoleWrite::Updated));
         assert!(app.state.lock().unwrap().devices[0].admin);
         let saved: Value = serde_json::from_slice(&std::fs::read(&app.state_path).unwrap()).unwrap();
         assert_eq!(saved["devices"][0]["admin"], true);
+        assert!(saved["devices"][0]["adminUpdatedAt"].as_i64().unwrap() > 0);
         assert_eq!(status_value(&app)["devices"][0]["admin"], true);
-        assert!(!set_device_role(&app, "missing", true));
+        assert!(matches!(set_device_role(&app, "missing", true), RoleWrite::Unknown));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_device_role_reports_an_unwritten_role_instead_of_success() {
+        let dir = temp_dir("auth-role-readonly");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        std::fs::remove_file(&app.state_path).ok();
+        std::fs::create_dir(&app.state_path).unwrap();
+
+        assert!(matches!(set_device_role(&app, "d1", false), RoleWrite::Unpersisted));
+        assert!(!app.state.lock().unwrap().devices[0].admin, "the revoke still applies in this process");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn device_role_write_failure_answers_503() {
+        let dir = temp_dir("auth-role-503");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        std::fs::remove_file(&app.state_path).ok();
+        std::fs::create_dir(&app.state_path).unwrap();
+
+        let res = device_role_response(&app, br#"{"id":"d1","admin":false}"#);
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!app.state.lock().unwrap().devices[0].admin, "the revoke still applies in this process");
         std::fs::remove_dir_all(&dir).ok();
     }
 
