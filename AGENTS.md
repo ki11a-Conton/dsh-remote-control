@@ -27,10 +27,11 @@
 
 ## 验证快照
 
-- 2027-01-02，内核意外退出后自动重建（独立分支 `fix-core-auto-restart`）：
-  - `npm test`：117 项，113 passed / 0 failed / 4 skipped（跳过的是可选真内核配置 API 用例）；`test/config-api.test.mjs` 单项 24 项 20 passed，含 11 个新增自愈用例（自动重建、预算耗尽可见、重建窗口内请求等待、dispose 取消排期、手动 apply 只启一代内核、就绪后秒退持续重试、人工恢复清空预算、配置事务期间延迟的重建不丢、跨多次失败重试仍遵守等待上限、稳定窗口到期归零计数、内核持续死亡时耗尽的预算不被稳定窗口复活）。
-  - 缺陷与修复：`relay.js` 的子进程退出回调原先只记 `coreFailed`，内核退出后公网入口一直 502 且没有自动恢复；现按指数退避重建内核并熔断，窗口内 relay 的 `__remote_control__` 路由仍返回 `503 core-restarting`（公网页面入口在内核重新监听前表现为 502）。
-  - `node --check relay.js`、`node --check test/config-api.test.mjs`、`git diff --check` 通过；`node scripts/check-doc-links.mjs` 通过。
+- 2027-01-02，v3.7.7 内核意外退出自动重建：
+  - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.7`；Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed。本次无 Rust 逻辑变更，重建用于四处版本字段与内核报告版本一致。
+  - 随包新内核的显式 9 文件 Node 套件：Windows 117 tests / 116 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 117 passed / 0 failed / 0 skipped，含 4 个真实内核配置 API 可选用例。`config-api` 含 11 条自愈用例：自动重建、预算耗尽可见、重建窗口请求等待、dispose 取消、手动 apply 只启一代、秒退续试、人工恢复清预算、配置事务延迟重建、跨多次失败总等待上限、稳定窗口归零、耗尽预算不被误清零。
+  - `relay.js` 子进程退出不再只记录 `coreFailed`：按 1、2、4、8、16 秒退避（单次上限 30 秒、默认 5 次）自动重建，稳定运行 60 秒或人工恢复成功清零预算；窗口内管理路由共用一个 10 秒总 deadline，超时返回带 `coreSupervisor` 的 `503 core-restarting`；`/status` 暴露 `coreSupervisor`，公网入口在新内核监听前仍为 502。
+  - 文档 436 链接 / 26 文件通过；`node --check relay.js`、`node --check test/config-api.test.mjs`、`git diff --check` 通过。
 - 2027-01-02，v3.7.6 设备面板访问与来源加固：
   - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.6`。Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed（含面板白名单、反斜杠/点段拒绝、两文件角色合并、删除墓碑、目录/文件来源信任、旧共享临时目录排除、符号链接 home 与 ENOTDIR 回退）。
   - 随包新内核下的显式 9 文件 Node 套件：Windows 106 tests / 105 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 106 passed / 0 failed / 0 skipped。含真内核 whoami、白名单、路径穿越、改面板开关、遗留回退、当前设备不自断与状态告警。
