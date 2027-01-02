@@ -103,7 +103,9 @@ pub(crate) struct App {
     pub(crate) bound_port: u16,
     pub(crate) running: bool,
     pub(crate) errors: Vec<String>,
-    pub(crate) warnings: Vec<String>,
+    /// Mutable after startup: a state write that fails later must reach
+    /// `/status` without a restart. One list, one place.
+    pub(crate) warnings: Mutex<Vec<String>>,
     /// Structured startup issues (currently listen-failed) merged into /status.
     pub(crate) startup_issues: Vec<Value>,
     pub(crate) tunnels: Vec<TunnelManager>,
@@ -124,6 +126,23 @@ impl App {
         config_store::runtime_snapshot(self)
     }
 
+    pub(crate) fn warnings(&self) -> Vec<String> {
+        self.warnings.lock().unwrap().clone()
+    }
+
+    /// Replace every warning carrying `code` (the part before `:`) with this
+    /// one, so a condition that repeats or clears never piles up duplicates.
+    pub(crate) fn set_warning(&self, code: &str, message: &str) {
+        let mut warnings = self.warnings.lock().unwrap();
+        warnings.retain(|w| warning_code(w) != code);
+        warnings.push(format!("{code}: {message}"));
+    }
+
+    pub(crate) fn clear_warning(&self, code: &str) {
+        let mut warnings = self.warnings.lock().unwrap();
+        warnings.retain(|w| warning_code(w) != code);
+    }
+
     /// `/keep-awake` handler: acquire/release the OS request, then persist
     /// through the ConfigStore transaction. Lock order: power.inner ->
     /// config_lock -> runtime.
@@ -131,6 +150,12 @@ impl App {
         self.power
             .set_keep_awake_with(want, |value| config_api::persist_keep_awake(self, value))
     }
+}
+
+/// Warning codes are the prefix before the first `:`, so the message after it
+/// can stay a full sentence in the user's language.
+fn warning_code(warning: &str) -> &str {
+    warning.split(':').next().unwrap_or(warning)
 }
 
 // ---------------------------------------------------------------------------
@@ -285,7 +310,7 @@ fn write_status_file(app: &App) {
     for e in &app.errors {
         lines.push(format!("[error] {e}"));
     }
-    for w in &app.warnings {
+    for w in app.warnings() {
         lines.push(format!("[warn] {w}"));
     }
     lines.push(format!(
@@ -304,12 +329,23 @@ async fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".to_string())).join(".dsh"));
     let _ = std::fs::create_dir_all(&home);
+    // A home reached through a link or junction resolves to the directory it
+    // really names, and that directory is still this run's home: compare the
+    // resolved form, or a linked home would be reported as unwritable and its
+    // state rewritten on every start.
+    let home_dir = trusted_home_dir(&home);
+    let known_home = home_dir.clone().unwrap_or_else(|| home.clone());
     let data_dir = resolve_data_dir(&home);
-    if data_dir != home {
+    if data_dir != known_home {
         eprintln!(
             "[core] home {} is not writable; using data directory {} for state",
             home.display(),
             data_dir.display()
+        );
+    } else if home_dir.is_none() {
+        eprintln!(
+            "[core] no state directory is private to this user; state updates will not be saved ({})",
+            home.display()
         );
     }
     let fallback_upstream = std::env::var("DSH_REMOTE_UPSTREAM").unwrap_or_default();
@@ -317,7 +353,7 @@ async fn main() {
     // A writable home keeps using its own config; when the home is read-only
     // for this process, a valid home config is seeded once into the writable
     // data directory so panel saves continue to work there.
-    let config_path = config_store::resolve_effective_config_path(&home, &data_dir);
+    let config_path = config_store::resolve_effective_config_path(&known_home, &data_dir);
     let keep_awake_override_path = data_dir.join(config::KEEP_AWAKE_OVERRIDE_FILE);
     let writable_initial = config_store::probe_writable(&config_path);
 
@@ -342,24 +378,18 @@ async fn main() {
     let keep_awake_override_active = startup.keep_awake_override_active;
 
     // ---- state ----------------------------------------------------------
-    let primary_state_path = home.join("remote-control-state.json");
-    let state_path = if data_dir == home {
-        primary_state_path.clone()
-    } else {
-        data_dir.join("remote-control-state.json")
-    };
-    let primary_state = load_state_at(&primary_state_path);
-    let mut state: State = if data_dir == home {
-        primary_state.unwrap_or_default()
-    } else {
-        match (primary_state, load_state_at(&state_path)) {
-            (Some(primary), Some(fallback)) => merge_states(primary, fallback),
-            (Some(primary), None) => primary,
-            (None, Some(fallback)) => fallback,
-            (None, None) => State::default(),
-        }
-    };
-    let mut state_dirty = data_dir != home && !invalid_mode;
+    let state_path = data_dir.join(STATE_FILE);
+    // Any leftover state from an earlier run is folded in on every start, not
+    // only while the home is unwritable; otherwise a revoke written to the
+    // fallback would be ignored once the home becomes writable again.
+    let leftovers = state_candidates(&home, &state_path);
+    let home_tag = state_home_tag(&home);
+    let (mut state, consumed) = load_merged_state(&state_path, &leftovers, &home_tag);
+    let mut state_dirty = (data_dir != known_home || !consumed.is_empty()) && !invalid_mode;
+    if state.home != home_tag {
+        state.home = home_tag;
+        state_dirty = state_dirty || !invalid_mode;
+    }
     state.version = 1;
     if invalid_mode {
         // Safe mode: admin-only, no config-derived state cleanup or token write.
@@ -385,6 +415,13 @@ async fn main() {
                 .unwrap_or(false)
         });
         if state.devices.len() != before {
+            state_dirty = true;
+        }
+        let before_revoked = state.revoked.len();
+        // A tombstone must outlive any device record it may still meet.
+        let revoked_retention_ms = (90i64 * 24 * 60 * 60 * 1000).max(max_age_ms);
+        state.revoked.retain(|_, stamp| now - *stamp <= revoked_retention_ms);
+        if state.revoked.len() != before_revoked {
             state_dirty = true;
         }
         if state.pair_token.is_empty() || state.pair_expires_at <= now {
@@ -514,14 +551,29 @@ async fn main() {
         }
     }
 
-    if state_dirty {
+    // The same gate every later write passes: a directory another account can
+    // write is never handed the pairing token, not even at startup.
+    if state_dirty && !state_dir_is_trusted(&state_path) {
+        warnings.push(format!("{STATE_NOT_SAVED}: 状态目录不可信，本次运行不会保存设备状态"));
+    } else if state_dirty {
         let value = serde_json::to_value(&state).unwrap_or_else(|_| json!({}));
         let text = format!(
             "{}\n",
             serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
         );
-        if let Err(err) = write_atomic(&state_path, &text) {
-            eprintln!("[core] write state failed: {err}");
+        match write_atomic(&state_path, &text) {
+            Ok(()) => {
+                // Once the authoritative file holds the merge, the leftovers
+                // are stale copies that could otherwise resurrect deletions.
+                if data_dir == known_home {
+                    for path in &consumed {
+                        if let Err(err) = std::fs::remove_file(path) {
+                            eprintln!("[core] remove stale state failed {}: {err}", path.display());
+                        }
+                    }
+                }
+            }
+            Err(err) => eprintln!("[core] write state failed: {err}"),
         }
     }
 
@@ -599,7 +651,7 @@ async fn main() {
         bound_port,
         running,
         errors,
-        warnings,
+        warnings: Mutex::new(warnings),
         startup_issues,
         tunnels: tunnel_managers.clone(),
         config_lock: Mutex::new(()),
@@ -704,6 +756,33 @@ pub(crate) mod test_support {
         dir
     }
 
+    /// A directory that resolves to `target` but is not itself a real one: the
+    /// only untrusted-but-readable location a one-account machine can stage
+    /// without chmod or uid. Directory junctions need no privilege on Windows,
+    /// so they back up a symlink that needs Developer Mode there.
+    pub(crate) fn alias_to(target: &Path) -> Option<PathBuf> {
+        let name = format!("alias-{}", crate::config::random_b64url(4).replace(['-', '_'], "x"));
+        let link = target.with_file_name(name);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &link).ok()?;
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(target, &link).is_err() {
+                let created = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link)
+                    .arg(target)
+                    .output()
+                    .map(|out| out.status.success())
+                    .unwrap_or(false);
+                if !created {
+                    return None;
+                }
+            }
+        }
+        Some(link)
+    }
+
     /// Build an App backed by a temp directory and a fake power backend.
     /// `config` is the running snapshot; the disk file holds `raw` when given,
     /// otherwise the canonical first document of `config` (so state is
@@ -748,6 +827,8 @@ pub(crate) mod test_support {
                 pair_token: "test-pair-token".to_string(),
                 pair_expires_at: now_ms() + 600_000,
                 devices: Vec::new(),
+                revoked: Default::default(),
+                home: String::new(),
             }),
             failures: Mutex::new(HashMap::new()),
             ticket_url: String::new(),
@@ -758,7 +839,7 @@ pub(crate) mod test_support {
             bound_port: config.port,
             running: true,
             errors: Vec::new(),
-            warnings: Vec::new(),
+            warnings: Mutex::new(Vec::new()),
             startup_issues: Vec::new(),
             tunnels: Vec::new(),
             config_lock: Mutex::new(()),
