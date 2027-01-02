@@ -3,6 +3,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
@@ -192,6 +193,12 @@ pub struct Device {
     pub created_at: String,
     #[serde(rename = "lastSeenAt")]
     pub last_seen_at: String,
+    /// Whether this device may open the panel. The local machine always can.
+    /// Older files wrote this as `admin`; state loading renames the key first.
+    #[serde(rename = "panelAccess", default)]
+    pub panel_access: bool,
+    #[serde(rename = "panelAccessUpdatedAt")]
+    pub panel_access_updated_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -201,6 +208,8 @@ pub struct State {
     pub pair_token: String,
     pub pair_expires_at: i64,
     pub devices: Vec<Device>,
+    pub revoked: BTreeMap<String, i64>,
+    pub home: String,
 }
 
 impl Default for State {
@@ -210,6 +219,8 @@ impl Default for State {
             pair_token: String::new(),
             pair_expires_at: 0,
             devices: Vec::new(),
+            revoked: BTreeMap::new(),
+            home: String::new(),
         }
     }
 }

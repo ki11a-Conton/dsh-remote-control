@@ -796,6 +796,65 @@
         fs::remove_dir_all(&root).ok();
     }
 
+    /// A home another account can write can hold a config with a known access
+    /// code; pairing with it would put a device into the trusted state
+    /// directory. Such a document is neither adopted nor seeded, and a damaged
+    /// one there does not turn the run into safe mode either. Only a mode a
+    /// second account can write makes a home untrusted here: a link to a
+    /// directory this user controls is still this user's home.
+    #[cfg(unix)]
+    #[test]
+    fn effective_config_path_ignores_a_config_in_an_untrusted_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_dir("cfg-untrusted-home");
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let home_config = write_doc(&home, &valid_doc(18888, 45));
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o777)).unwrap();
+        let data_config = data.join(CONFIG_FILE_NAME);
+
+        assert_eq!(resolve_effective_config_path(&home, &data), data_config);
+        assert!(!data_config.exists(), "nothing may be seeded out of an untrusted home");
+
+        fs::write(&home_config, "{ not json").unwrap();
+        assert_eq!(
+            resolve_effective_config_path(&home, &data),
+            data_config,
+            "nor may its damaged file become the effective config"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A home reached through a directory link or junction is still this user's
+    /// home, so its valid config seeds the writable data directory: refusing it
+    /// would drop the access code and every paired device on a linked home.
+    #[test]
+    fn effective_config_path_seeds_from_a_linked_home() {
+        let root = temp_dir("cfg-linked-home");
+        let home = root.join("home");
+        let data = root.join("data");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        let home_raw = valid_doc(18888, 45);
+        write_doc(&home, &home_raw);
+        let Some(alias) = crate::test_support::alias_to(&home) else {
+            eprintln!("[core] skipped: this account cannot create a directory alias");
+            fs::remove_dir_all(&root).ok();
+            return;
+        };
+        let data_config = data.join(CONFIG_FILE_NAME);
+
+        assert_eq!(resolve_effective_config_path(&alias, &data), data_config);
+        assert_eq!(
+            fs::read(&data_config).unwrap(),
+            home_raw.as_bytes(),
+            "the linked home is still ours to seed from"
+        );
+        fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn effective_config_path_does_not_seed_invalid_or_missing_home() {
         let root = temp_dir("cfg-no-seed");
@@ -826,5 +885,25 @@
 
         assert_eq!(resolve_effective_config_path(&home, &home), home_config);
         assert_eq!(fs::read(&home_config).unwrap(), raw.as_bytes());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    /// A DSH_HOME that is a regular file makes every path inside it unusable:
+    /// Windows answers `NotFound`, Unix answers ENOTDIR. Both must read as "no
+    /// config here" so the kernel falls back instead of entering safe mode.
+    #[test]
+    fn a_component_that_is_a_regular_file_reads_as_missing_not_invalid() {
+        let root = temp_dir("cfg-notdir");
+        let home = root.join("home-is-a-file");
+        fs::write(&home, b"not a directory").unwrap();
+        let data = root.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let home_config = home.join(CONFIG_FILE_NAME);
+
+        assert!(matches!(read_disk(&home_config).kind, DiskKind::Missing));
+        let startup = load_startup_config(&home_config, &root.join("keep-awake.json"), false);
+        assert!(!startup.invalid_mode, "an unusable location is not a corrupt document");
+        assert!(startup.parse_error.is_none(), "{:?}", startup.parse_error);
+        assert_eq!(resolve_effective_config_path(&home, &data), data.join(CONFIG_FILE_NAME));
         fs::remove_dir_all(&root).ok();
     }

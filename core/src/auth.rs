@@ -1,10 +1,10 @@
-//! Pairing, authentication, tickets and the admin API.
+//! Pairing, authentication, tickets and the loopback admin API.
 //!
 //! This is the remote-facing front door: the one-time pair token and the
 //! access-code path (with its per-IP lockout), the device cookie that proves a
 //! device is paired, the DSH ticket exchange that lets a paired device into the
-//! web UI, and the loopback-only admin surface. `handle_remote_request` is the single
-//! entry point every remote request goes through.
+//! web UI, and the loopback-only admin surface. `handle_remote_request` is the
+//! single entry point every remote request goes through.
 
 use crate::config::{hash_secret, iso_from_ms, iso_now, now_ms, parse_iso_ms, random_b64url, safe_equal, Config, Device};
 use crate::proxy::{proxy_http, proxy_ws};
@@ -74,7 +74,12 @@ pub(crate) fn lan_pair_url(app: &App, address: &str, token: &str) -> String {
     format!("http://{host}:{}{NS}/pair#t={token}", app.bound_port)
 }
 
-pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
+pub(crate) struct AuthDevice {
+    pub id: String,
+    pub panel_access: bool,
+}
+
+pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<AuthDevice> {
     let raw = parse_cookie_header(header_str(headers, "cookie"), DEVICE_COOKIE)?;
     let at = raw.find('.')?;
     if at == 0 || at + 1 >= raw.len() {
@@ -87,6 +92,7 @@ pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
     if !safe_equal(&hash_secret(secret), &state.devices[idx].token_hash) {
         return None;
     }
+    let panel_access = state.devices[idx].panel_access;
     let seen = parse_iso_ms(&state.devices[idx].last_seen_at)
         .or_else(|| parse_iso_ms(&state.devices[idx].created_at));
     let now = now_ms();
@@ -98,7 +104,7 @@ pub(crate) fn authenticate(app: &App, headers: &HeaderMap) -> Option<String> {
     if changed {
         save_state_file(app, &state);
     }
-    Some(id)
+    Some(AuthDevice { id, panel_access })
 }
 
 pub(crate) fn rotate_pair_token_and_save(app: &App) {
@@ -108,13 +114,52 @@ pub(crate) fn rotate_pair_token_and_save(app: &App) {
     save_state_file(app, &state);
 }
 
+fn next_panel_stamp(state: &crate::config::State) -> i64 {
+    let max_device = state.devices.iter().map(|d| d.panel_access_updated_at).max().unwrap_or(0);
+    let max_revoked = state.revoked.values().copied().max().unwrap_or(0);
+    now_ms().max(max_device.max(max_revoked).saturating_add(1))
+}
+
 pub(crate) fn revoke_device(app: &App, id: &str) {
     let mut state = app.state.lock().unwrap();
-    let before = state.devices.len();
+    let Some(device) = state.devices.iter().find(|d| d.id == id).cloned() else {
+        return;
+    };
     state.devices.retain(|d| d.id != id);
-    if state.devices.len() != before {
-        save_state_file(app, &state);
+    // The tombstone must post-date everything about the record it removes,
+    // otherwise a future-dated createdAt could let the device survive a merge.
+    let created = parse_iso_ms(&device.created_at).unwrap_or(0);
+    let stamp = next_panel_stamp(&state)
+        .max(created.saturating_add(1))
+        .max(device.panel_access_updated_at.saturating_add(1));
+    state.revoked.insert(id.to_string(), stamp);
+    save_state_file(app, &state);
+}
+
+pub(crate) enum PanelWrite {
+    Updated,
+    Unknown,
+    Unpersisted,
+}
+
+pub(crate) fn set_device_panel(app: &App, id: &str, panel_access: bool) -> PanelWrite {
+    let mut state = app.state.lock().unwrap();
+    // Stay ahead of every panel switch already recorded, so a wall clock that
+    // jumps backwards cannot make a later revoke lose to an older enabling.
+    let next_stamp = next_panel_stamp(&state);
+    let Some(device) = state.devices.iter_mut().find(|d| d.id == id) else {
+        return PanelWrite::Unknown;
+    };
+    device.panel_access = panel_access;
+    device.panel_access_updated_at = next_stamp;
+    let saved = crate::state::try_save_state_file(app, &state);
+    // Still an `Err` for the caller's 503, but the failure also has to outlive
+    // this response in `/status.warnings`.
+    crate::state::report_state_save(app, &saved);
+    if saved.is_err() {
+        return PanelWrite::Unpersisted;
     }
+    PanelWrite::Updated
 }
 
 pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> Response<BoxBodyType> {
@@ -129,6 +174,8 @@ pub(crate) fn complete_pairing(app: &App, headers: &HeaderMap, cfg: &Config) -> 
         user_agent: ua,
         created_at: now.clone(),
         last_seen_at: now,
+        panel_access: false,
+        panel_access_updated_at: 0,
     };
     {
         let mut state = app.state.lock().unwrap();
@@ -377,6 +424,7 @@ pub(crate) fn status_value(app: &App) -> Value {
                     "name": d.name,
                     "createdAt": d.created_at,
                     "lastSeenAt": d.last_seen_at,
+                    "panelAccess": d.panel_access,
                 })
             })
             .collect();
@@ -446,7 +494,7 @@ pub(crate) fn status_value(app: &App) -> Value {
         "allowPublicAccessCode": allow_public,
         "addresses": addresses,
         "devices": devices_json,
-        "warnings": app.warnings,
+        "warnings": app.warnings(),
         "errors": errors,
         "issues": issues,
         "configState": config_state,
@@ -539,6 +587,10 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
             }
             json_response(StatusCode::OK, &status_value(&app))
         }
+        (Method::POST, "/device-panel") => match read_admin_body(req, MAX_PAIR_BODY).await {
+            Ok(bytes) => device_panel_response(&app, &bytes),
+            Err(res) => res,
+        },
         (Method::POST, "/keep-awake") => {
             let (_parts, body) = req.into_parts();
             let bytes = match Limited::new(body, MAX_PAIR_BODY).collect().await {
@@ -568,7 +620,7 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
                 }
             }
         }
-        (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/keep-awake") => {
+        (_, "/status") | (_, "/refresh") | (_, "/revoke") | (_, "/device-panel") | (_, "/keep-awake") => {
             json_response(StatusCode::METHOD_NOT_ALLOWED, &json!({"error": "method-not-allowed"}))
         }
         (_, "/config") | (_, "/config/apply") | (_, "/access-code") => {
@@ -589,6 +641,38 @@ pub(crate) async fn handle_admin(req: Request<Incoming>, app: Arc<App>) -> Respo
 
 fn pair_page_href() -> String {
     format!("{NS}/")
+}
+
+fn device_panel_response(app: &App, bytes: &[u8]) -> Response<BoxBodyType> {
+    let value: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
+    let id = value.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    if id.is_empty() {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-id"}));
+    }
+    let Some(panel_access) = value.get("panelAccess").and_then(|v| v.as_bool()) else {
+        return json_response(StatusCode::BAD_REQUEST, &json!({"error": "missing-panel-access"}));
+    };
+    if app.invalid_mode {
+        return json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({"error": "state-readonly"}));
+    }
+    {
+        let _guard = app.config_lock.lock().unwrap();
+        match set_device_panel(app, id, panel_access) {
+            PanelWrite::Updated => {}
+            PanelWrite::Unknown => {
+                return json_response(StatusCode::NOT_FOUND, &json!({"error": "unknown-device"}));
+            }
+            PanelWrite::Unpersisted => {
+                // The panel switch already applies in this process; say so
+                // instead of pretending the write succeeded.
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({"error": "state-write-failed", "applied": true}),
+                );
+            }
+        }
+    }
+    json_response(StatusCode::OK, &status_value(app))
 }
 
 pub(crate) fn pair_page_response(app: &App, headers: &HeaderMap, peer: std::net::SocketAddr, message: PairMessage, status: StatusCode) -> Response<BoxBodyType> {
@@ -723,13 +807,60 @@ pub(crate) async fn handle_pair_route(req: Request<Incoming>, peer: std::net::So
     complete_pairing(&app, &headers, &snap.config)
 }
 
-/// Unauthenticated route handling (pairing pages / 401). Returns None when the
-/// request is an authenticated proxy request and should continue.
+/// Control-plane paths a device with panel access may reach. Everything else
+/// under the namespace stays local-only, so an unknown path can never widen
+/// what a device reaches.
+const PANEL_PATHS: &[&str] = &[
+    "access-code",
+    "config",
+    "config/apply",
+    "device-panel",
+    "doctor",
+    "keep-awake",
+    "refresh",
+    "revoke",
+    "status",
+];
+
+fn panel_path_allowed(rest: &str, ws: bool, device: Option<&AuthDevice>) -> bool {
+    !ws && PANEL_PATHS.contains(&rest) && matches!(device, Some(d) if d.panel_access)
+}
+
+/// The upstream URL parser treats a backslash as a separator and collapses dot
+/// segments (raw, encoded or backslash form). A path that only looks harmless
+/// here would reach a host route there, so it is refused before any gate.
+fn is_unnormalized_path(path: &str) -> bool {
+    let lowered = path.to_ascii_lowercase();
+    path.contains('\\')
+        || lowered.contains("%2e")
+        || lowered.contains("%5c")
+        || path.split('/').any(|part| part == "." || part == "..")
+}
+
+fn whoami_response(method: &Method, device: Option<&AuthDevice>) -> Response<BoxBodyType> {
+    if *method != Method::GET && *method != Method::HEAD {
+        return text_response(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
+    }
+    match device {
+        Some(device) => json_response(
+            StatusCode::OK,
+            &json!({"ok": true, "local": false, "panelAccess": device.panel_access, "deviceId": device.id}),
+        ),
+        None => json_response(StatusCode::UNAUTHORIZED, &json!({"ok": false, "error": "pairing-required"})),
+    }
+}
+
+/// Single entry point for remote traffic: pair pages, the device whoami probe,
+/// the panel namespace (panel access only), then the proxied DSH page.
 pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net::SocketAddr, app: Arc<App>) -> Response<BoxBodyType> {
     let method = req.method().clone();
     let lang = negotiate_lang(header_str(req.headers(), "accept-language"));
     let path = req.uri().path().to_string();
     let query = req.uri().query().map(|q| q.to_string());
+
+    if is_unnormalized_path(&path) {
+        return text_response(StatusCode::BAD_REQUEST, "Bad Request\n");
+    }
 
     if path == NS || path == format!("{NS}/") {
         if method != Method::GET && method != Method::HEAD {
@@ -756,12 +887,18 @@ pub(crate) async fn handle_remote_request(req: Request<Incoming>, peer: std::net
     if path == format!("{NS}/pair") {
         return handle_pair_route(req, peer, app).await;
     }
-    if path.starts_with(&format!("{NS}/")) {
-        return text_response(StatusCode::NOT_FOUND, "Not Found\n");
-    }
 
     let ws = is_websocket_upgrade(req.headers());
-    if authenticate(&app, req.headers()).is_none() {
+    let device = authenticate(&app, req.headers());
+    if let Some(rest) = path.strip_prefix(&format!("{NS}/")) {
+        if rest == "whoami" {
+            return whoami_response(&method, device.as_ref());
+        }
+        if !panel_path_allowed(rest, ws, device.as_ref()) {
+            return text_response(StatusCode::NOT_FOUND, "Not Found\n");
+        }
+    }
+    if device.is_none() {
         if ws {
             return text_response(StatusCode::UNAUTHORIZED, "Unauthorized\n");
         }
@@ -1095,6 +1232,46 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A revoke the user was told succeeded must not simply vanish when the
+    /// next start finds no record of it: an unwritable state directory says so
+    /// in `/status.warnings`, and saving again takes the note back.
+    #[test]
+    fn a_revoke_that_cannot_be_saved_is_reported_in_status() {
+        let dir = temp_dir("status-state-warning");
+        let mut app = test_app(&dir, cfg(), None);
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let Some(alias) = crate::test_support::alias_to(&real) else {
+            eprintln!("[core] skipped: this account cannot create a directory alias");
+            std::fs::remove_dir_all(&dir).ok();
+            return;
+        };
+        let usable = dir.join(crate::state::STATE_FILE);
+        app.state.lock().unwrap().devices.push(device("d1", "s1", false));
+        Arc::get_mut(&mut app).unwrap().state_path = alias.join(crate::state::STATE_FILE);
+
+        revoke_device(&app, "d1");
+
+        let reported = status_value(&app);
+        let warnings = reported["warnings"].as_array().cloned().unwrap_or_default();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").starts_with(crate::state::STATE_NOT_SAVED)),
+            "{warnings:?}"
+        );
+        app.state.lock().unwrap().devices.push(device("d2", "s2", false));
+        Arc::get_mut(&mut app).unwrap().state_path = usable;
+
+        revoke_device(&app, "d2");
+
+        assert!(
+            status_value(&app)["warnings"].as_array().unwrap().is_empty(),
+            "a state write that succeeds clears the note"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     fn has_cjk(text: &str) -> bool {
         text.chars().any(|c| {
             ('\u{3000}'..='\u{303f}').contains(&c)
@@ -1160,5 +1337,176 @@ mod tests {
         assert!(!has_cjk(&en), "English locked page must not contain CJK: {en}");
         let zh = pair_page(&PairPageOptions { message, locked: true, ..Default::default() });
         assert!(zh.contains("尝试次数过多，请稍后再试。"));
+    }
+
+    fn device(id: &str, secret: &str, panel_access: bool) -> Device {
+        let now = iso_now();
+        Device {
+            id: id.to_string(),
+            token_hash: hash_secret(secret),
+            name: "phone".to_string(),
+            user_agent: String::new(),
+            created_at: now.clone(),
+            last_seen_at: now,
+            panel_access,
+            panel_access_updated_at: if panel_access { now_ms() } else { 0 },
+        }
+    }
+
+    #[test]
+    fn panel_paths_require_panel_access_and_reject_websockets() {
+        let with_panel = AuthDevice { id: "a".to_string(), panel_access: true };
+        let without_panel = AuthDevice { id: "u".to_string(), panel_access: false };
+        assert!(panel_path_allowed("status", false, Some(&with_panel)));
+        assert!(panel_path_allowed("config/apply", false, Some(&with_panel)));
+        assert!(panel_path_allowed("device-panel", false, Some(&with_panel)));
+        for rest in ["admin", "pair", "whoami", "status/", ""] {
+            assert!(!panel_path_allowed(rest, false, Some(&with_panel)), "{rest}");
+        }
+        assert!(!panel_path_allowed("status", true, Some(&with_panel)));
+        assert!(!panel_path_allowed("status", false, Some(&without_panel)));
+        assert!(!panel_path_allowed("status", false, None));
+    }
+
+    #[test]
+    fn unnormalized_paths_are_rejected_before_the_gate() {
+        assert!(is_unnormalized_path("/a/../__remote_control__/status"));
+        assert!(is_unnormalized_path("/a/%2e%2e/__remote_control__/status"));
+        assert!(is_unnormalized_path("/a/%2E/__remote_control__/status"));
+        assert!(is_unnormalized_path("\\..\\__remote_control__\\status"));
+        assert!(is_unnormalized_path(r"/__remote_control__\status"));
+        assert!(is_unnormalized_path("/__remote_control__/%5cstatus"));
+        assert!(!is_unnormalized_path("/__remote_control__/status"));
+        assert!(!is_unnormalized_path("/api/echo"));
+    }
+
+    #[test]
+    fn authenticate_reports_the_panel_access_flag() {
+        let dir = temp_dir("auth-panel");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("{DEVICE_COOKIE}=d1.secret")).unwrap(),
+        );
+        let auth = authenticate(&app, &headers).expect("paired device");
+        assert_eq!(auth.id, "d1");
+        assert!(auth.panel_access);
+
+        app.state.lock().unwrap().devices[0].panel_access = false;
+        assert!(!authenticate(&app, &headers).expect("paired device").panel_access);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_device_panel_persists_and_projects_to_status() {
+        let dir = temp_dir("auth-set-panel");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", false));
+        assert!(matches!(set_device_panel(&app, "d1", true), PanelWrite::Updated));
+        assert!(app.state.lock().unwrap().devices[0].panel_access);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&app.state_path).unwrap()).unwrap();
+        assert_eq!(saved["devices"][0]["panelAccess"], true);
+        assert!(saved["devices"][0]["panelAccessUpdatedAt"].as_i64().unwrap() > 0);
+        assert_eq!(saved["devices"][0]["admin"], Value::Null, "writes only emit the new key");
+        assert_eq!(status_value(&app)["devices"][0]["panelAccess"], true);
+        assert!(matches!(set_device_panel(&app, "missing", true), PanelWrite::Unknown));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn set_device_panel_reports_an_unwritten_switch_instead_of_success() {
+        let dir = temp_dir("auth-panel-readonly");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        std::fs::remove_file(&app.state_path).ok();
+        std::fs::create_dir(&app.state_path).unwrap();
+
+        assert!(matches!(set_device_panel(&app, "d1", false), PanelWrite::Unpersisted));
+        assert!(
+            !app.state.lock().unwrap().devices[0].panel_access,
+            "turning the panel off still applies in this process"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn device_panel_write_failure_answers_503() {
+        let dir = temp_dir("auth-panel-503");
+        let app = test_app(&dir, cfg(), None);
+        app.state.lock().unwrap().devices.push(device("d1", "secret", true));
+        std::fs::remove_file(&app.state_path).ok();
+        std::fs::create_dir(&app.state_path).unwrap();
+
+        let res = device_panel_response(&app, br#"{"id":"d1","panelAccess":false}"#);
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            !app.state.lock().unwrap().devices[0].panel_access,
+            "turning the panel off still applies in this process"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn panel_stamps_stay_ahead_of_existing_ones() {
+        let dir = temp_dir("auth-panel-stamp");
+        let app = test_app(&dir, cfg(), None);
+        let future = now_ms() + 1_000_000;
+        let mut existing = device("d1", "secret", true);
+        existing.panel_access_updated_at = future;
+        app.state.lock().unwrap().devices.push(existing);
+
+        assert!(matches!(set_device_panel(&app, "d1", false), PanelWrite::Updated));
+        assert_eq!(
+            app.state.lock().unwrap().devices[0].panel_access_updated_at,
+            future + 1,
+            "a clock that jumps back must not reuse or pass an older stamp"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_revoke_tombstone_post_dates_a_future_device() {
+        let dir = temp_dir("auth-revoke-stamp");
+        let app = test_app(&dir, cfg(), None);
+        let future = iso_from_ms(now_ms() + 1_000_000);
+        let mut existing = device("d1", "secret", true);
+        existing.created_at = future.clone();
+        existing.panel_access_updated_at = now_ms() + 1_000_000;
+        app.state.lock().unwrap().devices.push(existing);
+
+        revoke_device(&app, "d1");
+        let state = app.state.lock().unwrap();
+        assert!(state.devices.is_empty());
+        assert!(
+            state.revoked["d1"] > parse_iso_ms(&future).unwrap(),
+            "a tombstone must outlive the record it removes"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn device_records_written_before_the_panel_field_have_no_panel_access() {
+        let raw = r#"{"version":1,"pairToken":"","pairExpiresAt":0,"devices":[{"id":"d1","tokenHash":"h","name":"n","userAgent":"","createdAt":"2026-01-01T00:00:00.000Z","lastSeenAt":"2026-01-01T00:00:00.000Z"}]}"#;
+        let state: crate::config::State = serde_json::from_str(raw).unwrap();
+        assert!(!state.devices[0].panel_access);
+    }
+
+    #[test]
+    fn state_files_written_with_the_old_key_names_still_load() {
+        let dir = temp_dir("auth-legacy-keys");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(crate::state::STATE_FILE);
+        let raw = r#"{"version":1,"pairToken":"","pairExpiresAt":0,"devices":[{"id":"d1","tokenHash":"h","name":"n","userAgent":"","createdAt":"2026-01-01T00:00:00.000Z","lastSeenAt":"2026-01-01T00:00:00.000Z","admin":true,"adminUpdatedAt":1234}]}"#;
+        std::fs::write(&path, raw).unwrap();
+        let state = crate::state::load_state_at(&path).expect("an older file still loads");
+        assert!(state.devices[0].panel_access, "an older record keeps its panel access");
+        assert_eq!(state.devices[0].panel_access_updated_at, 1234);
+        let written = serde_json::to_value(&state).unwrap();
+        assert_eq!(written["devices"][0]["panelAccess"], true);
+        assert_eq!(written["devices"][0]["panelAccessUpdatedAt"], 1234);
+        assert_eq!(written["devices"][0]["admin"], Value::Null, "the old key is never written");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

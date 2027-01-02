@@ -482,7 +482,7 @@ pub fn read_disk(path: &Path) -> DiskRead {
                 },
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => DiskRead {
+        Err(err) if is_unusable_location(&err) => DiskRead {
             kind: DiskKind::Missing,
             mtime_ms: 0,
             size: 0,
@@ -499,6 +499,18 @@ pub fn read_disk(path: &Path) -> DiskRead {
             raw: None,
         },
     }
+}
+
+/// A path that cannot name a file is an unusable location, not a damaged
+/// document. Windows reports a component that is a regular file as
+/// `NotFound`; Unix reports ENOTDIR. Both must reach the same "no config
+/// here" decision, so a DSH_HOME pointing at a file falls back instead of
+/// dropping into admin-only safe mode.
+fn is_unusable_location(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -685,20 +697,26 @@ pub fn probe_writable(config_path: &Path) -> bool {
     crate::state::probe_writable_dir(dir)
 }
 
-/// Pick the config file in effect. With a writable home this is always the
-/// home file. When the DSH home is read-only for this process (`data_dir`
-/// differs), a config already in the writable data directory wins; otherwise
-/// an existing valid home config is copied there once as the seed so panel
-/// saves keep working. Invalid home configs are left in place as the
-/// effective read-only path (admin-only safe mode) so the user can repair the
-/// original. The home file itself is never modified.
+/// Pick the config file in effect. With a writable, private home this is
+/// always the home file. When `data_dir` differs (read-only home, or a home
+/// another account can write), a config already in the writable data
+/// directory wins; otherwise an existing valid home config is copied there
+/// once as the seed so panel saves keep working. Invalid home configs are left
+/// in place as the effective read-only path (admin-only safe mode) so the user
+/// can repair the original. The home file itself is never modified.
+///
+/// The home config is only ever adopted or seeded from a trusted home: an
+/// untrusted one can be swapped for a document with a known access code, which
+/// would hand out pairings that then land in the trusted state directory.
 pub fn resolve_effective_config_path(home: &Path, data_dir: &Path) -> PathBuf {
     let home_config = home.join(CONFIG_FILE_NAME);
     if data_dir == home {
+        // Nothing else is writable, so the home is the only place a config can
+        // live; `resolve_data_dir` already refuses to write state there.
         return home_config;
     }
     let data_config = data_dir.join(CONFIG_FILE_NAME);
-    if data_config.exists() {
+    if data_config.exists() || crate::state::trusted_home_dir(home).is_none() {
         return data_config;
     }
     match read_disk(&home_config).kind {
@@ -775,7 +793,7 @@ pub fn config_view(app: &App) -> Value {
     let disk = read_disk(&app.config_path);
     let writable = app.writable.load(Ordering::SeqCst);
     let override_active = app.keep_awake_override_active.load(Ordering::SeqCst);
-    let mut warnings: Vec<String> = app.warnings.clone();
+    let mut warnings: Vec<String> = app.warnings();
     let (state, pending, parse_error, cfg, revision, exists, mtime_ms, size, preserved) = match &disk.kind {
         DiskKind::Missing => {
             let preserved = parse_doc_bytes(snap.active_raw_bytes.as_ref().clone())
