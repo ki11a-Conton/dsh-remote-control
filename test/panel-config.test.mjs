@@ -1934,6 +1934,13 @@ test('panel modal CSS: shell scrolling, danger selector, row status, transitions
   assert.equal(clientSource.includes('LAN · WLAN'), false);
   assert.equal(/same wi-fi/i.test(clientSource), false);
 });
+
+test('panel narrow CSS: the stacked hint row drops the scan hint flex basis', () => {
+  assert.ok(
+    /@container \(max-width: 400px\) \{[\s\S]{0,700}\.rc-scan-hint \{ flex: none; \}/.test(clientSource),
+    'a stacked hint row must not reserve a 280px height for the hint',
+  );
+});
 test('panel: confirm-path writes return focus to the triggering switch when the dialog closes', async () => {
   async function runCase(opts, label, title, expectedChecked) {
     const h = createHarness(opts);

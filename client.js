@@ -2965,6 +2965,7 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
   .rc-pending > button { align-self: flex-end; }
   .rc-pending > .rc-dot-slot { align-self: flex-start; }
   .rc-hint-row { flex-direction: column; align-items: flex-start; }
+  .rc-scan-hint { flex: none; }
 }
 @media (pointer: coarse) {
   .rc-input-fallback { font-size: 16px; }
