@@ -64,6 +64,7 @@ node scripts/check-doc-links.mjs
 - `rust-env.ps1` 设置 `TEMP`、`TMP`、`NO_PROXY=*`、`no_proxy=*` 与 `CARGO_TARGET_DIR`；若未设置 `CARGO_HOME` 且 `<PluginRoot>` 父目录存在 `.cargo/`，则复用之。
 - `rust-env.ps1` 优先选择 `RustupHome` 下 `stable-x86_64-pc-windows-gnu` 的 `cargo.exe`，其次 `RustupHome/bin`，最后 PATH；并把工具链与 `rustup` 的 bin 目录前置到 PATH。
 - 工作区根（`PluginRoot` 的父目录）路径含非 ASCII 字符时，`rust-env.ps1` 要求 `RustupHome` 内有 GNU 工具链与 `rust-lld.exe`，且必须提供 ASCII 的 `DlltoolShimDir`；任何一项缺失都会抛错。
+- `rust-env.ps1` 无条件把工作区根、`RustupHome` 与 `CARGO_HOME` remap 成 `C:\dsh-remote-control` / `C:\rust`：release 产物不内嵌本机路径。
 - 非 ASCII 判定只检查 `PluginRoot` 的父目录，不检查 `PluginRoot` 自身目录名；放在 ASCII 父目录下的非 ASCII 仓库目录不会触发 `rust-lld`/shim 模式。
 - 非 ASCII 模式把 shim 复制到 `DlltoolShimDir`，生成 `dlltool.cmd`，设置 `DSH_REAL_DLLTOOL`，写入带 linker、dlltool 与路径重映射的 `CARGO_ENCODED_RUSTFLAGS`，并移除 `RUSTFLAGS`。
 - `dlltool-shim.mjs` 优先用 `DSH_REAL_DLLTOOL` 或 `where.exe dlltool.exe` 定位真实工具；它把工作目录切到输出目录并只把 basename 传给真实 dlltool，以避开 MinGW 的非 ASCII 路径问题。
