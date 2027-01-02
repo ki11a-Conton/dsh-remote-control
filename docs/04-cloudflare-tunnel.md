@@ -165,7 +165,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 
 按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作：`publicBaseUrls`/`publicLabels` 可在面板「高级与部署」填写（保存即时生效），`tunnels` 手改后在面板点「应用更改」（触发内核重启约 1 秒）；升级/回退见 [UPGRADING.md](UPGRADING.md)。本渠道要填的字段如下（**片段，不是整份文件**）。
 
-**Windows**：`%USERPROFILE%\.dsh\remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME\remote-control-config.json`）
+**Windows**：`%USERPROFILE%\.dsh\remote-control\config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME\remote-control\config.json`）
 
 ```json
 {
@@ -183,7 +183,7 @@ mkdir -p /opt/dsh-remote/logs && touch /opt/dsh-remote/logs/.write-test && rm /o
 }
 ```
 
-**Linux**：`~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/remote-control-config.json`）
+**Linux**：`~/.dsh/remote-control/config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/remote-control/config.json`）
 
 ```json
 {

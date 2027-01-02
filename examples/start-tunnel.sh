@@ -16,7 +16,7 @@
 # the whole process tree when the plugin/DSH shuts down. The script also
 # watches ParentPid itself and reconnects SSH after failures.
 #
-# Configure in remote-control-config.json:
+# Configure in remote-control/config.json:
 #   "tunnelScript": "/absolute/path/to/start-tunnel.sh",
 #   "tunnelPwsh": "",
 #   "publicBaseUrls": ["https://remote.example.com"]
@@ -56,7 +56,10 @@ get_port() {
     return
   fi
   local dsh_home="${DSH_HOME:-$HOME/.dsh}"
-  local cfg="${DSH_REMOTE_CONFIG_PATH:-$dsh_home/remote-control-config.json}"
+  local cfg="${DSH_REMOTE_CONFIG_PATH:-$dsh_home/remote-control/config.json}"
+  if [ -z "${DSH_REMOTE_CONFIG_PATH:-}" ] && [ ! -f "$cfg" ]; then
+    cfg="$dsh_home/remote-control-config.json" # a home that has not migrated yet
+  fi
   if [ -f "$cfg" ] && command -v node >/dev/null 2>&1; then
     node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));const c=j.config||j;const p=Number(c.port);if(p>0)console.log(p);}catch{}' "$cfg" 2>/dev/null
   fi

@@ -7,6 +7,8 @@ tmp/
 examples/logs/
 
 # Never commit runtime configuration, pairing state or tunnel keys
+# Current layout: one private base directory; legacy names kept for older checkouts.
+/remote-control/
 remote-control-config.json
 remote-control-state.json
 remote-control-url.txt

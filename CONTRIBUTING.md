@@ -71,7 +71,7 @@ node scripts/check-doc-links.mjs   # 文档网络相对链接、锚点、围栏�
 - 提交信息沿用仓库历史风格：`<type>(<scope>): <subject>`（如 `fix(client): ...`、`docs: ...`、`build: ...`）。
 - 行为或契约变化与对应文档同步：改一处先找它的单一 home 和引用页（见 [docs/AGENTS.md](docs/AGENTS.md) 与根 AGENTS 的事实源分工）。
 - 改 Rust 的提交先重建，并把两个预编译内核一起提交；纯文档/纯测试整理不改变用户可观察行为，不发版、不 bump 版本号。
-- 不提交 `remote-control-config.json`、`remote-control-state.json`、`remote-control-url.txt`、`.runtime/`、`examples/logs/`、构建产物或任何真实凭据；`.gitignore` 已排除常见运行时文件与私钥后缀。
+- 不提交 `remote-control/`（配置、状态、`url.txt` 与 `backups/`）、`.runtime/`、`examples/logs/`、构建产物或任何真实凭据；`.gitignore` 已排除常见运行时文件与私钥后缀。
 - 提交前跑与改动匹配的检查：代码 → 对应模块测试；文档 → 链接校验与行尾检查；配置/契约 → 相邻模块测试与 `npm test`。
 
 ## 依赖、供应链与安全报告

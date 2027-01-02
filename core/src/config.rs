@@ -323,7 +323,7 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         }
     }
     // Last resort for a target that stays locked: remove + rename. Callers
-    // writing a config hold a `.bak-<ts>` copy, so no data is lost here.
+    // writing a config hold a backup copy in `backups/`, so no data is lost here.
     let fallback = (|| -> io::Result<()> {
         if path.exists() {
             fs::remove_file(path)?;
@@ -405,13 +405,16 @@ fn sync_parent_dir(_parent: &Path) {}
 /// config file cannot be written, the intent is stored in `override_path`
 /// inside that writable data directory instead; `main` applies it on top of
 /// the config at startup. A later successful config write removes the override.
-pub fn persist_keep_awake(path: &Path, override_path: &Path, _fallback: &Config, enabled: bool) -> Result<(), String> {
-    crate::config_store::persist_keep_awake_standalone(path, override_path, enabled).map_err(|e| e.to_string())
+pub fn persist_keep_awake(
+    backups: &Path,
+    path: &Path,
+    override_path: &Path,
+    _fallback: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::config_store::persist_keep_awake_standalone(backups, path, override_path, enabled)
+        .map_err(|e| e.to_string())
 }
-
-/// Name of the writable-data-dir file holding the keepAwake toggle when the
-/// config file itself cannot be written.
-pub const KEEP_AWAKE_OVERRIDE_FILE: &str = "remote-control-keep-awake.json";
 
 /// Read the keepAwake override written by [`persist_keep_awake`] when the
 /// config file was read-only. Missing, malformed or non-boolean files are ignored.
@@ -560,20 +563,20 @@ mod tests {
     fn persist_keep_awake_round_trips_and_keeps_unknown_fields() {
         let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-test-{}-{}", std::process::id(), random_b64url(4)));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("remote-control-config.json");
+        let path = dir.join(crate::paths::CONFIG_FILE);
         std::fs::write(&path, serde_json::to_string(&serde_json::json!({
             "version": 1,
             "config": { "port": 18765, "accessCode": "111111", "keepAwake": false, "note": "manual" }
         })).unwrap()).unwrap();
         let cfg = Config::default();
-        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
-        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
+        let ovr = dir.join(crate::paths::KEEP_AWAKE_FILE);
+        persist_keep_awake(&crate::paths::backups_in(&dir), &path, &ovr, &cfg, true).unwrap();
         let first: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(first["config"]["keepAwake"], true);
         assert_eq!(first["config"]["note"], "manual");
         assert_eq!(first["config"]["accessCode"], "111111");
         assert_eq!(first["config"]["port"], 18765);
-        persist_keep_awake(&path, &ovr, &cfg, false).unwrap();
+        persist_keep_awake(&crate::paths::backups_in(&dir), &path, &ovr, &cfg, false).unwrap();
         let second: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(second["config"]["keepAwake"], false);
         assert_eq!(second["config"]["note"], "manual");
@@ -584,20 +587,20 @@ mod tests {
     fn persist_keep_awake_refuses_corrupt_or_unreadable_config() {
         let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-bad-{}-{}", std::process::id(), random_b64url(4)));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("remote-control-config.json");
+        let path = dir.join(crate::paths::CONFIG_FILE);
         // Trailing comma: what a user mid-edit might leave behind.
         let corrupt = "{ \"config\": { \"port\": 18765, \"keepAwake\": false, }, \"note\": \"manual\" }";
         std::fs::write(&path, corrupt).unwrap();
         let cfg = Config::default();
-        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
-        assert!(persist_keep_awake(&path, &ovr, &cfg, true).is_err());
+        let ovr = dir.join(crate::paths::KEEP_AWAKE_FILE);
+        assert!(persist_keep_awake(&crate::paths::backups_in(&dir), &path, &ovr, &cfg, true).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrupt, "a failed toggle must not rewrite the file");
         assert!(!ovr.exists(), "a parse error must not fall back to an override");
-        assert!(persist_keep_awake(&dir.join("missing.json"), &ovr, &cfg, true).is_err());
+        assert!(persist_keep_awake(&crate::paths::backups_in(&dir), &dir.join("missing.json"), &ovr, &cfg, true).is_err());
         assert!(!ovr.exists(), "a missing config must not fall back to an override");
         // A UTF-8 BOM (Notepad) is tolerated and preserved as parseable JSON.
         std::fs::write(&path, "\u{feff}{ \"config\": { \"port\": 18765, \"keepAwake\": false } }").unwrap();
-        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
+        persist_keep_awake(&crate::paths::backups_in(&dir), &path, &ovr, &cfg, true).unwrap();
         let after: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(after["config"]["keepAwake"], true);
         assert_eq!(after["config"]["port"], 18765);
@@ -608,8 +611,8 @@ mod tests {
     fn persist_keep_awake_falls_back_to_override_and_clears_it() {
         let dir = std::env::temp_dir().join(format!("dsh-remote-cfg-ovr-{}-{}", std::process::id(), random_b64url(4)));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("remote-control-config.json");
-        let ovr = dir.join(KEEP_AWAKE_OVERRIDE_FILE);
+        let path = dir.join(crate::paths::CONFIG_FILE);
+        let ovr = dir.join(crate::paths::KEEP_AWAKE_FILE);
         let doc = serde_json::json!({ "version": 1, "config": { "port": 18765, "keepAwake": false } });
         std::fs::write(&path, serde_json::to_string(&doc).unwrap()).unwrap();
         let cfg = Config::default();
@@ -620,7 +623,7 @@ mod tests {
         assert_eq!(on_disk["config"]["keepAwake"], false, "config must stay untouched when the write fails");
         assert_eq!(read_keep_awake_override(&ovr), Some(true));
         // A later successful config write clears the stale override.
-        persist_keep_awake(&path, &ovr, &cfg, true).unwrap();
+        persist_keep_awake(&crate::paths::backups_in(&dir), &path, &ovr, &cfg, true).unwrap();
         let on_disk: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(on_disk["config"]["keepAwake"], true);
         assert_eq!(read_keep_awake_override(&ovr), None);

@@ -195,7 +195,7 @@ nano /opt/dsh-remote/start-tunnel.sh
 
 按[总览 · 修改配置的标准流程](README.md#41-修改配置的标准流程)操作：本渠道要填的字段如下（**片段，不是整份文件**）；`tunnelScript`/`tunnels` 等手改后请在面板点「应用更改」（触发内核重启约 1 秒），`publicBaseUrls` 可在面板高级区填写即时生效；升级/回退见 [UPGRADING.md](UPGRADING.md)：
 
-Windows `%USERPROFILE%\.dsh\remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME\remote-control-config.json`）：
+Windows `%USERPROFILE%\.dsh\remote-control\config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME\remote-control\config.json`）：
 
 ```json
 {
@@ -208,7 +208,7 @@ Windows `%USERPROFILE%\.dsh\remote-control-config.json`（设了 `DSH_HOME` 时�
 }
 ```
 
-Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/remote-control-config.json`）：
+Linux `~/.dsh/remote-control/config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/remote-control/config.json`）：
 
 ```json
 {
@@ -251,7 +251,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 - **DSH/插件更新**：重启 DSH，确认新内核重新拉起隧道；看 `tunnel.active`，**并**看 `logs/` 有新连接日志、VPS `18766` 恢复监听。更新前备份配置和自定义脚本。
 - **证书续期**：`certbot renew --dry-run` 验证；证书过期会导致另一台设备的浏览器 HTTPS 打不开。
 - **关闭入口**：面板移除设备（可选）；关闭 DSH 即停止隧道；VPS 端只停用**本次创建的**站点软链（`sudo rm /etc/nginx/sites-enabled/<站点名> && sudo systemctl reload nginx`），需要时再恢复。**只有确认该 VPS 没有其它站点/服务在用 80/443、也没有其它证书/DNS 依赖时**，才关闭安全组 80/443、删除证书或 DNS 记录；先看 `sudo nginx -T`、`sudo certbot certificates`。
-- **日志**：Windows 电脑 `C:\dsh-remote\logs\tunnel.log`、`ssh-*.out.log`、`ssh-*.err.log`；Linux 电脑 `/opt/dsh-remote/logs/tunnel-linux.log`、`ssh-*.out.log`、`ssh-*.err.log`；VPS `sudo tail -f /var/log/nginx/access.log /var/log/nginx/error.log`；插件状态/日志看面板、`remote-control-url.txt`、DSH 进程输出。
+- **日志**：Windows 电脑 `C:\dsh-remote\logs\tunnel.log`、`ssh-*.out.log`、`ssh-*.err.log`；Linux 电脑 `/opt/dsh-remote/logs/tunnel-linux.log`、`ssh-*.out.log`、`ssh-*.err.log`；VPS `sudo tail -f /var/log/nginx/access.log /var/log/nginx/error.log`；插件状态/日志看面板、`remote-control/url.txt`、DSH 进程输出。
 
 ## 6. 故障速查（只列本渠道特有）
 
@@ -304,7 +304,7 @@ Linux `~/.dsh/remote-control-config.json`（设了 `DSH_HOME` 时用 `$DSH_HOME/
 4. 电脑端：让用户验证 `ssh my-vps "echo ok"`；复制 `start-tunnel.ps1`/`.sh` 到固定路径并设置 `$SshTarget`/`SSH_TARGET`、`$RemotePort`。
    Windows 查 `pwsh.exe` 绝对路径并检查 `tunnelPwsh`；Linux `chmod +x`，把脚本目录 chown 给运行 DSH 的用户并确认 `logs/` 可写。
    先备份配置，合并 `publicBaseUrls`、`publicLabels`：已有 `tunnelScript` 时不覆盖，把本次 VPS 隧道追加进 `tunnels`（`{name:"vps", script:"...", pwsh:"..."}`）；还没有主隧道时可用 `tunnelScript` + `tunnelPwsh`（或同样用 `tunnels` 项）；保留其它字段，校验 JSON；改完让用户在面板点「应用更改」（手改不自动生效）。
-5. 应用/重启后读 `remote-control-url.txt`/状态接口（`running:true`、`addresses` 含域名）。插件管理的隧道需 `tunnel.active`/`tunnels[]` 对应项为 `true` **且**看日志确认 SSH 实际连接、VPS `sudo ss -lntp | grep 18766` 只见回环监听；`active: true` 本身不代表连通。
+5. 应用/重启后读 `remote-control/url.txt`/状态接口（`running:true`、`addresses` 含域名）。插件管理的隧道需 `tunnel.active`/`tunnels[]` 对应项为 `true` **且**看日志确认 SSH 实际连接、VPS `sudo ss -lntp | grep 18766` 只见回环监听；`active: true` 本身不代表连通。
 6. 验证 `curl -I https://<域名>/` 应显示配对页（2xx）；WebSocket 不能只靠 `curl` 证明，需让另一台设备的浏览器实际打开会话看实时输出，或至少确认 nginx 含 Upgrade/SSE/关闭 buffering 的配置。
 7. 让用户刷新面板二维码，用另一台设备的浏览器蜂窝数据扫码；首次在该域名配对时确认设备数增加；只撤销测试设备。
 8. 汇报域名、扫码方式、隧道状态与日志证据、备份路径、如何关闭/回退；失败就给出卡住的分段（DNS/nginx/证书/SSH/插件/DSH）和实际错误日志；不要在公开回复输出访问码、token、私钥或敏感配置值。

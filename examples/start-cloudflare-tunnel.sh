@@ -16,7 +16,7 @@
 #       service: http://127.0.0.1:18765
 #     - service: http_status:404
 #
-# Configure in remote-control-config.json:
+# Configure in remote-control/config.json:
 #   "publicBaseUrls": ["https://dsh.example.com"],
 #   "publicLabels": { "dsh.example.com": "Cloudflare Tunnel" },
 #   "tunnels": [

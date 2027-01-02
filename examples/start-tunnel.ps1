@@ -15,14 +15,14 @@
       -ParentPid <Rust core pid>
   and kills the whole process tree when the plugin/DSH shuts down. When started
   by the plugin it reads DSH_REMOTE_EFFECTIVE_PORT and DSH_REMOTE_CONFIG_PATH
-  first (falling back to polling remote-control-config.json), and reconnects
-  SSH after failures.
+  first (falling back to polling remote-control/config.json, then the pre-layout
+  remote-control-config.json), and reconnects SSH after failures.
 
   Before using it:
     1. Set up key-based SSH for $SshTarget (for example an alias in
        %USERPROFILE%\.ssh\config). Verify with:  ssh -N -T my-vps
     2. Edit the settings block below ($SshTarget, $RemotePort, ...).
-    3. In remote-control-config.json (in %USERPROFILE%\.dsh or $env:DSH_HOME):
+    3. In remote-control/config.json (in %USERPROFILE%\.dsh or $env:DSH_HOME):
          "tunnelScript": "C:\\path\\to\\examples\\start-tunnel.ps1",
          "tunnelPwsh": "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
          "publicBaseUrls": ["https://remote.example.com"]
@@ -79,7 +79,11 @@ function Get-RemoteControlPort {
         $configFile = $env:DSH_REMOTE_CONFIG_PATH
     } else {
         $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-        $configFile = Join-Path $dshHome 'remote-control-config.json'
+        $configFile = Join-Path $dshHome 'remote-control/config.json'
+        if (-not (Test-Path -LiteralPath $configFile)) {
+            # A home that has not migrated yet still keeps the pre-layout file.
+            $configFile = Join-Path $dshHome 'remote-control-config.json'
+        }
     }
     if (Test-Path -LiteralPath $configFile) {
         try {

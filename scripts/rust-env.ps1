@@ -65,12 +65,18 @@ function Initialize-RustBuildEnv {
     $prefix = ($pathParts | Select-Object -Unique) -join ';'
     if ($prefix) { $env:PATH = "$prefix;$env:PATH" }
 
+    # Release binaries must not carry this machine's layout: panic messages keep
+    # the paths a crate was compiled from, so both the checkout and the cargo
+    # home are remapped to neutral ones whatever the path looks like.
+    $flags = @("--remap-path-prefix=$workspaceRoot=C:\dsh-remote-control")
+    if ($RustupHome) { $flags += "--remap-path-prefix=$RustupHome=C:\rust" }
+    if ($env:CARGO_HOME) { $flags += "--remap-path-prefix=$env:CARGO_HOME=C:\rust" }
+
     # MinGW's dlltool cannot handle non-ASCII paths (common with localized
     # Windows user folders). When the checkout lives under such a path:
     #   - link with rust-lld instead of mingw-gcc
     #   - route dlltool through a small Node shim that runs the real tool with
     #     a Unicode working directory and ASCII basenames
-    #   - remap source paths so release binaries contain no local paths
     $nonAsciiPath = $workspaceRoot -match '[^\x00-\x7F]'
     $buildMode = 'native'
     if ($nonAsciiPath) {
@@ -93,19 +99,14 @@ function Initialize-RustBuildEnv {
         Set-Content -LiteralPath $shimCmd -Value "@echo off`r`nnode `"$shimJs`" %*" -Encoding ASCII
         $env:DSH_REAL_DLLTOOL = $realDlltool
 
-        $flags = @(
-            '-C', "linker=$linker",
-            '-C', "dlltool=$shimCmd",
-            "--remap-path-prefix=$workspaceRoot=C:\dsh-remote-control",
-            "--remap-path-prefix=$RustupHome=C:\rust"
-        )
+        $flags = @('-C', "linker=$linker", '-C', "dlltool=$shimCmd") + $flags
         if ($DlltoolShimDir -ne $RustupHome) {
             $flags += "--remap-path-prefix=$DlltoolShimDir=C:\rust"
         }
-        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
-        Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
         $buildMode = 'rust-lld-shim'
     }
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1F
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 
     return [pscustomobject]@{
         CargoExe = $cargoExe

@@ -35,7 +35,8 @@ import { createHash } from 'node:crypto';
 
 const home = process.env.DSH_HOME;
 const secret = process.env.DSH_REMOTE_ADMIN_SECRET || '';
-const configPath = path.join(home, 'remote-control-config.json');
+const base = path.join(home, 'remote-control');
+const configPath = path.join(base, 'config.json');
 const logPath = path.join(home, 'mock-admin.log');
 const failPath = path.join(home, 'mock-core-fail.json');
 const delayPath = path.join(home, 'mock-core-delay-ms');
@@ -482,7 +483,10 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-rc-config-api-'));
   if (legacy) fs.writeFileSync(path.join(home, 'mock-core-legacy'), '1');
   if (noCache) fs.writeFileSync(path.join(home, 'mock-core-no-cache'), '1');
-  const configPath = path.join(home, 'remote-control-config.json');
+  // The base directory the current layout keeps every document in. The mock
+  // core derives the same path from DSH_HOME, just like the real kernel.
+  fs.mkdirSync(path.join(home, 'remote-control'), { recursive: true });
+  const configPath = path.join(home, 'remote-control', 'config.json');
   if (rawConfig !== null) {
     fs.writeFileSync(configPath, rawConfig);
   } else if (config) {
@@ -964,7 +968,12 @@ test('config API: restart rollback restores lastAppliedBytes, keeps rejected byt
     assert.equal(body.error.details.configPath, h.configPath);
     assert.ok(body.error.details.rejectedPath, 'rejected copy path must be reported');
     const rejected1 = body.error.details.rejectedPath;
-    assert.match(path.basename(rejected1), /^remote-control-config\.rejected-\d{8}-\d{6}\.json$/);
+    assert.match(path.basename(rejected1), /^config\.rejected-\d{8}-\d{6}\.json$/);
+    assert.equal(
+      path.dirname(rejected1),
+      path.join(path.dirname(h.configPath), 'backups'),
+      'the rejected copy joins the core-owned snapshots in backups/',
+    );
     assert.ok(fs.existsSync(rejected1));
     assert.deepEqual(diskBytes(), bytesBeforeFailure, 'rollback must restore cached bytes exactly');
     assert.deepEqual(JSON.parse(fs.readFileSync(rejected1, 'utf8')).config.port, 18766);
@@ -978,7 +987,7 @@ test('config API: restart rollback restores lastAppliedBytes, keeps rejected byt
     if (process.platform !== 'win32') {
       assert.equal(fs.statSync(rejected1).mode & 0o777, 0o600);
     }
-    assert.equal(fs.existsSync(path.join(h.home, 'remote-control-config.json.pending-rollback')), false);
+    assert.equal(fs.existsSync(`${h.configPath}.pending-rollback`), false);
     status = await getStatus();
     assert.equal(status.running, true);
     assert.notEqual(status.pid, pidAfterFirstRestart);
@@ -1079,7 +1088,7 @@ test('config API: without cached lastAppliedBytes a failed restart does not pret
     const rejected = JSON.parse(fs.readFileSync(body.error.details.rejectedPath, 'utf8'));
     assert.equal(rejected.config.port, 18766);
     assert.equal(JSON.parse(fs.readFileSync(h.configPath, 'utf8')).config.port, 18766, 'no cache means the new bytes stay on disk');
-    assert.equal(fs.existsSync(path.join(h.home, 'remote-control-config.json.pending-rollback')), false);
+    assert.equal(fs.existsSync(`${h.configPath}.pending-rollback`), false);
     const statusRes = await request(h.hostPort, { path: `${NS}/status` });
     assert.equal(statusRes.status, 503);
   } finally {
@@ -1501,7 +1510,7 @@ test('config API: real rebuilt core failed-restart rollback (optional via DSH_RC
     const status = await getStatus();
     assert.equal(status.running, true);
     assert.equal(status.configState.state, 'in-sync');
-    assert.equal(fs.existsSync(path.join(h.home, 'remote-control-config.json.pending-rollback')), false);
+    assert.equal(fs.existsSync(`${h.configPath}.pending-rollback`), false);
   } finally {
     await h.cleanup();
     wrapper.cleanup();

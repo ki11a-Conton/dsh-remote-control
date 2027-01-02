@@ -495,7 +495,7 @@
         assert_eq!(saved["config"]["pairTtlMinutes"], 77);
         assert_eq!(saved["config"]["customNote"], "keep", "unknown keys survive rebuild");
         assert!(
-            crate::config_store::list_backups(&app.config_path).is_empty(),
+            crate::config_store::list_backups(&app.paths.backups()).is_empty(),
             "no backup for a rebuilt missing file"
         );
 
@@ -823,7 +823,7 @@
         assert_eq!(migrated["config"]["customFlat"], true);
         assert_eq!(migrated["config"]["pairTtlMinutes"], 42);
         assert_eq!(app2.runtime_snapshot().config.pair_ttl_minutes, 42);
-        let backups = crate::config_store::list_backups(&app2.config_path);
+        let backups = crate::config_store::list_backups(&app2.paths.backups());
         assert!(!backups.is_empty());
         assert_eq!(std::fs::read(backups.last().unwrap()).unwrap(), flat.as_bytes());
         assert_eq!(res["view"]["revision"], res["view"]["activeRevision"]);
@@ -974,7 +974,7 @@
         let app = test_app(&dir, base_config(), None);
         let blocker = dir.join("blocker-file");
         std::fs::write(&blocker, b"x").unwrap();
-        let blocked_path = blocker.join("remote-control-config.json");
+        let blocked_path = blocker.join(crate::paths::CONFIG_FILE);
         let mut app = app;
         {
             let m = Arc::get_mut(&mut app).unwrap();
@@ -1125,7 +1125,7 @@
             .unwrap()
             .contains("upstream"));
         assert_eq!(std::fs::read(&app.config_path).unwrap(), before);
-        assert!(crate::config_store::list_backups(&app.config_path).is_empty());
+        assert!(crate::config_store::list_backups(&app.paths.backups()).is_empty());
 
         let (status, res) = post_access_code(&app, &body(json!({"baseRevision": rev, "action": "regenerate"})));
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{res}");
@@ -1142,7 +1142,7 @@
         assert!(!app.runtime_snapshot().config.keep_awake);
         assert!(!app.override_path.exists());
         assert_eq!(std::fs::read(&app.config_path).unwrap(), before);
-        assert!(crate::config_store::list_backups(&app.config_path).is_empty());
+        assert!(crate::config_store::list_backups(&app.paths.backups()).is_empty());
 
         // Invalid bind on disk is rejected by the same shared validation.
         let dir2 = temp_dir("api-bind-invalid");
@@ -1331,7 +1331,7 @@
         let rev = write_disk(&app, &saved);
         let (_, view) = get_config(&app);
         assert!(view["pendingFields"].as_array().unwrap().iter().any(|v| v == "accessCode"));
-        let backups_before = crate::config_store::list_backups(&app.config_path).len();
+        let backups_before = crate::config_store::list_backups(&app.paths.backups()).len();
         let (status, res) = post_config_apply(&app, &body(json!({"baseRevision": rev})));
         assert_eq!(status, StatusCode::OK, "{res}");
         assert_eq!(res["changed"], true);
@@ -1346,7 +1346,7 @@
         assert_eq!(res["view"]["revision"], res["view"]["activeRevision"]);
         assert!(!res.to_string().contains(&code), "response must not echo the generated code");
         assert_eq!(status_value(&app)["accessCode"], code);
-        assert!(crate::config_store::list_backups(&app.config_path).len() > backups_before);
+        assert!(crate::config_store::list_backups(&app.paths.backups()).len() > backups_before);
 
         // Disabled code login with an empty code generates nothing.
         let dir2 = temp_dir("api-apply-code-off");

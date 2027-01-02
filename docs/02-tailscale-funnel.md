@@ -227,7 +227,7 @@ Tailscale 管理后台：<https://login.tailscale.com/admin>；官方文档：<h
    - 若命令要求启用 Funnel / HTTPS，把链接或步骤交给用户确认，等用户处理后重试。首次启用会打开网页批准流程，并自动配置证书和策略。
    - 若提示 `Funnel is not enabled on your tailnet` 或当前 tailnet/账号不支持 Funnel，记录原文并建议换 Cloudflare/自建或找管理员；不要反复硬试。
    - 关闭本次入口时用原 flags + `off`，不要未经确认执行 `tailscale funnel reset`（会清空全部 Funnel 配置）。
-3. 可先在面板「高级与部署」追加 `publicBaseUrls`（保存即时生效）；若手改则备份 `remote-control-config.json`，把该 HTTPS origin 合并进 `publicBaseUrls`（保留已有项），校验 JSON，在面板点「应用更改」。
+3. 可先在面板「高级与部署」追加 `publicBaseUrls`（保存即时生效）；若手改则备份 `remote-control/config.json`，把该 HTTPS origin 合并进 `publicBaseUrls`（保留已有项），校验 JSON，在面板点「应用更改」。
 4. 应用/等待几秒后检查状态接口：`running:true`、`addresses` 中有 Funnel URL；面板出现对应入口。`tunnel.active` 不反映 Funnel 状态（未配置其它主隧道时为 `false` 属正常），不要据此判失败。
 5. 电脑侧验证：`tailscale funnel status` 显示 Funnel on 且指向 `127.0.0.1:<实际端口>`；`curl -I https://<host>[:端口]/` 应显示配对页（通常 200）；若 502，先查 `tailscale funnel status` 与 `http://127.0.0.1:<插件端口>/`。
 6. 让用户关闭另一台设备的 Wi-Fi（用蜂窝），在面板刷新后用其系统相机扫「Tailscale Funnel」入口二维码；提醒用户直接打开根网址看到「这台设备尚未配对」是正常的。

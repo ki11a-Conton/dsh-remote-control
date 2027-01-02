@@ -94,14 +94,14 @@ DSH_HOME="$HOME/.dsh" dsh web --no-open --host 127.0.0.1 --port 3994   # 3994 �
 
 如果 DSH 已经在运行，装完插件后请**重启** `dsh web`（或重启 DSH Desktop），再打开设置/管理页确认插件加载。Linux 没有桌面设置面板时，用浏览器打开 `http://127.0.0.1:<端口>/__remote_control__/admin`，或在 DSH 网页端进入「设置 → 远程控制」。
 
-> `dsh plugin` 报缺少 pnpm / Node 版本不符时，按 DSH 的提示补齐。DSH web 的实际端口以 `remote-control-url.txt` 或面板显示的地址为准。
+> `dsh plugin` 报缺少 pnpm / Node 版本不符时，按 DSH 的提示补齐。DSH web 的实际端口以 `remote-control/url.txt` 或面板显示的地址为准。
 
 ### 2.4 安装后的自检
 
 在 DSH 面板能看到「远程控制」只是第一步。Agent 可以用状态接口确认内核真的在跑。先找到 DSH 当前的网页端口和状态文件：
 
-- 状态文件：默认是用户主目录下的 `.dsh\remote-control-url.txt`（Windows：`%USERPROFILE%\.dsh\remote-control-url.txt`；Linux：`~/.dsh/remote-control-url.txt`）；设置了 `DSH_HOME` 时两个平台都以 `$DSH_HOME/remote-control-url.txt` 为准。
-- 如果 `$DSH_HOME` 不可写（少数沙箱启动的情况），内核会把运行文件写到**插件目录**的 `.runtime\remote-control-url.txt`。两个位置都看一下。
+- 状态文件：`$DSH_HOME/remote-control/url.txt`（`$DSH_HOME` 缺省为 Windows `%USERPROFILE%\.dsh`、Linux `~/.dsh`），与配置、状态在同一个目录。
+- 如果 `$DSH_HOME` 不可写（少数沙箱启动的情况），内核会把整套文件写到**插件目录**的 `.runtime\url.txt`。两个位置都看一下。
 - 文件里「电脑管理页（仅本机）」那一行包含当前 DSH 端口，形如 `http://127.0.0.1:<DSH 端口>/__remote_control__/admin`。
 
 **Windows PowerShell 示例**（把 `$repo` 换成你的实际仓库路径）：
@@ -109,8 +109,8 @@ DSH_HOME="$HOME/.dsh" dsh web --no-open --host 127.0.0.1 --port 3994   # 3994 �
 ```powershell
 $repo = 'C:\src\dsh-remote-control'
 $dshHome = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-$rf = Join-Path $dshHome 'remote-control-url.txt'
-if (-not (Test-Path -LiteralPath $rf)) { $rf = Join-Path $repo '.runtime\remote-control-url.txt' }
+$rf = Join-Path $dshHome 'remote-control\url.txt'
+if (-not (Test-Path -LiteralPath $rf)) { $rf = Join-Path $repo '.runtime\url.txt' }
 Get-Content -LiteralPath $rf
 
 $m = Select-String -LiteralPath $rf -Pattern 'http://127\.0\.0\.1:(\d+)/__remote_control__/admin' | Select-Object -First 1
@@ -121,8 +121,8 @@ Invoke-RestMethod "http://127.0.0.1:$port/__remote_control__/status" | ConvertTo
 **Linux 示例**：
 
 ```bash
-rf="${DSH_HOME:-$HOME/.dsh}/remote-control-url.txt"
-[ -f "$rf" ] || rf="$HOME/dsh-remote-control/.runtime/remote-control-url.txt"
+rf="${DSH_HOME:-$HOME/.dsh}/remote-control/url.txt"
+[ -f "$rf" ] || rf="$HOME/dsh-remote-control/.runtime/url.txt"
 port=$(grep -oE '127\.0\.0\.1:[0-9]+/__remote_control__/admin' "$rf" | head -1 | cut -d: -f2 | cut -d/ -f1)
 curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.tool
 ```
@@ -168,7 +168,7 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 
 ### 4.1 修改配置的标准流程
 
-配置字段、默认值、生效分类（即时 / 需重启）与契约常量见 [CONFIG · 配置说明](CONFIG.md#配置说明)；面板与手改编辑同一份生效文件（以状态 `configPath` 为准；`$DSH_HOME` 对内核只读且插件目录可写时，是首次从 home 有效配置复制出的 `.runtime/remote-control-config.json` 副本）。
+配置字段、默认值、生效分类（即时 / 需重启）与契约常量见 [CONFIG · 配置说明](CONFIG.md#配置说明)；面板与手改编辑同一份生效文件（以状态 `configPath` 为准；`$DSH_HOME` 对内核只读且插件目录可写时，是首次从 home 有效配置复制出的 `.runtime/config.json` 副本）。
 
 - **面板**：`keepAwake` 与 live 字段保存即时生效，不重启、不断连；面板可保存的 restart 字段（`lanAccess` 对应 `bind`、`port`）保存后自动应用：按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配（切换「局域网访问」前确认框会告知远程服务重启、连接短暂中断；关闭后已配对局域网设备会断开，但配对保留，重新开启后无需重配）。
 - **`allowPublicAccessCode`**：面板/API 只读；手改文件后点「应用更改」即时生效，不重启。
@@ -176,11 +176,11 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 - 应用失败时：`rolledBack=true` 显示「未能应用更改：…。已恢复原配置，未生效。」；`rolledBack=false` 显示「应用失败，自动恢复也未完成：…。远程服务当前不可用；配置文件可能仍是未生效的新版本（被拒绝的副本已保留）。」并按面板提示点「重试恢复」或「运行诊断」，状态中显示可复制的 `configPath`/`rejectedPath`。
 - 影响类改动应用前先确认：改 `lanAccess`/`port`/`enabled`、`allowPublicAccessCode`→true、调小 `deviceMaxAgeDays`、`accessCodeEnabled`→false；`deviceMaxAgeDays` 调小后超龄设备只在下一次内核启动时清理（本次保存若触发内核重启则立即移除），需重新配对。
 - **手改文件**：先备份；改完在面板点「应用更改」（不自动重启），确认影响类提示；合并 JSON 而不是整份覆盖，未知字段保留；读取兼容旧别名，写回时迁移为规范字段；不要把 `upstream` 的自动探测值写回文件。
-- **备份与恢复**：面板保存自动生成同目录 `.bak-<YYYYMMDD-HHMMSS>`（保留最近 5 份）。应用失败时被拒内容另存同目录 `.rejected-<YYYYMMDD-HHMMSS>.json`；仅存在可信回滚缓存（`in-sync` 且修订与字节哈希吻合）时自动恢复上次成功配置，无缓存或缓存校验不过时不改盘并保留拒绝副本。手动恢复先完全退出 DSH，再替换配置文件并重启；备份含访问码，勿外传。
+- **备份与恢复**：面板保存自动生成 `backups/config-<YYYYMMDD-HHMMSS>.json`（保留最近 5 份）。应用失败时被拒内容另存 `backups/config.rejected-<YYYYMMDD-HHMMSS>.json`；仅存在可信回滚缓存（`in-sync` 且修订与字节哈希吻合）时自动恢复上次成功配置，无缓存或缓存校验不过时不改盘并保留拒绝副本。手动恢复先完全退出 DSH，再替换配置文件并重启；备份含访问码，勿外传。
 - **BOM/无效/只读**：带 BOM 可直接读取（保存写无 BOM + 备份）。
   - 整份无效时不覆盖原文件，进入仅本机安全模式：不监听、不写配置/状态文件、不生成访问码；损坏原文另存为原样参考副本（不参与启动，副本路径只记内核 stderr 日志），错误给出行列与配置文件路径（`configPath`）。
   - 修正文件后先点「重新读取」，若处于安全模式再点主按钮「重启并恢复」（仅重新读取不会重启恢复）。
-  - 若 `$DSH_HOME` 对内核只读但写回退目录可用，首次启动会把有效 home 配置原样复制到 `.runtime/remote-control-config.json` 并改用该可写副本（home 无效配置不复制）。
+  - 若 `$DSH_HOME` 对内核只读但写回退目录可用，首次启动会把有效 home 配置原样复制到 `.runtime/config.json` 并改用该可写副本（home 无效配置不复制）。
   - 只有生效配置仍只读时写控件才禁用并显示原因，此时 `keepAwake` 仍走可写回退。
 - **端口回退**：`config.port` 不会被改写；实际监听端口看面板/状态 `effectivePort`（`requestedPort`/`portFallback`），地址/二维码/诊断与外部防火墙、隧道、`config.yml` 都要指向实际端口；示例隧道脚本优先读 `DSH_REMOTE_EFFECTIVE_PORT`/`DSH_REMOTE_CONFIG_PATH`，旧脚本需更新或固定空闲端口。
 - **访问码无可用入口**：默认仅局域网和 Tailscale 等非公网入口可输访问码；没有已应用的局域网入口且未允许公网用码时，访问码暂时没有可用入口（开「局域网访问」或用二维码）；`allowPublicAccessCode=true` 时公网也可用（风险较高，不建议）。
@@ -192,8 +192,8 @@ curl -s "http://127.0.0.1:$port/__remote_control__/status" | python3 -m json.too
 - 公网入口必须走 **HTTPS**（Tailscale Funnel、Cloudflare Tunnel，或你自己 VPS 上的 nginx + 证书）。**不要**把 18765 端口用明文 HTTP 直接端口映射到公网。
 - `allowPublicAccessCode` 保持 `false`：公网只接受高熵、一次性的二维码 token。
 - 默认访问码只用于局域网和 Tailscale 等非公网入口（`allowPublicAccessCode=true` 为例外，不建议）；同一 IP 连续输错达到上限会被临时锁定（阈值见 [CONFIG · 契约常量](CONFIG.md#契约常量)），不影响一次性二维码链接。
-- **不要转发**含 token 的二维码/链接截图；不要把完整 `status` 输出、`remote-control-state.json`、`remote-control-url.txt` 发到公开场合。
-- **不要公开或提交** `accessCode`、`remote-control-config.json`、设备 Cookie、SSH 私钥、Cloudflare 凭据/连接器 token、任何验证码或 2FA 码。
+- **不要转发**含 token 的二维码/链接截图；不要把完整 `status` 输出、`state.json`、`url.txt` 发到公开场合。
+- **不要公开或提交** `accessCode`、`config.json`、设备 Cookie、SSH 私钥、Cloudflare 凭据/连接器 token、任何验证码或 2FA 码。
 - 不用时关闭 DSH，或把配置里 `"enabled": false` 后点「应用更改」；已配置的公网隧道也按各手册停掉（插件不是系统服务）。
 - 另一台设备的能力 = 这台电脑网页端的能力（读会话、发消息、审批、终端等）；「面板」开关只决定它能否打开同一块管理面板（更换访问码、修改配置），不改变这些能力。
 - 面板**不是安全边界**：能操作这台电脑的人（改本机文件，或已配对会话本身能跑命令）都能给自己打开面板；白名单外一律 404 只是为了不暴露接口是否存在，不是更强的隔离。本机始终有面板，不会因为收回远程设备的开关而锁死；只配对自己的设备，设备丢失时在面板移除该设备。
@@ -283,7 +283,7 @@ dsh-remote-control 的远程控制。入口我选：局域网 + Tailscale Funnel
 | 扫码后提示“配对链接已失效 / 二维码已失效” | 二维码过期或已用过（一次性）；在面板刷新后再扫，不要用旧截图/旧聊天链接 |
 | 另一台设备刷新/重开后又要配对 | 每个入口独立 Cookie；确认扫的是同一个入口主机名；是否清了浏览器站点数据、用了无痕模式或禁用了站点 Cookie（iOS「阻止跨站点跟踪」一般不影响，但需允许站点 Cookie）；看面板设备是否还在。仅改端口不会让 Cookie 失效 |
 | 局域网能开，出门打不开 | 局域网地址只在家中可用；出门需要 Tailscale Funnel / Cloudflare / 自建服务器中的一个 |
-| 电脑重启后入口变了 / 打不开 | DSH 没启动，或端口/隧道地址变了；看面板和 `remote-control-url.txt`；Tailscale Funnel 必须用 `--bg` 开启才会在重启后自动恢复 |
+| 电脑重启后入口变了 / 打不开 | DSH 没启动，或端口/隧道地址变了；看面板和 `remote-control/url.txt`；Tailscale Funnel 必须用 `--bg` 开启才会在重启后自动恢复 |
 | 公网入口 502 / 连不上 | 隧道没起来、DSH 没开、隧道目标端口不是实际插件端口；Tailscale 查 `tailscale funnel status`，Cloudflare 查后台连接器，VPS 查脚本日志与 `18766` 监听；见对应手册排查表 |
 | 二维码扫不出来 | 用系统相机或 Safari/Chrome 扫，不要用会二次压缩/裁剪的 App；也可复制一次性链接到另一台设备的浏览器打开（保留完整 `#t=`） |
 | 忘记访问码 / 访问码被锁 | 看面板，或读配置文件的 `accessCode`（不要公开）；在面板「更换访问码」即时生效（旧码立即失效，已配对设备不受影响），手改 `accessCode` 后点「应用更改」；连续输错达上限会临时锁定一段时间，等一会或改用二维码 |

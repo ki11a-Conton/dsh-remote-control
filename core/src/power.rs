@@ -63,6 +63,9 @@ pub(crate) struct PowerManager {
     /// Writable-data-dir fallback used when the config file is read-only
     /// (sandboxed DSH launches); `main` applies it at startup.
     override_path: PathBuf,
+    /// The base's `backups/`: every derived copy of the config goes there,
+    /// never to the directory of the file that happens to be in effect.
+    backups: PathBuf,
     /// Snapshot of the in-memory config, used as a fallback when the on-disk
     /// file cannot be read or parsed.
     fallback: Config,
@@ -77,31 +80,55 @@ struct Inner {
 impl PowerManager {
     /// Create a manager without acquiring anything. `fallback` is the config
     /// the manager may serialize if the on-disk file is unreadable.
-    pub(crate) fn new(config_path: PathBuf, override_path: PathBuf, fallback: Config) -> Self {
+    pub(crate) fn new(
+        config_path: PathBuf,
+        override_path: PathBuf,
+        backups: PathBuf,
+        fallback: Config,
+    ) -> Self {
         let enabled = fallback.keep_awake;
-        Self::with_backend(config_path, override_path, fallback, platform_backend(), enabled)
+        Self::with_backend(config_path, override_path, backups, fallback, platform_backend(), enabled)
     }
 
-    fn with_backend(config_path: PathBuf, override_path: PathBuf, fallback: Config, backend: Box<dyn Backend>, enabled: bool) -> Self {
+    fn with_backend(
+        config_path: PathBuf,
+        override_path: PathBuf,
+        backups: PathBuf,
+        fallback: Config,
+        backend: Box<dyn Backend>,
+        enabled: bool,
+    ) -> Self {
         Self {
             inner: Mutex::new(Inner { enabled, lease: None, error: String::new() }),
             backend,
             config_path,
             override_path,
+            backups,
             fallback,
         }
     }
 
     #[cfg(test)]
-    fn for_test(config_path: PathBuf, override_path: PathBuf, fallback: Config, backend: Box<dyn Backend>) -> Self {
+    fn for_test(
+        config_path: PathBuf,
+        override_path: PathBuf,
+        backups: PathBuf,
+        fallback: Config,
+        backend: Box<dyn Backend>,
+    ) -> Self {
         let enabled = fallback.keep_awake;
-        Self::with_backend(config_path, override_path, fallback, backend, enabled)
+        Self::with_backend(config_path, override_path, backups, fallback, backend, enabled)
     }
 
     /// A fake platform request for tests in other modules: never touches the
     /// real OS power APIs.
     #[cfg(test)]
-    pub(crate) fn for_app_test(config_path: PathBuf, override_path: PathBuf, fallback: Config) -> Self {
+    pub(crate) fn for_app_test(
+        config_path: PathBuf,
+        override_path: PathBuf,
+        backups: PathBuf,
+        fallback: Config,
+    ) -> Self {
         struct TestLease;
         impl Lease for TestLease {}
         struct TestBackend;
@@ -114,7 +141,14 @@ impl PowerManager {
             }
         }
         let enabled = fallback.keep_awake;
-        Self::with_backend(config_path, override_path, fallback, Box::new(TestBackend), enabled)
+        Self::with_backend(
+            config_path,
+            override_path,
+            backups,
+            fallback,
+            Box::new(TestBackend),
+            enabled,
+        )
     }
 
     /// Re-align the lease with a config value applied through a non-keep-awake
@@ -178,7 +212,13 @@ impl PowerManager {
     #[allow(dead_code)]
     pub(crate) fn set_keep_awake(&self, want: bool) -> Result<(), PowerError> {
         self.set_keep_awake_with(want, |value| {
-            persist_keep_awake(&self.config_path, &self.override_path, &self.fallback, value)
+            persist_keep_awake(
+                &self.backups,
+                &self.config_path,
+                &self.override_path,
+                &self.fallback,
+                value,
+            )
         })
     }
 
@@ -461,11 +501,11 @@ mod tests {
             crate::config::random_b64url(4)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("remote-control-config.json");
+        let path = dir.join(crate::paths::CONFIG_FILE);
         // Startup always writes the config before the UI can toggle; mirror
         // that here so persist_keep_awake has a real document to patch.
         std::fs::write(&path, r#"{"version":1,"config":{"keepAwake":false}}"#).unwrap();
-        let override_path = dir.join(crate::config::KEEP_AWAKE_OVERRIDE_FILE);
+        let override_path = dir.join(crate::paths::KEEP_AWAKE_FILE);
         (path, override_path)
     }
 
@@ -476,7 +516,8 @@ mod tests {
     fn manager(tag: &str, c: &Arc<Counters>) -> PowerManager {
         let cfg = Config { keep_awake: false, ..Default::default() };
         let (path, override_path) = temp_paths(tag);
-        PowerManager::for_test(path, override_path, cfg, Box::new(FakeBackend(c.clone())))
+        let backups = crate::paths::backups_in(path.parent().unwrap());
+        PowerManager::for_test(path, override_path, backups, cfg, Box::new(FakeBackend(c.clone())))
     }
 
     /// Remove the per-test temp directory created by `temp_paths`.
@@ -574,7 +615,8 @@ mod tests {
         let c = counters(true);
         let cfg = Config { keep_awake: true, ..Default::default() };
         let (path, override_path) = temp_paths("startup");
-        let m = PowerManager::for_test(path, override_path, cfg, Box::new(FakeBackend(c.clone())));
+        let backups = crate::paths::backups_in(path.parent().unwrap());
+        let m = PowerManager::for_test(path, override_path, backups, cfg, Box::new(FakeBackend(c.clone())));
         m.acquire_startup();
         let snap = m.snapshot();
         assert!(snap.enabled && snap.active);

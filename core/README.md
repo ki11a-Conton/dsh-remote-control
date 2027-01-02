@@ -4,8 +4,8 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 设计原因与不变量只在 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)；字段、默认值、状态文件与管理接口只在 [CONFIG.md](../docs/CONFIG.md)。
 
 - 入口：[src/main.rs](src/main.rs) 是唯一装配点，声明全部模块并持有共享 `App`；没有 `lib.rs`，跨模块共享靠 `main.rs` 的 `pub(crate)` 项与 `crate::App`。
-- 输入：由 Node wrapper（[relay.js](../relay.js)）spawn；配置来自 `DSH_HOME` 下的 `remote-control-config.json`，行为参数来自环境变量（`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_REMOTE_DATA_DIR` 等）。
-- 输出：stdout 唯一一行 ready JSON（`ready`、`adminPort`、`proxyPort`、`requestedPort`、`effectivePort`、`running`、`upstream`、`upstreamSource`、`tunnelManaged`）；诊断走 stderr；状态摘要写 `remote-control-url.txt`。
+- 输入：由 Node wrapper（[relay.js](../relay.js)）spawn；配置来自 `$DSH_HOME/remote-control/config.json`，行为参数来自环境变量（`DSH_REMOTE_UPSTREAM`、`DSH_REMOTE_TICKET_URL`、`DSH_REMOTE_TICKET_SECRET`、`DSH_REMOTE_ADMIN_SECRET`、`DSH_REMOTE_PARENT_PID`、`DSH_REMOTE_DATA_DIR` 等）。
+- 输出：stdout 唯一一行 ready JSON（`ready`、`adminPort`、`proxyPort`、`requestedPort`、`effectivePort`、`running`、`upstream`、`upstreamSource`、`tunnelManaged`）；诊断走 stderr；状态摘要写 `url.txt`。
 - 外部 crate：`tokio`（运行时/网络/进程/信号）、`hyper` + `hyper-util` + `http` + `http-body-util` + `bytes`（HTTP/1.1 服务端与客户端）、`serde` + `serde_json`、`sha2` + `base64` + `rand`、`chrono`、`if-addrs`、`url`；Windows 专属 `windows-sys`，Unix 专属 `libc`。版本见 [Cargo.toml](Cargo.toml) 与 [Cargo.lock](Cargo.lock)。
 - 工作约束（模块顺序、工具链、stdout、锁顺序、凭证等）见 [AGENTS.md](AGENTS.md)，本页不复述规则。
 
@@ -20,7 +20,7 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 
 ### [src/config.rs](src/config.rs)
 - 职责：配置/状态数据模型与无状态工具：`Config`、`TunnelConfig`、`Device`、`State`，默认常量 `DEFAULT_PORT`、`DEFAULT_DEVICE_MAX_AGE_DAYS`、`PAIR_TTL_MINUTES`。
-- 关键项：`Config::normalize`、`Config::effective_upstream`、`normalize_public_label_key`、`normalize_public_base_url`；时间 `now_ms`/`iso_now`/`iso_from_ms`/`parse_iso_ms`；随机与摘要 `random_b64url`/`random_digits6`/`hash_secret`/`b64url_sha256`/`safe_equal`；原子写 `write_atomic`/`write_atomic_bytes`；keep-awake override `KEEP_AWAKE_OVERRIDE_FILE`/`read_keep_awake_override`/`write_keep_awake_override`/`persist_keep_awake`（委托 `config_store`）。
+- 关键项：`Config::normalize`、`Config::effective_upstream`、`normalize_public_label_key`、`normalize_public_base_url`；时间 `now_ms`/`iso_now`/`iso_from_ms`/`parse_iso_ms`；随机与摘要 `random_b64url`/`random_digits6`/`hash_secret`/`b64url_sha256`/`safe_equal`；原子写 `write_atomic`/`write_atomic_bytes`；keep-awake override（路径取自 `paths`）/`read_keep_awake_override`/`write_keep_awake_override`/`persist_keep_awake`（委托 `config_store`）。
 - 被谁依赖：所有模块；仅 `persist_keep_awake` 反向依赖 `config_store`。
 - 内嵌 `tests` 模块：归一化与别名、URL 规范化、哈希、keep-awake 持久化与 override 回退。
 - 改动影响：字段/默认值/规范化规则变化同步 [CONFIG.md](../docs/CONFIG.md) 与 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)；必跑本模块测试、`config_store`/`config_api` 测试与 [config-api.test.mjs](../test/config-api.test.mjs)。
@@ -29,7 +29,7 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 - 职责：配置单写者存储：宽松读取、严格校验写入、文档规范化与别名迁移、备份与 corrupt 副本、启动配置装载、字段比较/派生、净化视图、运行时快照安装。
 - 关键类型：`ParseError`、`Doc`、`DiskKind`、`DiskRead`、`DocBase`、`StoreError`、`SemanticError`、`CommitResult`、`RuntimeConfig`、`StartupConfig`。
 - 关键函数：`parse_doc_bytes`、`read_disk`、`revision_of`、`validate_effective`、`preserved_unknown_keys`、`commit_patch`、`canonicalize_for_apply`、`write_new_document`、`first_document_bytes`、`load_startup_config`、`save_corrupt_copy`、`list_backups`/`latest_backup`、`probe_writable`、`resolve_effective_config_path`、`runtime_snapshot`/`install_runtime`、`field_eq`/`changed_fields`/`pending_fields`/`restart_field_diff`/`lan_access`、`access_meta`/`config_state_summary`/`config_view`、`persist_keep_awake_standalone`。
-- 关键常量：`CONFIG_FILE_NAME`、`MAX_CONFIG_BODY`、`MAX_BACKUPS`、`ALL_FIELDS`、`RESTART_FIELDS`、`EDITABLE_FIELDS`、`KNOWN_CONFIG_KEYS`、`ALIASES`。
+- 关键常量：`MAX_CONFIG_BODY`、`MAX_BACKUPS`、`ALL_FIELDS`、`RESTART_FIELDS`、`EDITABLE_FIELDS`、`KNOWN_CONFIG_KEYS`、`ALIASES`。
 - 依赖 `config`、`request`（`parse_upstream`、`build_public_entries`）与 `App`；被 `main`、`config_api`、`auth`、所有取 `runtime_snapshot` 的模块，以及 `power`（经 `config::persist_keep_awake` 间接）依赖。
 - 测试：子模块 [src/config_store/tests.rs](src/config_store/tests.rs)。
 - 改动影响：写事务、安全模式、别名/扁平文档迁移、字段派生或视图变化同步 [CONFIG.md](../docs/CONFIG.md) 与 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)；必跑本模块测试、`config_api` 测试、[config-api.test.mjs](../test/config-api.test.mjs)、[panel-config.test.mjs](../test/panel-config.test.mjs)。
@@ -72,11 +72,18 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 - 无内嵌单测；由 [rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs) 覆盖（HTTP/SSE/WS、ticket 交换、Origin/Host 重写、跨站拒绝、Cookie 放宽）；可离线判定的转发与分类逻辑落在 `request.rs` 单测。
 - 改动影响：代理行为或响应头改写同步 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)；必跑 [rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs) 与 [wrapper.compat.test.mjs](../test/wrapper.compat.test.mjs)。
 
+### [src/paths.rs](src/paths.rs)
+- 职责：本插件拥有的全部路径与旧布局迁移——base 目录选择（`<DSH_HOME>/remote-control` 0700 → `DSH_REMOTE_DATA_DIR/.runtime` → 每用户私有目录）、目录内固定文件名（`config.json`、`state.json`、`keep-awake.json`、`url.txt`、`backups/`）、旧名映射与一次性迁移。
+- 关键项：`Paths`（`resolve`/`resolve_with`/`base`/`layer`/`config`/`state`/`keep_awake`/`url`）、`Layer`、`Layers`/`layers`、`state_layer_dirs`、`backup_name`/`corrupt_name`/`backup_stamp`、`probe_writable_dir`。
+- 依赖 `state` 的目录信任判定（`trusted_dir_nofollow`、`trusted_home_dir`、`effective_uid`）与 `config` 的随机串；被 `main`、`state`、`config_store`、`power` 依赖。其它模块不得再拼这些文件名。
+- 测试：子模块 [src/paths/tests.rs](src/paths/tests.rs)，含迁移幂等、冲突不覆盖、`pre-layout` 快照与三层回退。
+- 改动影响：任何路径、文件名或迁移规则变化都必须同步 [CONFIG.md](../docs/CONFIG.md#状态与生成文件) 与 [UPGRADING.md](../docs/UPGRADING.md)，并重建两个内核。
+
 ### [src/state.rs](src/state.rs)
-- 职责：数据目录解析与可写探测、状态装载/合并/原子保存、配对 token 轮换、本机地址发现与监听计划、空闲端口。
-- 关键函数：`probe_writable_dir`、`resolve_data_dir`、`load_state_at`、`merge_states`、`save_state_file`、`rotate_pair_token`、`is_private_v4`、`classify_address`、`discover_addresses`、`resolve_address_plan`、`free_port`。
-- 依赖 `config` 与 `App`；被 `main`、`auth` 依赖。
-- 无内嵌单测；由 [rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs) 的“DSH home 不可写时状态回退到可写数据目录”用例覆盖，地址发现经 `/status` 与面板/部署文档约束。
+- 职责：目录与文件来源信任判定、状态装载/合并/原子保存、配对 token 轮换、本机地址发现与监听计划、空闲端口。
+- 关键函数：`trusted_dir_nofollow`/`trusted_home_dir`/`dir_is_trusted`、`state_dir_is_trusted`、`load_state_at`、`merge_states`、`save_state_file`、`rotate_pair_token`、`is_private_v4`、`classify_address`、`discover_addresses`、`resolve_address_plan`、`free_port`。
+- 依赖 `config`、`paths` 与 `App`；被 `main`、`auth` 依赖。
+- 内嵌 `tests` 模块：目录/文件信任判定、候选枚举、合并与墓碑、回滚合并、写盘告警；真内核行为另由 [rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs) 覆盖，地址发现经 `/status` 与面板/部署文档约束。
 - 改动影响：数据目录回退、状态合并、地址发现变化同步 [CONFIG.md](../docs/CONFIG.md) 与 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)（必要时含 [docs/01-lan-wifi.md](../docs/01-lan-wifi.md)、[docs/02-tailscale-funnel.md](../docs/02-tailscale-funnel.md)）；必跑 [rust-core.smoke.test.mjs](../test/rust-core.smoke.test.mjs)。
 
 ### [src/power.rs](src/power.rs)
@@ -109,7 +116,7 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 - 远程请求：`serve_listener` → `handle_remote_request`（`NS` 配对页/配对 POST/已配对重定向 → `NS/whoami` → Cookie 认证与面板开关判定 → `NS` 控制面白名单（`PANEL_PATHS`）放行 → 跨站检查，GET/HEAD 文档导航豁免 → WebSocket 或 `proxy_http`）→ ticket 换取/透传上游。入口顺序与放宽条件见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 - 配对与 Cookie：配对 token 一次性有效（非空、未过期、常量时间比较），配对成功发放 `dsh_rc_device=<id>.<secret>`（HttpOnly、SameSite=Lax），设备表只存 secret 哈希，设备默认 `panel_access: false`，访问码按 IP 计失败并锁定 10 分钟窗口；公共入口默认拒绝访问码，可由配置放开。细节见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 - 配置写入与 apply：`GET /config` 加锁读、无副作用；`POST /config` 与 `POST /access-code` 走 baseRevision CAS、校验、补丁提交，仅在无重启字段差异时换运行时快照；`POST /config/apply` 让外部手改生效；失败重启的回滚字节由 Node relay 以 opaque 形式持有，内核不解析该缓存。契约见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md) 与 [CONFIG.md](../docs/CONFIG.md)。
-- 状态与数据目录回退：`DSH_HOME` 不可写或不可信时 `resolve_data_dir` 先试 `DSH_REMOTE_DATA_DIR`（缺省为可执行目录）下的 `.runtime`，再退到当前用户私有的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`，Windows `%LOCALAPPDATA%\dsh-remote-control`）；每一层都要先过目录信任判定（属于本用户、非符号链接、group/other 不可写），未通过则不写入也不导入，旧版共享临时目录不在候选内；配置路径由 `resolve_effective_config_path` 决定（可写且可信的 home 始终用 home 文件；只读 home 优先用可写目录已有配置，否则把有效 home 配置一次性 seed 过去）；只读与可写状态文件按设备 id 与更晚过期时间 `merge_states`。
+- 状态与数据目录回退：`paths::Paths::resolve` 先选定 base 目录（`<DSH_HOME>/remote-control`，不可写或不可信时 `DSH_REMOTE_DATA_DIR`（缺省为可执行目录）下的 `.runtime`，再退到当前用户私有的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`，Windows `%LOCALAPPDATA%\dsh-remote-control`）），选定过程中先完成旧布局迁移；每一层都要先过目录信任判定（属于本用户、非符号链接、group/other 不可写），未通过则不写入也不导入，旧版共享临时目录不在候选内；配置路径由 `resolve_effective_config_path` 决定（可写且可信的 home 始终用 home 文件；只读 home 优先用可写目录已有配置，否则把有效 home 配置一次性 seed 过去）；只读与可写状态文件按设备 id 与更晚过期时间 `merge_states`。
 - keep-awake：`POST /keep-awake` 或 `App::set_keep_awake` → `PowerManager::set_keep_awake_with`（持 `power.inner`）→ `config_api::persist_keep_awake`（持 `config_lock`）；只让 `keepAwake` 生效，若仍有其他待应用字段则保留旧 `activeRevision`；配置只读写不动时落 override 文件。
 - 隧道：`main` 按配置创建并 `start()` 各 `TunnelManager`，`watch_parent` 兜底回收；生命周期与脚本参数见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 - 字段、默认值、状态文件与接口清单不在本页复制：见 [CONFIG.md](../docs/CONFIG.md)。

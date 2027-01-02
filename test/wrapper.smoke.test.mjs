@@ -59,7 +59,11 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
     return;
   }
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-wrapper-'));
-  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+  // The plugin keeps everything in one base inside the home, so this is where
+  // the core reads its config.
+  const base = path.join(home, 'remote-control');
+  fs.mkdirSync(base, { recursive: true });
+  fs.writeFileSync(path.join(base, 'config.json'), JSON.stringify({
     version: 1,
     updatedAt: new Date().toISOString(),
     config: {
@@ -250,14 +254,14 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
       assert.equal(on.keepAwake.enabled, true);
       assert.equal(on.keepAwake.active, true);
       assert.equal(on.keepAwake.supported, true);
-      const onDisk = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+      const onDisk = JSON.parse(fs.readFileSync(path.join(base, 'config.json'), 'utf8'));
       assert.equal(onDisk.config.keepAwake, true);
       awakeRes = await request(hostPort, { method: 'POST', path: '/__remote_control__/keep-awake', headers: keepHeaders, body: '{"enabled":false}' });
       assert.equal(awakeRes.status, 200, awakeRes.body);
       const off = JSON.parse(awakeRes.body);
       assert.equal(off.keepAwake.enabled, false);
       assert.equal(off.keepAwake.active, false);
-      const offDisk = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+      const offDisk = JSON.parse(fs.readFileSync(path.join(base, 'config.json'), 'utf8'));
       assert.equal(offDisk.config.keepAwake, false);
     }
 
