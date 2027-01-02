@@ -62,10 +62,30 @@ const CONFIG_MAX_BODY_BYTES = 32 * 1024;
 const QR_OPTIONS = { type: 'svg', margin: 1, width: 224, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } };
 const CORE_READY_TIMEOUT_MS = 15000;
 const RESTART_WAIT_TIMEOUT_MS = 10000;
+// Core supervision: an unexpected exit is rebuilt with exponential backoff and
+// a hard attempt budget, so a broken install cannot spin forever.
+const CORE_RESTART_BASE_MS = 1000;
+const CORE_RESTART_MAX_MS = 30000;
+const CORE_RESTART_MAX_ATTEMPTS = 5;
+// A core that stayed up this long counts as healthy again and resets the budget,
+// so unrelated crashes never accumulate toward the limit.
+const CORE_RESTART_STABLE_MS = 60000;
+const CORE_STDERR_TAIL_LINES = 20;
+const CORE_STDERR_REPORT_LINES = 5;
 const TIMEOUT = Symbol('timeout');
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Rebuild policy override. Kept out of the config file because it is a host
+// detail: tests set it to make a recovery deterministic, and 0 disables it.
+function envNumber(name, fallback, min) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min) return fallback;
+  return Math.floor(value);
 }
 
 function sha256Revision(bytes) {
@@ -375,6 +395,8 @@ export function apply(ctx, rawConfig) {
   const dshHome = resolveDshHome();
   const ticketSecret = randomBytes(32).toString('hex');
   const adminSecret = randomBytes(32).toString('hex');
+  const restartMaxAttempts = envNumber('DSH_REMOTE_CORE_RESTART_ATTEMPTS', CORE_RESTART_MAX_ATTEMPTS, 0);
+  const restartBaseMs = envNumber('DSH_REMOTE_CORE_RESTART_BASE_MS', CORE_RESTART_BASE_MS, 20);
 
   let expectedProto = 'http:';
   let expectedDshPort = 80;
@@ -408,6 +430,21 @@ export function apply(ctx, rawConfig) {
   const qrCache = new Map();
   const hostDisposers = [];
   let ticketReadyResolve = null;
+  // Core supervision state. `coreRestartPending` spans the whole rebuild (the
+  // backoff wait plus the start attempt) so handlers see a restart instead of a
+  // dead core.
+  let coreRestartAttempts = 0;
+  let coreRestartTimer = null;
+  let coreRestartAt = 0;
+  let coreRestartPending = false;
+  let coreRestartWait = null;
+  let coreRestartDone = null;
+  let coreRestartExhausted = false;
+  let coreRestartDeferred = false;
+  let coreRestarts = 0;
+  let coreReadyAt = 0;
+  let lastCoreExit = null;
+  const coreStderrTail = [];
 
   // Config API state. Node only holds opaque bytes here for rollback; it never
   // parses, merges or constructs configuration JSON.
@@ -719,7 +756,9 @@ export function apply(ctx, rawConfig) {
       child.stderr.on('data', (chunk) => {
         if (gen !== generation) return;
         for (const line of String(chunk).split(/\r?\n/)) {
-          if (line.trim()) logger.debug?.(`rust-core: ${line.trim()}`);
+          if (!line.trim()) continue;
+          rememberCoreStderr(line.trim());
+          logger.debug?.(`rust-core: ${line.trim()}`);
         }
       });
       child.on('error', (err) => {
@@ -729,10 +768,15 @@ export function apply(ctx, rawConfig) {
         coreFailed = true;
         if (!settled) settle(false);
         else if (core === child) { core = null; adminPort = 0; }
+        if (readySeen && !disposed) scheduleCoreRestart('error', coreUptimeMs());
       });
       child.on('exit', (code, signal) => {
         if (gen !== generation) return;
         if (core === child) { core = null; adminPort = 0; coreInfo = null; }
+        // Measure the stability window before clearing it: the rebuild decision
+        // must not depend on state this handler just reset.
+        const uptimeMs = coreUptimeMs();
+        coreReadyAt = 0;
         qrCache.clear();
         if (!readySeen) {
           if (!settled) {
@@ -741,13 +785,22 @@ export function apply(ctx, rawConfig) {
             coreFailed = true;
             settle(false);
           }
+          if (!disposed) {
+            // A core that dies before ready has no ready line, but its exit is
+            // still the last thing we know about it.
+            rememberCoreExit(code, signal);
+          }
           return;
         }
         if (!disposed) {
+          // Snapshot the tail with the exit: the next generation clears the
+          // buffer, and the reason is what /status must be able to answer.
+          rememberCoreExit(code, signal);
           coreError = `Rust 内核已退出 (code=${code}, signal=${signal})`;
           lastFailureReason = 'exit';
           coreFailed = true;
-          logger.warn(coreError);
+          logger.warn(`${coreError}${coreStderrTailText()}`);
+          scheduleCoreRestart('exit', uptimeMs);
         }
       });
       timer = setTimeout(() => {
@@ -765,8 +818,143 @@ export function apply(ctx, rawConfig) {
     });
   }
 
+  // Remember a bounded slice of core stderr so a crash keeps its reason even
+  // when verbose logging is off; the tail is flushed at warn level on an exit.
+  function rememberCoreStderr(line) {
+    // The tail is served through /status and the exit log, so strip anything a
+    // core message might echo from a startup ticket URL.
+    coreStderrTail.push(line.replace(/(token=)[^\s&"']+/gi, '$1<redacted>'));
+    while (coreStderrTail.length > CORE_STDERR_TAIL_LINES) coreStderrTail.shift();
+  }
+
+  function coreStderrTailText() {
+    return coreStderrTail.length ? `\n${coreStderrTail.join('\n')}` : '';
+  }
+
+  function coreUptimeMs() {
+    return coreReadyAt > 0 ? Date.now() - coreReadyAt : 0;
+  }
+
+  function rememberCoreExit(code, signal) {
+    lastCoreExit = {
+      code: code ?? null,
+      signal: signal ?? null,
+      at: new Date().toISOString(),
+      stderr: coreStderrTail.slice(-CORE_STDERR_REPORT_LINES),
+    };
+  }
+
+  function coreRestartInFlight() {
+    return restarting || configRecovering || coreRestartPending;
+  }
+
+  function coreRestartBarrier() {
+    if (restarting) return restartWait;
+    return coreRestartPending ? coreRestartWait : recoveryWait;
+  }
+
+  function finishCoreRestart(ok) {
+    coreRestartPending = false;
+    coreRestartAt = 0;
+    coreRestartWait = null;
+    const done = coreRestartDone;
+    coreRestartDone = null;
+    if (done) {
+      try { done(ok); } catch { /* ignore */ }
+    }
+  }
+
+  function coreRestartDelay() {
+    return Math.min(restartBaseMs * 2 ** coreRestartAttempts, CORE_RESTART_MAX_MS);
+  }
+
+  function coreSupervisorView() {
+    return {
+      restarts: coreRestarts,
+      attempts: coreRestartAttempts,
+      recovering: coreRestartPending,
+      nextRestartInMs: coreRestartAt ? Math.max(0, coreRestartAt - Date.now()) : 0,
+      exhausted: coreRestartExhausted,
+      lastExit: lastCoreExit,
+      lastStderr: coreStderrTail.slice(-CORE_STDERR_REPORT_LINES),
+    };
+  }
+
+  // Re-evaluate a deferred rebuild once a config transaction finishes.
+  function maybeScheduleCoreRestart() {
+    if (!coreRestartDeferred) return;
+    if (disposed || coreRestartPending || restarting || configRecovering || configOpActive) return;
+    coreRestartDeferred = false;
+    if (core !== null && core.exitCode === null && adminPort > 0) return;
+    scheduleCoreRestart(lastFailureReason || 'exit');
+  }
+
+  function runScheduledRestart(scheduledGen) {
+    return enqueueLifecycle(() => {
+      if (disposed || scheduledGen !== generation) return Promise.resolve({ ok: false, cancelled: true });
+      // doStartCore bumps the generation itself, so the attempt has to report
+      // its own outcome instead of re-comparing the generation it was queued
+      // with; otherwise a single failed attempt would end the retry chain.
+      return doStartCore().then((ok) => ({ ok, cancelled: disposed }), () => ({ ok: false, cancelled: disposed }));
+    });
+  }
+
+  // Schedule exactly one rebuild. The captured generation cancels it as soon as
+  // an intentional lifecycle (dispose, config restart, manual stop) moves on, so
+  // recovery never fights a deliberate stop and needs no extra flag.
+  function scheduleCoreRestart(reason, uptimeMs = 0) {
+    if (disposed || coreRestartTimer || coreRestartPending) return;
+    // 0 disables automatic recovery; a disabled policy must not look exhausted.
+    if (restartMaxAttempts === 0) return;
+    // A config transaction owns its own retry and rollback semantics; racing it
+    // would rebuild from a configuration the transaction is still rejecting. The
+    // request is only deferred, never dropped, so the transaction cannot swallow
+    // the rebuild and leave the core dead.
+    if (configRecovering || configOpActive) {
+      coreRestartDeferred = true;
+      return;
+    }
+    if (uptimeMs >= CORE_RESTART_STABLE_MS) {
+      coreRestartAttempts = 0;
+      coreRestartExhausted = false;
+    }
+    if (coreRestartAttempts >= restartMaxAttempts) {
+      coreRestartExhausted = true;
+      logger.warn(`rust-core restart budget exhausted after ${coreRestartAttempts} attempts (${reason})`);
+      return;
+    }
+    const delayMs = coreRestartDelay();
+    coreRestartAttempts += 1;
+    coreRestartPending = true;
+    coreRestartWait = new Promise((resolve) => { coreRestartDone = resolve; });
+    coreRestartAt = Date.now() + delayMs;
+    const scheduledGen = generation;
+    logger.warn(`rust-core restart ${coreRestartAttempts}/${restartMaxAttempts} in ${delayMs}ms (${reason})`);
+    coreRestartTimer = setTimeout(() => {
+      coreRestartTimer = null;
+      const genAtStart = generation;
+      runScheduledRestart(scheduledGen).then((result) => {
+        // The generation only advances when the attempt really spawned; the
+        // idempotent early return must not count as a rebuild.
+        if (result.ok && generation !== genAtStart) {
+          coreRestarts += 1;
+          coreRestartExhausted = false;
+        }
+        finishCoreRestart(!!result.ok);
+        // A core can reach ready and die again while the barrier is still up, so
+        // the completion path judges the outcome by the live process, not by the
+        // start result, and otherwise the retry chain would end silently.
+        const alive = core !== null && core.exitCode === null && adminPort > 0;
+        if (!alive && !result.cancelled && !disposed) scheduleCoreRestart(lastFailureReason || 'exit');
+      }, () => finishCoreRestart(false));
+    }, delayMs);
+    if (typeof coreRestartTimer.unref === 'function') coreRestartTimer.unref();
+  }
+
   function doStartCore() {
     if (disposed) return Promise.resolve(false);
+    // Idempotent: a recovery attempt must never duplicate a live core.
+    if (core && core.exitCode === null && adminPort > 0) return Promise.resolve(true);
     const gen = ++generation;
     coreError = '';
     coreInfo = null;
@@ -774,41 +962,61 @@ export function apply(ctx, rawConfig) {
     lastFailureReason = '';
     coreFailed = false;
     qrCache.clear();
-    const started = (async () => {
-      if (!ticketUrl) await ticketReady;
-      if (disposed || gen !== generation) return false;
-      if (!ticketUrl) {
-        coreFailed = true;
-        if (!coreError) coreError = 'ticket callback URL 尚未就绪';
-        return false;
+    // Each generation keeps its own stderr tail so an exit report never mixes
+    // lines from a previous incarnation.
+    coreStderrTail.length = 0;
+    const started = startCoreAttempt(gen).then((ok) => {
+      if (ok) {
+        coreReadyAt = Date.now();
+        return true;
       }
-      const corePath = resolveCorePath();
-      if (!corePath) {
-        coreError = 'Rust 内核二进制不存在：请先在插件目录运行 scripts/build.ps1';
-        lastFailureReason = 'spawn';
-        coreFailed = true;
-        return false;
-      }
-      const ok = await spawnCoreChild(corePath, gen);
-      if (!ok || disposed || gen !== generation) return false;
-      // The core emits ready after its startup transactions, so the bytes on
-      // disk now match activeRevision and can be cached for rollback.
-      qrCache.clear();
-      await refreshLastApplied();
-      if (disposed || gen !== generation) return false;
-      if (adminPort <= 0) {
-        coreFailed = true;
-        return false;
-      }
-      return true;
-    })();
+      if (!disposed && !coreRestartPending && gen === generation) scheduleCoreRestart(lastFailureReason || 'start');
+      return false;
+    });
     // waitForCore must not pass before the rollback cache has been refreshed.
     ready = started;
     return started;
   }
 
+  async function startCoreAttempt(gen) {
+    if (!ticketUrl) await ticketReady;
+    if (disposed || gen !== generation) return false;
+    if (!ticketUrl) {
+      coreFailed = true;
+      if (!coreError) coreError = 'ticket callback URL 尚未就绪';
+      return false;
+    }
+    const corePath = resolveCorePath();
+    if (!corePath) {
+      coreError = 'Rust 内核二进制不存在：请先在插件目录运行 scripts/build.ps1';
+      lastFailureReason = 'spawn';
+      coreFailed = true;
+      return false;
+    }
+    const ok = await spawnCoreChild(corePath, gen);
+    if (!ok || disposed || gen !== generation) return false;
+    // The core emits ready after its startup transactions, so the bytes on
+    // disk now match activeRevision and can be cached for rollback.
+    qrCache.clear();
+    await refreshLastApplied();
+    if (disposed || gen !== generation) return false;
+    if (adminPort <= 0) {
+      coreFailed = true;
+      return false;
+    }
+    return true;
+  }
+
   async function doStopCore() {
     generation++;
+    // An intentional stop cancels a queued rebuild right away: otherwise the
+    // pending barrier keeps answering 503 core-restarting for up to the backoff
+    // cap even though a healthy core is already serving.
+    if (coreRestartTimer) {
+      clearTimeout(coreRestartTimer);
+      coreRestartTimer = null;
+    }
+    finishCoreRestart(false);
     const child = core;
     core = null;
     adminPort = 0;
@@ -855,6 +1063,13 @@ export function apply(ctx, rawConfig) {
         restartWait = null;
         release(!!ok && adminPort > 0);
       }
+      // An operator-driven restart clears the automatic budget: it is a fresh,
+      // verified start rather than another crash-loop iteration.
+      if (ok && adminPort > 0) {
+        coreRestartAttempts = 0;
+        coreRestartExhausted = false;
+      }
+      maybeScheduleCoreRestart();
       return !!ok && adminPort > 0;
     });
   }
@@ -877,7 +1092,7 @@ export function apply(ctx, rawConfig) {
     return new Promise((resolve, reject) => {
       const port = adminPort;
       if (!port) {
-        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
+        reject(coreRestartInFlight() ? coreRestartingError() : coreUnavailableError());
         return;
       }
       const payload = bodyText ?? '';
@@ -898,12 +1113,12 @@ export function apply(ctx, rawConfig) {
           res.on('end', () => resolve({ status: res.statusCode || 502, body: Buffer.concat(chunks).toString('utf8') }));
         });
       } catch {
-        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
+        reject(coreRestartInFlight() ? coreRestartingError() : coreUnavailableError());
         return;
       }
       req.setTimeout(10000, () => req.destroy(coreFailure('core-unavailable', 'core admin timeout')));
       req.on('error', () => {
-        reject(restarting || configRecovering ? coreRestartingError() : coreUnavailableError());
+        reject(coreRestartInFlight() ? coreRestartingError() : coreUnavailableError());
       });
       if (payload) req.write(payload);
       req.end();
@@ -921,8 +1136,8 @@ export function apply(ctx, rawConfig) {
   async function waitForCore(waitMs = RESTART_WAIT_TIMEOUT_MS) {
     for (;;) {
       if (disposed) throw coreUnavailableError();
-      if (restarting || configRecovering) {
-        const wait = restarting ? restartWait : recoveryWait;
+      if (coreRestartInFlight()) {
+        const wait = coreRestartBarrier();
         if (wait) {
           const outcome = await waitWithTimeout(wait, waitMs);
           if (outcome === TIMEOUT) throw coreRestartingError();
@@ -936,7 +1151,7 @@ export function apply(ctx, rawConfig) {
       let ok = false;
       try { ok = await pending; } catch { ok = false; }
       if (disposed) throw coreUnavailableError();
-      if (restarting || configRecovering) continue;
+      if (coreRestartInFlight()) continue;
       if (!ok || !adminPort) throw coreUnavailableError();
       return;
     }
@@ -949,14 +1164,14 @@ export function apply(ctx, rawConfig) {
       } catch (err) {
         if (err?.code === 'core-restarting') {
           if (!res.headersSent) {
-            sendJson(res, 503, { error: 'core-restarting', message: '远程服务正在重启以应用配置', retryAfterMs: err.retryAfterMs || 1000 }, { 'retry-after': '1' });
+            sendJson(res, 503, { error: 'core-restarting', message: '远程服务正在重启以应用配置', retryAfterMs: err.retryAfterMs || 1000, coreSupervisor: coreSupervisorView() }, { 'retry-after': '1' });
           } else {
             try { res.destroy(); } catch { /* ignore */ }
           }
           return;
         }
         logger.warn(`admin route failed: ${err?.stack ?? err}`);
-        if (!res.headersSent) sendJson(res, 503, { error: 'rust-core-unavailable', message: String(err?.message ?? err) });
+        if (!res.headersSent) sendJson(res, 503, { error: 'rust-core-unavailable', message: String(err?.message ?? err), coreSupervisor: coreSupervisorView() });
         else { try { res.destroy(); } catch { /* ignore */ } }
       }
     };
@@ -1755,6 +1970,7 @@ export function apply(ctx, rawConfig) {
         sendConfigSuccess(res, kind, outcome);
       } finally {
         configOpActive = false;
+        maybeScheduleCoreRestart();
       }
     });
   }
@@ -1774,7 +1990,7 @@ export function apply(ctx, rawConfig) {
       await waitForCore();
       const status = await coreJson('GET', '/status');
       maybeRefreshFromStatus(status);
-      sendJson(res, 200, await withQr(status));
+      sendJson(res, 200, await withQr({ ...status, coreSupervisor: coreSupervisorView() }));
     }),
   }));
   hostDisposers.push(webServer.register({
@@ -1953,6 +2169,11 @@ export function apply(ctx, rawConfig) {
     generation++;
     restarting = false;
     configRecovering = false;
+    if (coreRestartTimer) {
+      clearTimeout(coreRestartTimer);
+      coreRestartTimer = null;
+    }
+    finishCoreRestart(false);
     try { ticketReadyResolve?.(false); } catch { /* ignore */ }
     for (const disposeRoute of hostDisposers) {
       try { disposeRoute(); } catch { /* ignore */ }
