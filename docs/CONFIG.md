@@ -138,6 +138,7 @@
 ### 暴露范围
 
 - 这些路由只注册在 DSH 自己的本机网页服务上；内核在远程监听端口上只提供 `/__remote_control__/`（配对页）、`/__remote_control__/pair`（配对页 / 配对提交，GET / POST）与 `/__remote_control__/whoami`（任何已配对设备可读的角色探测），其余 `/__remote_control__/*` 仅对 `admin` 设备按固定白名单放行：`status`、`doctor`、`refresh`、`revoke`、`keep-awake`、`config`、`config/apply`、`access-code`、`device-role`。白名单外（含 `/admin` 本机管理页）一律返回 404，WebSocket 升级同样 404。
+- 含点段（`.` / `..`）、百分号编码点（`%2e`，大小写不限）或反斜杠分隔点段的远程路径在判定前直接返回 400：上游 URL 解析器会把它们折叠成同一路径，只按字面前缀判定会被绕过。
 - `/__remote_ui__/dirs` 不在 `/__remote_control__` 命名空间，是有意经反代为已配对远程设备开放的宿主路由：远程设备配对后的目录选择器通过它列目录；未配对请求在到达该路由前就被内核拒绝。它仍然只接受 `POST` 且要求 `x-dsh-remote-control: 1`。
 - `GET /__remote_control__/status`、`/admin`、`/doctor` 在本机 DSH 端口可直接访问；其中 `/status` 与 `/doctor` 另对上表的远程 `admin` 设备开放，`/admin` 仍只在本机可用。不要把 DSH 端口映射到公网，也不要把它写进反代配置。
 
