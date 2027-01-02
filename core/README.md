@@ -43,8 +43,8 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 - 改动影响：路由契约、错误码、confirm 集合、视图字段变化同步 [CONFIG.md](../docs/CONFIG.md) 与 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)；必跑本模块测试与 [config-api.test.mjs](../test/config-api.test.mjs)（含 `DSH_RC_REAL_CORE` 真实内核用例）、[panel-config.test.mjs](../test/panel-config.test.mjs)。
 
 ### [src/auth.rs](src/auth.rs)
-- 职责：远程前门与本机 admin：配对 token/访问码登录（每 IP 失败计数与锁定）、设备 Cookie 认证与滑动续期、DSH ticket 换取与缓存、`/__remote_control__/*` 路由分发、`/status` 视图、loopback admin API。
-- 关键函数：`handle_remote_request`（全部远程请求唯一入口）、`handle_pair_route`、`handle_admin`、`authenticate`、`complete_pairing`、`parse_pair_body`、`pair_page_response`、`rotate_pair_token_and_save`、`revoke_device`、`locked_until`/`record_pin_failure`/`pin_failure_message`、`fetch_ticket_blocking`/`get_ticket`/`with_ticket`、`status_value`、`describe_user_agent`、`pair_url_for`/`lan_pair_url`。
+- 职责：远程前门与本机 admin：配对 token/访问码登录（每 IP 失败计数与锁定）、设备 Cookie 认证与滑动续期、设备角色判定、DSH ticket 换取与缓存、`/__remote_control__/*` 路由分发、`/status` 视图、loopback admin API。
+- 关键函数：`handle_remote_request`（全部远程请求唯一入口）、`handle_pair_route`、`handle_admin`、`authenticate`（返回设备 id 与 `admin`）、`panel_path_allowed`、`whoami_response`、`complete_pairing`、`parse_pair_body`、`pair_page_response`、`rotate_pair_token_and_save`、`revoke_device`、`set_device_role`、`locked_until`/`record_pin_failure`/`pin_failure_message`、`fetch_ticket_blocking`/`get_ticket`/`with_ticket`、`status_value`、`describe_user_agent`、`pair_url_for`/`lan_pair_url`。
 - admin 路由：`GET /status`、`GET /config`、`POST /config`、`POST /config/apply`、`POST /access-code`、`POST /refresh`、`POST /revoke`、`POST /keep-awake`；全部要求 `x-dsh-core-secret`。
 - 依赖 `config`、`request`、`pages`、`proxy`、`state`、`config_api`、`power` 与 `App.tunnels`（隧道状态）；被 `main::serve_listener` 依赖。
 - 内嵌 `tests` 模块：`status_value` 字段与派生值、端口回退、访问码可用性组合、过期 token 轮换、安全模式不写状态、问题列表、UA 名称与 PIN 文案本地化。
@@ -106,8 +106,8 @@ Rust 内核（`dsh-remote-core`）是远程控制唯一的监听、鉴权与代�
 
 ## 核心数据流摘要
 
-- 远程请求：`serve_listener` → `handle_remote_request`（`NS` 配对页/配对 POST/已配对重定向 → Cookie 认证 → 跨站检查，GET/HEAD 文档导航豁免 → WebSocket 或 `proxy_http`）→ ticket 换取/透传上游。入口顺序与放宽条件见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
-- 配对与 Cookie：配对 token 一次性有效（非空、未过期、常量时间比较），配对成功发放 `dsh_rc_device=<id>.<secret>`（HttpOnly、SameSite=Lax），设备表只存 secret 哈希，访问码按 IP 计失败并锁定 10 分钟窗口；公共入口默认拒绝访问码，可由配置放开。细节见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
+- 远程请求：`serve_listener` → `handle_remote_request`（`NS` 配对页/配对 POST/已配对重定向 → `NS/whoami` → Cookie 认证与角色判定 → `NS` 管理员白名单放行 → 跨站检查，GET/HEAD 文档导航豁免 → WebSocket 或 `proxy_http`）→ ticket 换取/透传上游。入口顺序与放宽条件见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
+- 配对与 Cookie：配对 token 一次性有效（非空、未过期、常量时间比较），配对成功发放 `dsh_rc_device=<id>.<secret>`（HttpOnly、SameSite=Lax），设备表只存 secret 哈希，设备默认 `admin: false`，访问码按 IP 计失败并锁定 10 分钟窗口；公共入口默认拒绝访问码，可由配置放开。细节见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 - 配置写入与 apply：`GET /config` 加锁读、无副作用；`POST /config` 与 `POST /access-code` 走 baseRevision CAS、校验、补丁提交，仅在无重启字段差异时换运行时快照；`POST /config/apply` 让外部手改生效；失败重启的回滚字节由 Node relay 以 opaque 形式持有，内核不解析该缓存。契约见 [ARCHITECTURE.md](../docs/ARCHITECTURE.md) 与 [CONFIG.md](../docs/CONFIG.md)。
 - 状态与数据目录回退：`DSH_HOME` 不可写时 `resolve_data_dir` 先试 `DSH_REMOTE_DATA_DIR`（缺省为可执行目录）下的 `.runtime`，再退到系统临时目录；配置路径由 `resolve_effective_config_path` 决定（可写 home 始终用 home 文件；只读 home 优先用可写目录已有配置，否则把有效 home 配置一次性 seed 过去）；只读与可写状态文件按设备 id 与更晚过期时间 `merge_states`。
 - keep-awake：`POST /keep-awake` 或 `App::set_keep_awake` → `PowerManager::set_keep_awake_with`（持 `power.inner`）→ `config_api::persist_keep_awake`（持 `config_lock`）；只让 `keepAwake` 生效，若仍有其他待应用字段则保留旧 `activeRevision`；配置只读写不动时落 override 文件。

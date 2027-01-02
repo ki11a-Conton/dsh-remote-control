@@ -27,6 +27,11 @@
 
 ## 验证快照
 
+- 2027-01-02，v3.7.5 设备管理员角色（未发版，下一版本待定）：
+  - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：114 passed / 0 failed（新增角色白名单、角色鉴权、旧记录默认、改角色落盘）。
+  - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：101 项，101 passed / 0 failed / 0 skipped（含真内核 `whoami`、管理员白名单放行、路径穿越拒绝与改角色用例；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
+  - `bin/` 内核未替换（运行中的宿主锁定该文件），Linux x64 内核未重建；发版前必须停宿主重建双平台并复跑本快照全部命令。
+  - 文档 428 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
 - 2026-12-31，v3.7.5 访问码弹窗预填修复：
   - Windows GNU 与 Debian 12 双平台重建，隔离启动 `ready=true`、`version=3.7.5`；Rust 各 110 passed / 0 failed。
   - 带新内核的 Node 全量：101 项，100 passed / 0 failed / 1 skipped（Windows 符号链接），包含面板旧码预填和原有目录/换行回归。

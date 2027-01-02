@@ -42,13 +42,13 @@
 | 分组 | 路由与方法 | `auth` 声明 | 守卫与行为 |
 |---|---|---|---|
 | 公开只读 | `NS/status`、`NS/admin`、`NS/doctor`（GET/HEAD） | `anonymous` | 其它方法 405；`status` 返回内核状态并附加二维码，`admin` 返回本机管理页，`doctor` 返回语言中立的诊断项 |
-| CSRF 头 POST | `NS/refresh`、`NS/revoke`、`NS/keep-awake`（POST） | `anonymous` | 必须 POST 且带 `x-dsh-remote-control: 1`，否则 405 / 403；写操作经写锁串行化 |
+| CSRF 头 POST | `NS/refresh`、`NS/revoke`、`NS/device-role`、`NS/keep-awake`（POST） | `anonymous` | 必须 POST 且带 `x-dsh-remote-control: 1`，否则 405 / 403；写操作经写锁串行化 |
 | 配置 | `NS/config`（GET + POST）、`NS/config/apply`（POST）、`NS/access-code`（POST） | `required` | 处理函数重复校验 CSRF 头、回环对端、Host、Origin / Sec-Fetch-Site；写请求还需 `application/json` |
 | 远程目录 | `REMOTE_UI_NS/dirs`（POST） | `anonymous` | 在 NS 之外；供已配对远程设备的目录选择器调用；静态头不是鉴权，远程身份由 Rust 内核代理层校验 |
 
 - 只有 `/config` 同时支持 GET 与 POST；`/config/apply` 与 `/access-code` 只接受 POST。
-- 配置路由只注册在 `NS` 下，不经内核远程监听器暴露；完整请求头、请求体与错误码契约见 [CONFIG.md](CONFIG.md)。
-- `/__remote_ui__/dirs` 放在 NS 外，是因为内核在自身监听器上拥有 `/__remote_control__/*` 并对未知子路径返回 404。
+- 配置路由只注册在 `NS` 下；远程监听器只对 `admin` 设备的固定白名单放行它们，其余子路径返回 404。完整请求头、请求体与错误码契约见 [CONFIG.md](CONFIG.md)。
+- `/__remote_ui__/dirs` 放在 NS 外，是因为内核在自身监听器上拥有 `/__remote_control__/*`，只对配对页、`/pair`、`/whoami` 与管理员白名单让路，其余子路径返回 404。
 
 ### lib/pages.js
 
@@ -131,7 +131,7 @@
 
 - `isLocalPage()`：协议为 `dsh-app:`，或 hostname 为 `127.0.0.1`、`localhost`、`::1`、`[::1]` 时为真。
 - 本机页：注入面板 CSS，注册 `settings.section`（`id: 'remote-control'`，`order: 110`）与 `plugins.bundle.config`（`key: 'dsh-remote-control'`），两处渲染同一 `Panel`。
-- 远程页：只清理旧的 `dsh-rc-layout` 本地存储并安装目录选择器；不注入面板、不注册面板入口。
+- 远程页：先清理旧的 `dsh-rc-layout` 本地存储并安装目录选择器，再静默请求 `NS/whoami`（有 `AbortController` 时 3 秒超时；`fetch` 不存在或请求失败即放弃）；只有 `admin === true` 才注册同一面板，其余保持原样 DSH 页面，不出现空设置项。
 
 ## 3. 对外契约与依赖
 
@@ -143,7 +143,7 @@
 - `locale/*.json` 仅是插件市场元数据 `meta.title` / `meta.description`，需与 `DICT.zh/en` 的 `title` / `subtitle` 镜像；测试会校验镜像关系。
 - 所有管理类 POST 路由与配置 `GET /config` 要求请求头 `x-dsh-remote-control: 1`；公开只读 GET 不要求。
 - 配置写路由要求 `content-type: application/json`，请求体上限 32 KiB（`CONFIG_MAX_BODY_BYTES`）。
-- 其余会读取请求体的管理 POST（`/revoke`、`/keep-awake`、`/__remote_ui__/dirs`）上限 16 KiB；`/refresh` 不读请求体。
+- 其余会读取请求体的管理 POST（`/revoke`、`/device-role`、`/keep-awake`、`/__remote_ui__/dirs`）上限 16 KiB；`/refresh` 不读请求体。
 - `baseRevision` 取值为 `sha256:<64 位十六进制>` 或 `missing`；写路由请求体键受白名单校验：`/config` 为 `baseRevision`、`changes`、`confirm`，`/config/apply` 为 `baseRevision`、`confirm`，`/access-code` 为 `baseRevision`、`action`、`value`、`confirm`。
 - 配置视图、状态字段、请求体上限与回滚语义的权威定义见 [CONFIG.md](CONFIG.md)；`baseRevision` 取值格式、写路由请求体键白名单与 relay 错误码以 `relay.js` 的 `validateConfigPayload` 与错误映射实现为准，本页仅摘要。
 - 新增 `lib/` 模块必须同步 `package.json` 的 `files`；`lib/pages.js` 与 `lib/dirs.js` 由 `wrapper.compat.test.mjs` 的发布清单用例守着。
