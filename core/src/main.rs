@@ -342,24 +342,18 @@ async fn main() {
     let keep_awake_override_active = startup.keep_awake_override_active;
 
     // ---- state ----------------------------------------------------------
-    let primary_state_path = home.join("remote-control-state.json");
+    let primary_state_path = home.join(STATE_FILE);
     let state_path = if data_dir == home {
         primary_state_path.clone()
     } else {
-        data_dir.join("remote-control-state.json")
+        data_dir.join(STATE_FILE)
     };
-    let primary_state = load_state_at(&primary_state_path);
-    let mut state: State = if data_dir == home {
-        primary_state.unwrap_or_default()
-    } else {
-        match (primary_state, load_state_at(&state_path)) {
-            (Some(primary), Some(fallback)) => merge_states(primary, fallback),
-            (Some(primary), None) => primary,
-            (None, Some(fallback)) => fallback,
-            (None, None) => State::default(),
-        }
-    };
-    let mut state_dirty = data_dir != home && !invalid_mode;
+    // Any leftover state from an earlier run is folded in on every start, not
+    // only while the home is unwritable; otherwise a revoke written to the
+    // fallback would be ignored once the home becomes writable again.
+    let leftovers = state_candidates(&home, &state_path);
+    let (mut state, consumed) = load_merged_state(&state_path, &leftovers);
+    let mut state_dirty = (data_dir != home || !consumed.is_empty()) && !invalid_mode;
     state.version = 1;
     if invalid_mode {
         // Safe mode: admin-only, no config-derived state cleanup or token write.
@@ -520,8 +514,17 @@ async fn main() {
             "{}\n",
             serde_json::to_string_pretty(&value).unwrap_or_else(|_| "{}".to_string())
         );
-        if let Err(err) = write_atomic(&state_path, &text) {
-            eprintln!("[core] write state failed: {err}");
+        match write_atomic(&state_path, &text) {
+            Ok(()) => {
+                // Once the authoritative file holds the merge, the leftovers
+                // are stale copies that could otherwise resurrect deletions.
+                if data_dir == home {
+                    for path in &consumed {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+            Err(err) => eprintln!("[core] write state failed: {err}"),
         }
     }
 

@@ -724,6 +724,86 @@ test('Rust core: state falls back to writable data dir when DSH home is unwritab
   }
 });
 
+test('Rust core: a leftover fallback state is merged into a writable home', { timeout: 45000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
+    return;
+  }
+  const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-merge-'));
+  const home = path.join(root, 'home');
+  const dataRoot = path.join(root, 'plugin-data');
+  const runtimeDir = path.join(dataRoot, '.runtime');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(runtimeDir, { recursive: true });
+  const now = new Date().toISOString();
+  const config = {
+    version: 1,
+    updatedAt: now,
+    config: {
+      enabled: true, port: 0, bind: ['127.0.0.1'], accessCodeEnabled: false, accessCode: '',
+      pairTtlMinutes: 5, deviceMaxAgeDays: 30, logLevel: 'silent', publicBaseUrl: '', publicBaseUrls: [],
+      publicLabels: {}, allowPublicAccessCode: false, tunnelScript: '', tunnelPwsh: '',
+    },
+  };
+  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify(config, null, 2));
+  const device = (admin, adminUpdatedAt) => ({
+    id: 'd1', tokenHash: 'hash', name: 'phone', userAgent: '',
+    createdAt: now, lastSeenAt: now, admin, adminUpdatedAt,
+  });
+  const stateOf = (admin, stamp) => JSON.stringify({
+    version: 1, pairToken: '', pairExpiresAt: 0, devices: [device(admin, stamp)],
+  });
+  const homeState = path.join(home, 'remote-control-state.json');
+  const leftover = path.join(runtimeDir, 'remote-control-state.json');
+  fs.writeFileSync(homeState, stateOf(true, 1000));
+  fs.writeFileSync(leftover, stateOf(false, 2000));
+  const child = spawn(bin, [], {
+    cwd: pluginDir,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DSH_HOME: home,
+      DSH_REMOTE_DATA_DIR: dataRoot,
+      DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
+      DSH_REMOTE_TICKET_URL: '',
+      DSH_REMOTE_TICKET_SECRET: '',
+      DSH_REMOTE_ADMIN_SECRET: 'merge-test-admin',
+      DSH_REMOTE_PARENT_PID: String(process.pid),
+    },
+  });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => { stderr += String(chunk); });
+  try {
+    const ready = await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`core not ready:\n${stderr}`)), 15000);
+      child.stdout.on('data', (chunk) => {
+        out += String(chunk);
+        if (out.includes('\n')) {
+          clearTimeout(timer);
+          try { resolve(JSON.parse(out.slice(0, out.indexOf('\n')))); }
+          catch (err) { reject(err); }
+        }
+      });
+      child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${stderr}`)); });
+    });
+    const authHeaders = { 'x-dsh-core-secret': 'merge-test-admin' };
+    const status = JSON.parse((await rawRequest(ready.adminPort, { path: '/status', headers: authHeaders })).body);
+    assert.equal(status.statePath, homeState, 'the writable home is authoritative again');
+    assert.equal(status.devices[0].admin, false, 'the later revoke outlives the stale grant');
+    assert.equal(fs.existsSync(leftover), false, 'the consumed fallback is removed');
+    const onDisk = JSON.parse(fs.readFileSync(homeState, 'utf8'));
+    assert.equal(onDisk.devices[0].admin, false);
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('MERGE TEST STDERR:\n' + stderr);
+    killCoreTree(child);
+    await delay(200);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
 test('Rust core: tunnel supervisor starts as a child and dies with the core tree', { timeout: 45000 }, async (t) => {
   const bin = corePath();
   if (!bin) {

@@ -131,11 +131,17 @@ pub(crate) enum RoleWrite {
 
 pub(crate) fn set_device_role(app: &App, id: &str, admin: bool) -> RoleWrite {
     let mut state = app.state.lock().unwrap();
+    // Stay ahead of every role already recorded, so a wall clock that jumps
+    // backwards cannot make a later revoke lose to an older grant.
+    let next_stamp = {
+        let max_seen = state.devices.iter().map(|d| d.admin_updated_at).max().unwrap_or(0);
+        now_ms().max(max_seen.saturating_add(1))
+    };
     let Some(device) = state.devices.iter_mut().find(|d| d.id == id) else {
         return RoleWrite::Unknown;
     };
     device.admin = admin;
-    device.admin_updated_at = now_ms();
+    device.admin_updated_at = next_stamp;
     if let Err(err) = crate::state::try_save_state_file(app, &state) {
         eprintln!("[core] write state failed: {err}");
         return RoleWrite::Unpersisted;

@@ -39,17 +39,7 @@ pub(crate) fn resolve_data_dir(home: &Path) -> PathBuf {
     if probe_writable_dir(home) {
         return home.to_path_buf();
     }
-    let base = std::env::var("DSH_REMOTE_DATA_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
-                .unwrap_or_else(|| PathBuf::from("."))
-        });
+    let base = data_base();
     let runtime = base.join(".runtime");
     if probe_writable_dir(&runtime) {
         return runtime;
@@ -59,6 +49,49 @@ pub(crate) fn resolve_data_dir(home: &Path) -> PathBuf {
         return fallback;
     }
     home.to_path_buf()
+}
+
+pub(crate) const STATE_FILE: &str = "remote-control-state.json";
+
+fn data_base() -> PathBuf {
+    std::env::var("DSH_REMOTE_DATA_DIR")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|p| p.to_path_buf()))
+                .unwrap_or_else(|| PathBuf::from("."))
+        })
+}
+
+/// Every place an earlier run may have written state, wherever this run
+/// writes. The active path is excluded; the caller merges what still exists.
+pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![
+        home.join(STATE_FILE),
+        data_base().join(".runtime").join(STATE_FILE),
+        std::env::temp_dir().join("dsh-remote-control").join(STATE_FILE),
+    ];
+    paths.retain(|path| path != active);
+    paths.dedup();
+    paths
+}
+
+/// Fold leftover state files into the active one and report which were
+/// consumed, so the caller can rewrite the authoritative file and drop them.
+pub(crate) fn load_merged_state(active: &Path, leftovers: &[PathBuf]) -> (State, Vec<PathBuf>) {
+    let mut state = load_state_at(active).unwrap_or_default();
+    let mut consumed = Vec::new();
+    for path in leftovers {
+        if let Some(other) = load_state_at(path) {
+            state = merge_states(state, other);
+            consumed.push(path.clone());
+        }
+    }
+    (state, consumed)
 }
 
 pub(crate) fn load_state_at(path: &Path) -> Option<State> {
