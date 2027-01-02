@@ -60,12 +60,12 @@ pub(crate) struct PowerManager {
     /// The config file in effect (read at startup); the toggle patches this
     /// file when it is writable.
     config_path: PathBuf,
-      /// Writable-data-dir fallback used when the config file is read-only
-      /// (sandboxed DSH launches); `main` applies it at startup.
-      override_path: PathBuf,
-      /// The base's `backups/`: every derived copy of the config goes there,
-      /// never to the directory of the file that happens to be in effect.
-      backups: PathBuf,
+    /// Writable-data-dir fallback used when the config file is read-only
+    /// (sandboxed DSH launches); `main` applies it at startup.
+    override_path: PathBuf,
+    /// The base's `backups/`: every derived copy of the config goes there,
+    /// never to the directory of the file that happens to be in effect.
+    backups: PathBuf,
     /// Snapshot of the in-memory config, used as a fallback when the on-disk
     /// file cannot be read or parsed.
     fallback: Config,

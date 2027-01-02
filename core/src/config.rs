@@ -405,16 +405,16 @@ fn sync_parent_dir(_parent: &Path) {}
 /// config file cannot be written, the intent is stored in `override_path`
 /// inside that writable data directory instead; `main` applies it on top of
 /// the config at startup. A later successful config write removes the override.
-  pub fn persist_keep_awake(
-      backups: &Path,
-      path: &Path,
-      override_path: &Path,
-      _fallback: &Config,
-      enabled: bool,
-  ) -> Result<(), String> {
-      crate::config_store::persist_keep_awake_standalone(backups, path, override_path, enabled)
-          .map_err(|e| e.to_string())
-  }
+pub fn persist_keep_awake(
+    backups: &Path,
+    path: &Path,
+    override_path: &Path,
+    _fallback: &Config,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::config_store::persist_keep_awake_standalone(backups, path, override_path, enabled)
+        .map_err(|e| e.to_string())
+}
 
 /// Read the keepAwake override written by [`persist_keep_awake`] when the
 /// config file was read-only. Missing, malformed or non-boolean files are ignored.

@@ -12,7 +12,7 @@
         dir
     }
 
-        /// Derived copies belong to the resolved base; these cases keep the config
+    /// Derived copies belong to the resolved base; these cases keep the config
     /// in its own directory, so that directory plays the base's role.
     fn backups_of(path: &Path) -> PathBuf {
         let dir = path.parent().unwrap_or_else(|| Path::new("."));

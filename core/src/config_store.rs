@@ -862,7 +862,7 @@ pub fn config_view(app: &App) -> Value {
         // after the file is repaired to the defaults.
         restart_fields.push("enabled".to_string());
     }
-      let backup_path = latest_backup(&app.paths.backups()).map(|p| p.to_string_lossy().to_string());
+    let backup_path = latest_backup(&app.paths.backups()).map(|p| p.to_string_lossy().to_string());
     let parse_error_value = match &parse_error {
         Some(pe) => json!({"line": pe.line, "column": pe.column, "message": pe.message}),
         None => Value::Null,
@@ -874,10 +874,10 @@ pub fn config_view(app: &App) -> Value {
         "apiVersion": 1,
         "pluginVersion": env!("CARGO_PKG_VERSION"),
         "safeMode": app.invalid_mode,
-          "configPath": app.config_path.to_string_lossy(),
-          "writePath": app.config_path.to_string_lossy(),
-          "backupPath": backup_path,
-          "backupsPath": app.paths.backups().to_string_lossy(),
+        "configPath": app.config_path.to_string_lossy(),
+        "writePath": app.config_path.to_string_lossy(),
+        "backupPath": backup_path,
+        "backupsPath": app.paths.backups().to_string_lossy(),
         "exists": exists,
         "writable": writable,
         "state": state,
@@ -1386,7 +1386,7 @@ pub fn load_startup_config(
                         warnings,
                     );
                 }
-                    match commit_patch(backups, config_path, DocBase::Existing(doc.clone()), &patches) {
+                match commit_patch(backups, config_path, DocBase::Existing(doc.clone()), &patches) {
                     Ok(res) => {
                         if adopt_override {
                             let _ = fs::remove_file(override_path);
