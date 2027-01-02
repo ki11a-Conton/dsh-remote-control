@@ -70,11 +70,13 @@ fn data_base() -> PathBuf {
 /// Every place an earlier run may have written state, wherever this run
 /// writes. The active path is excluded; the caller merges what still exists.
 pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
-    let mut paths = vec![
-        home.join(STATE_FILE),
-        data_base().join(".runtime").join(STATE_FILE),
-        std::env::temp_dir().join("dsh-remote-control").join(STATE_FILE),
-    ];
+    let mut paths = vec![home.join(STATE_FILE), data_base().join(".runtime").join(STATE_FILE)];
+    // The system temp fallback is machine-wide; only fold it in while this run
+    // already lives outside the home, so another DSH home's leftovers are
+    // never imported or deleted from here.
+    if active != home.join(STATE_FILE) {
+        paths.push(std::env::temp_dir().join("dsh-remote-control").join(STATE_FILE));
+    }
     paths.retain(|path| path != active);
     paths.dedup();
     paths
@@ -106,6 +108,10 @@ pub(crate) fn load_state_at(path: &Path) -> Option<State> {
 /// keeps the role only when both agree, so a stale file cannot re-grant
 /// within this merge.
 pub(crate) fn merge_states(mut a: State, b: State) -> State {
+    for (id, stamp) in b.revoked.iter() {
+        let latest = a.revoked.get(id).copied().unwrap_or(0).max(*stamp);
+        a.revoked.insert(id.clone(), latest);
+    }
     for device in b.devices {
         match a.devices.iter_mut().find(|d| d.id == device.id) {
             Some(existing) => {
@@ -125,12 +131,24 @@ pub(crate) fn merge_states(mut a: State, b: State) -> State {
             None => a.devices.push(device),
         }
     }
+    let revoked = a.revoked.clone();
+    a.devices.retain(|device| !revoked_after(device, &revoked));
     if b.pair_expires_at > a.pair_expires_at && !b.pair_token.is_empty() {
         a.pair_token = b.pair_token;
         a.pair_expires_at = b.pair_expires_at;
     }
     a.version = 1;
     a
+}
+
+/// A tombstone wins only over a device that existed when it was written; a
+/// later pairing mints a new id, so comparing against `createdAt` is enough.
+fn revoked_after(device: &crate::config::Device, revoked: &std::collections::BTreeMap<String, i64>) -> bool {
+    let Some(stamp) = revoked.get(&device.id) else {
+        return false;
+    };
+    let created = crate::config::parse_iso_ms(&device.created_at).unwrap_or(0);
+    *stamp > created
 }
 
 pub(crate) fn try_save_state_file(app: &App, state: &State) -> std::io::Result<()> {
@@ -303,7 +321,13 @@ mod tests {
     }
 
     fn state(devices: Vec<Device>) -> State {
-        State { version: 1, pair_token: String::new(), pair_expires_at: 0, devices }
+        State {
+            version: 1,
+            pair_token: String::new(),
+            pair_expires_at: 0,
+            devices,
+            revoked: std::collections::BTreeMap::new(),
+        }
     }
 
     #[test]
@@ -348,5 +372,18 @@ mod tests {
         let merged = merge_states(primary, fallback);
         assert_eq!(merged.devices.len(), 2);
         assert!(merged.devices.iter().any(|d| d.id == "d2" && d.admin));
+    }
+
+    #[test]
+    fn a_tombstone_removes_the_device_from_the_other_file() {
+        let primary = state(vec![device("d1", "2026-01-01T00:00:00.000Z", true, 10)]);
+        let mut fallback = state(vec![]);
+        fallback
+            .revoked
+            .insert("d1".to_string(), crate::config::parse_iso_ms("2026-01-02T00:00:00.000Z").unwrap());
+
+        let merged = merge_states(primary, fallback);
+        assert!(merged.devices.is_empty(), "a revoked device must not come back");
+        assert!(merged.revoked.contains_key("d1"));
     }
 }

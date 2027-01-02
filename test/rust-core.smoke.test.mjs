@@ -736,6 +736,7 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
   const runtimeDir = path.join(dataRoot, '.runtime');
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(runtimeDir, { recursive: true });
+  fs.mkdirSync(path.join(root, 'tmp'), { recursive: true });
   const now = new Date().toISOString();
   const config = {
     version: 1,
@@ -747,17 +748,17 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
     },
   };
   fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify(config, null, 2));
-  const device = (admin, adminUpdatedAt) => ({
-    id: 'd1', tokenHash: 'hash', name: 'phone', userAgent: '',
+  const device = (id, admin, adminUpdatedAt) => ({
+    id, tokenHash: 'hash', name: 'phone', userAgent: '',
     createdAt: now, lastSeenAt: now, admin, adminUpdatedAt,
   });
-  const stateOf = (admin, stamp) => JSON.stringify({
-    version: 1, pairToken: '', pairExpiresAt: 0, devices: [device(admin, stamp)],
+  const stateOf = (devices, revoked) => JSON.stringify({
+    version: 1, pairToken: '', pairExpiresAt: 0, devices, revoked: revoked || {},
   });
   const homeState = path.join(home, 'remote-control-state.json');
   const leftover = path.join(runtimeDir, 'remote-control-state.json');
-  fs.writeFileSync(homeState, stateOf(true, 1000));
-  fs.writeFileSync(leftover, stateOf(false, 2000));
+  fs.writeFileSync(homeState, stateOf([device('d1', true, 1000), device('d2', false, 0)]));
+  fs.writeFileSync(leftover, stateOf([device('d1', false, 2000)], { d2: Date.parse(now) + 1000 }));
   const child = spawn(bin, [], {
     cwd: pluginDir,
     windowsHide: true,
@@ -771,6 +772,8 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
       DSH_REMOTE_TICKET_SECRET: '',
       DSH_REMOTE_ADMIN_SECRET: 'merge-test-admin',
       DSH_REMOTE_PARENT_PID: String(process.pid),
+      TEMP: path.join(root, 'tmp'),
+      TMP: path.join(root, 'tmp'),
     },
   });
   let stderr = '';
@@ -792,6 +795,8 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
     const authHeaders = { 'x-dsh-core-secret': 'merge-test-admin' };
     const status = JSON.parse((await rawRequest(ready.adminPort, { path: '/status', headers: authHeaders })).body);
     assert.equal(status.statePath, homeState, 'the writable home is authoritative again');
+    assert.equal(status.devices.length, 1, 'the tombstoned device stays gone');
+    assert.equal(status.devices[0].id, 'd1');
     assert.equal(status.devices[0].admin, false, 'the later revoke outlives the stale grant');
     assert.equal(fs.existsSync(leftover), false, 'the consumed fallback is removed');
     const onDisk = JSON.parse(fs.readFileSync(homeState, 'utf8'));

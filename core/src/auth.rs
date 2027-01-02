@@ -114,11 +114,19 @@ pub(crate) fn rotate_pair_token_and_save(app: &App) {
     save_state_file(app, &state);
 }
 
+fn next_role_stamp(state: &crate::config::State) -> i64 {
+    let max_device = state.devices.iter().map(|d| d.admin_updated_at).max().unwrap_or(0);
+    let max_revoked = state.revoked.values().copied().max().unwrap_or(0);
+    now_ms().max(max_device.max(max_revoked).saturating_add(1))
+}
+
 pub(crate) fn revoke_device(app: &App, id: &str) {
     let mut state = app.state.lock().unwrap();
     let before = state.devices.len();
     state.devices.retain(|d| d.id != id);
     if state.devices.len() != before {
+        let stamp = next_role_stamp(&state);
+        state.revoked.insert(id.to_string(), stamp);
         save_state_file(app, &state);
     }
 }
@@ -133,10 +141,7 @@ pub(crate) fn set_device_role(app: &App, id: &str, admin: bool) -> RoleWrite {
     let mut state = app.state.lock().unwrap();
     // Stay ahead of every role already recorded, so a wall clock that jumps
     // backwards cannot make a later revoke lose to an older grant.
-    let next_stamp = {
-        let max_seen = state.devices.iter().map(|d| d.admin_updated_at).max().unwrap_or(0);
-        now_ms().max(max_seen.saturating_add(1))
-    };
+    let next_stamp = next_role_stamp(&state);
     let Some(device) = state.devices.iter_mut().find(|d| d.id == id) else {
         return RoleWrite::Unknown;
     };
@@ -1377,6 +1382,24 @@ mod tests {
         let res = device_role_response(&app, br#"{"id":"d1","admin":false}"#);
         assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert!(!app.state.lock().unwrap().devices[0].admin, "the revoke still applies in this process");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn role_stamps_stay_ahead_of_existing_ones() {
+        let dir = temp_dir("auth-role-stamp");
+        let app = test_app(&dir, cfg(), None);
+        let future = now_ms() + 1_000_000;
+        let mut existing = device("d1", "secret", true);
+        existing.admin_updated_at = future;
+        app.state.lock().unwrap().devices.push(existing);
+
+        assert!(matches!(set_device_role(&app, "d1", false), RoleWrite::Updated));
+        assert_eq!(
+            app.state.lock().unwrap().devices[0].admin_updated_at,
+            future + 1,
+            "a clock that jumps back must not reuse or pass an older stamp"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 

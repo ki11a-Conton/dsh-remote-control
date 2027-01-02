@@ -381,6 +381,12 @@ async fn main() {
         if state.devices.len() != before {
             state_dirty = true;
         }
+        let before_revoked = state.revoked.len();
+        let revoked_retention_ms = 90i64 * 24 * 60 * 60 * 1000;
+        state.revoked.retain(|_, stamp| now - *stamp <= revoked_retention_ms);
+        if state.revoked.len() != before_revoked {
+            state_dirty = true;
+        }
         if state.pair_token.is_empty() || state.pair_expires_at <= now {
             rotate_pair_token(&config, &mut state);
             state_dirty = true;
@@ -520,7 +526,9 @@ async fn main() {
                 // are stale copies that could otherwise resurrect deletions.
                 if data_dir == home {
                     for path in &consumed {
-                        let _ = std::fs::remove_file(path);
+                        if let Err(err) = std::fs::remove_file(path) {
+                            eprintln!("[core] remove stale state failed {}: {err}", path.display());
+                        }
                     }
                 }
             }
@@ -751,6 +759,7 @@ pub(crate) mod test_support {
                 pair_token: "test-pair-token".to_string(),
                 pair_expires_at: now_ms() + 600_000,
                 devices: Vec::new(),
+                revoked: Default::default(),
             }),
             failures: Mutex::new(HashMap::new()),
             ticket_url: String::new(),
