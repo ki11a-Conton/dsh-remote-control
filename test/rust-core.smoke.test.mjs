@@ -68,6 +68,55 @@ function killCoreTree(child) {
   setTimeout(() => { try { process.kill(child.pid, 'SIGKILL'); } catch { /* already gone */ } }, 1500).unref();
 }
 
+/**
+ * The one directory the current layout keeps a layer's files in. A writable DSH
+ * home puts it at `<home>/remote-control`; the runtime and private fallback
+ * layers are their own base.
+ */
+function baseDir(root) {
+  return path.join(root, 'remote-control');
+}
+
+/** Write a document as `<base>/<name>`, creating the base first. */
+function writeInBase(base, name, value) {
+  fs.mkdirSync(base, { recursive: true });
+  const target = path.join(base, name);
+  fs.writeFileSync(target, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+  return target;
+}
+
+/** Spawn the core with the given environment and resolve once it reports ready. */
+function startCore(bin, env) {
+  const child = spawn(bin, [], {
+    cwd: pluginDir,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DSH_REMOTE_UPSTREAM: 'http://127.0.0.1:9',
+      DSH_REMOTE_TICKET_URL: '',
+      DSH_REMOTE_TICKET_SECRET: '',
+      DSH_REMOTE_PARENT_PID: String(process.pid),
+      ...env,
+    },
+  });
+  const handle = { child, stderr: '', ready: null };
+  child.stderr.on('data', (chunk) => { handle.stderr += String(chunk); });
+  handle.ready = new Promise((resolve, reject) => {
+    let out = '';
+    const timer = setTimeout(() => reject(new Error(`core not ready:\n${handle.stderr}`)), 15000);
+    child.stdout.on('data', (chunk) => {
+      out += String(chunk);
+      if (!out.includes('\n')) return;
+      clearTimeout(timer);
+      try { resolve(JSON.parse(out.slice(0, out.indexOf('\n')))); }
+      catch (err) { reject(err); }
+    });
+    child.once('exit', (code) => { clearTimeout(timer); reject(new Error(`core exited ${code}:\n${handle.stderr}`)); });
+  });
+  return handle;
+}
+
 function rawRequest(port, { method = 'GET', path: requestPath = '/', host = '', headers = {}, body = '' } = {}) {
   return new Promise((resolve, reject) => {
     const req = http.request({
@@ -220,7 +269,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, panel access, publ
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-'));
   const upstream = await startMockUpstream();
   const ticket = await startTicketServer();
-  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+  writeInBase(baseDir(home), 'config.json', {
     version: 1,
     updatedAt: new Date().toISOString(),
     config: {
@@ -239,7 +288,7 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, panel access, publ
       tunnelScript: '',
       tunnelPwsh: '',
     },
-  }, null, 2));
+  });
   const child = spawn(bin, [], {
     cwd: pluginDir,
     windowsHide: true,
@@ -663,12 +712,18 @@ test('Rust core: pairing, DSH ticket exchange, HTTP/WS proxy, panel access, publ
     assert.match(res.body, /<html lang="en">/);
     assert.match(res.body, /Public entries need a one-time pairing link or QR code/);
 
-    // Backend config/state were updated in the temp DSH home.
-    const state = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-state.json'), 'utf8'));
+    // Backend config/state were updated in the base of the temp DSH home, and
+    // the home root itself holds no remote-control file in the old layout.
+    const state = JSON.parse(fs.readFileSync(path.join(baseDir(home), 'state.json'), 'utf8'));
     assert.equal(state.version, 1);
     assert.equal(state.devices.length, 1);
-    const savedConfig = JSON.parse(fs.readFileSync(path.join(home, 'remote-control-config.json'), 'utf8'));
+    const savedConfig = JSON.parse(fs.readFileSync(path.join(baseDir(home), 'config.json'), 'utf8'));
     assert.equal(savedConfig.config.port, 0, 'port 0 stays auto; the bound port is runtime state (effectivePort)');
+    assert.deepEqual(
+      fs.readdirSync(home).filter((name) => name.startsWith('remote-control-')),
+      [],
+      'nothing of the pre-base layout is left in the home root',
+    );
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('CORE STDERR:\n' + stderr);
     killCoreTree(child);
@@ -707,11 +762,13 @@ test('Rust core: an unwritable DSH home falls back to a per-user private directo
   // Owner-only, so the kernel's trust check accepts the pre-created directory
   // regardless of the host umask.
   fs.mkdirSync(fallbackDir, { recursive: true, mode: 0o700 });
-  const fallbackState = path.join(fallbackDir, 'remote-control-state.json');
+  // The private fallback directory is its own base, so the same short names
+  // apply there as in a home base.
+  const fallbackState = path.join(fallbackDir, 'state.json');
   const sharedDir = path.join(tmpRoot, 'dsh-remote-control');
   const sharedState = path.join(sharedDir, 'remote-control-state.json');
   const now = new Date().toISOString();
-  fs.writeFileSync(path.join(fallbackDir, 'remote-control-config.json'), JSON.stringify({
+  writeInBase(fallbackDir, 'config.json', {
     version: 1,
     updatedAt: now,
     config: {
@@ -730,7 +787,7 @@ test('Rust core: an unwritable DSH home falls back to a per-user private directo
       tunnelScript: '',
       tunnelPwsh: '',
     },
-  }, null, 2));
+  });
   // Anything found in the shared temp directory belongs to no one, on either
   // platform: this record must never turn into a paired device with panel
   // access, and the file must be left alone.
@@ -854,7 +911,7 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
       publicLabels: {}, allowPublicAccessCode: false, tunnelScript: '', tunnelPwsh: '',
     },
   };
-  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify(config, null, 2));
+  writeInBase(baseDir(home), 'config.json', config);
   const device = (id, panelAccess, panelAccessUpdatedAt) => ({
     id, tokenHash: 'hash', name: 'phone', userAgent: '',
     createdAt: now, lastSeenAt: now, panelAccess, panelAccessUpdatedAt,
@@ -867,9 +924,11 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
   const stateOf = (devices, revoked) => JSON.stringify({
     version: 1, pairToken: '', pairExpiresAt: 0, devices, revoked: revoked || {},
   });
-  const homeState = path.join(home, 'remote-control-state.json');
-  const leftover = path.join(runtimeDir, 'remote-control-state.json');
-  fs.writeFileSync(homeState, stateOf([device('d1', true, 1000), device('d2', false, 0)]));
+  const homeState = path.join(baseDir(home), 'state.json');
+  // Both documents sit in the current layout, so the run below is the ordinary
+  // path: the base is authoritative and the runtime layer is the leftover.
+  const leftover = path.join(runtimeDir, 'state.json');
+  writeInBase(baseDir(home), 'state.json', stateOf([device('d1', true, 1000), device('d2', false, 0)]));
   fs.writeFileSync(leftover, stateOf([legacyDevice('d1', false, 2000)], { d2: Date.parse(now) + 1000 }));
   const child = spawn(bin, [], {
     cwd: pluginDir,
@@ -917,6 +976,111 @@ test('Rust core: a leftover fallback state is merged into a writable home', { ti
   } finally {
     if (process.env.DSH_SMOKE_DEBUG) console.error('MERGE TEST STDERR:\n' + stderr);
     killCoreTree(child);
+    await delay(200);
+    try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+/**
+ * Write a complete pre-base install into `home`: every document in the home
+ * root under the names the previous release used, including one paired device
+ * with panel access and one rolling backup of the config.
+ */
+function plantPreBaseInstall(home) {
+  const now = new Date().toISOString();
+  const configBytes = Buffer.from(JSON.stringify({
+    version: 1,
+    updatedAt: now,
+    config: {
+      enabled: true, port: 0, bind: ['127.0.0.1'], accessCodeEnabled: true, accessCode: '135790',
+      pairTtlMinutes: 5, deviceMaxAgeDays: 30, logLevel: 'silent', publicBaseUrl: '', publicBaseUrls: [],
+      publicLabels: {}, allowPublicAccessCode: false, tunnelScript: '', tunnelPwsh: '',
+    },
+  }, null, 2));
+  const stateBytes = Buffer.from(JSON.stringify({
+    version: 1, pairToken: '', pairExpiresAt: 0, revoked: {},
+    devices: [{
+      id: 'paired-phone', tokenHash: 'hash', name: 'phone', userAgent: '',
+      createdAt: now, lastSeenAt: now, panelAccess: true, panelAccessUpdatedAt: Date.parse(now),
+    }],
+  }));
+  const backupBytes = Buffer.from(JSON.stringify({ version: 1, config: { port: 18765 } }, null, 2));
+  const old = {
+    config: path.join(home, 'remote-control-config.json'),
+    state: path.join(home, 'remote-control-state.json'),
+    backup: path.join(home, 'remote-control-config.json.bak-20260101-120000'),
+  };
+  fs.writeFileSync(old.config, configBytes);
+  fs.writeFileSync(old.state, stateBytes);
+  fs.writeFileSync(old.backup, backupBytes);
+  return { old, configBytes, stateBytes, backupBytes };
+}
+
+test('Rust core: a pre-base install moves into the base without re-pairing', { timeout: 60000 }, async (t) => {
+  const bin = corePath();
+  if (!bin) {
+    t.skip(`bin/${binaryName} missing; run scripts/build.ps1 (Windows) or scripts/build.sh (Linux)`);
+    return;
+  }
+  // Every layer is redirected into the temp tree, so no case can reach a real
+  // DSH home, the shared temp directory or a real per-user fallback.
+  const root = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-layout-'));
+  const home = path.join(root, 'home');
+  const tmpRoot = path.join(root, 'tmp');
+  const localAppDataRoot = path.join(root, 'localappdata');
+  for (const dir of [home, tmpRoot, localAppDataRoot]) fs.mkdirSync(dir, { recursive: true });
+  const planted = plantPreBaseInstall(home);
+  const base = baseDir(home);
+  const backups = path.join(base, 'backups');
+  const secret = 'layout-test-admin';
+  const env = {
+    DSH_HOME: home,
+    DSH_REMOTE_DATA_DIR: path.join(root, 'plugin-data'),
+    DSH_REMOTE_ADMIN_SECRET: secret,
+    TEMP: tmpRoot, TMP: tmpRoot, TMPDIR: tmpRoot, LOCALAPPDATA: localAppDataRoot,
+  };
+  const readStatus = async (handle) => JSON.parse((await rawRequest((await handle.ready).adminPort, {
+    path: '/status',
+    headers: { 'x-dsh-core-secret': secret },
+  })).body);
+  const preLayout = () => fs.readdirSync(backups).filter((name) => name.startsWith('pre-layout-'));
+  let core = null;
+  try {
+    core = startCore(bin, env);
+    let status = await readStatus(core);
+    assert.equal(status.statePath, path.join(base, 'state.json'), 'state is read and written inside the base');
+    assert.equal(status.configPath, path.join(base, 'config.json'), 'and so is the config');
+    assert.equal(status.devices.length, 1, 'the paired device is still there');
+    assert.equal(status.devices[0].id, 'paired-phone');
+    assert.equal(status.devices[0].panelAccess, true, 'panel access survives without pairing again');
+    const config = JSON.parse(fs.readFileSync(path.join(base, 'config.json'), 'utf8'));
+    assert.equal(config.config.accessCode, '135790', 'the migrated document is the one in effect');
+    for (const [kind, oldPath] of Object.entries(planted.old)) {
+      assert.equal(fs.existsSync(oldPath), false, `the old ${kind} file left the home root`);
+    }
+    const snapshots = preLayout();
+    assert.equal(snapshots.length, 1, 'exactly one pre-layout snapshot is kept for a downgrade');
+    const snapshotDir = path.join(backups, snapshots[0]);
+    assert.deepEqual(fs.readFileSync(path.join(snapshotDir, 'remote-control-config.json')), planted.configBytes);
+    assert.deepEqual(fs.readFileSync(path.join(snapshotDir, 'remote-control-state.json')), planted.stateBytes);
+    assert.deepEqual(
+      fs.readFileSync(path.join(backups, 'config-20260101-120000.json')),
+      planted.backupBytes,
+      'the old rolling backup keeps its stamp inside backups/',
+    );
+
+    // A second start finds nothing left to migrate and must not snapshot again.
+    killCoreTree(core.child);
+    await delay(300);
+    core = startCore(bin, env);
+    status = await readStatus(core);
+    assert.equal(status.statePath, path.join(base, 'state.json'));
+    assert.equal(status.devices.length, 1);
+    assert.equal(status.devices[0].panelAccess, true);
+    assert.equal(preLayout().length, 1, 'a restart does not migrate a second time');
+  } finally {
+    if (process.env.DSH_SMOKE_DEBUG) console.error('LAYOUT TEST STDERR:\n' + (core ? core.stderr : ''));
+    if (core) killCoreTree(core.child);
     await delay(200);
     try { fs.rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
   }
@@ -973,7 +1137,7 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
     fs.chmodSync(dummy, 0o755);
     fs.chmodSync(dummy2, 0o755);
   }
-  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+  writeInBase(baseDir(home), 'config.json', {
     version: 1,
     config: {
       enabled: true,
@@ -991,7 +1155,7 @@ test('Rust core: tunnel supervisor starts as a child and dies with the core tree
       hkTunnelPwsh: pwsh,
       tunnels: [{ name: 'cloudflare', script: dummy2, pwsh }],
     },
-  }, null, 2));
+  });
   const child = spawn(bin, [], {
     cwd: pluginDir,
     windowsHide: true,

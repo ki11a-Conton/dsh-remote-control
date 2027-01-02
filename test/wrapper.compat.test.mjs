@@ -107,7 +107,9 @@ async function runStyle(style, t) {
   const upstream = await startMockUpstream(expectedToken);
   const upstreamOrigin = `http://127.0.0.1:${upstream.address().port}`;
   const home = fs.mkdtempSync(path.join(pluginDir, '.test-tmp-compat-'));
-  fs.writeFileSync(path.join(home, 'remote-control-config.json'), JSON.stringify({
+  // One base directory inside the home holds the config the core reads.
+  fs.mkdirSync(path.join(home, 'remote-control'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'remote-control', 'config.json'), JSON.stringify({
     version: 1,
     updatedAt: new Date().toISOString(),
     config: {

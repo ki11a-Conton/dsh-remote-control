@@ -181,8 +181,8 @@ function baseStatus() {
     devices: [{ id: 'd1', name: 'Phone · Browser', createdAt: isoAgo(432000000), lastSeenAt: isoAgo(3600000), panelAccess: false }],
     issues: [], errors: [], warnings: [],
     tunnels: [{ name: 'main', configured: true, active: true, script: 'C:\\dsh-remote\\start-tunnel.ps1' }],
-    configPath: 'C:\\Users\\demo\\.dsh\\remote-control-config.json',
-    statePath: 'C:\\Users\\demo\\.dsh\\remote-control-state.json',
+    configPath: 'C:\\Users\\demo\\.dsh\\remote-control\\config.json',
+    statePath: 'C:\\Users\\demo\\.dsh\\remote-control\\state.json',
     keepAwake: { supported: true, enabled: true, active: true },
     configState: { state: 'in-sync', pendingFields: [], restartFields: [], revision: 'rev-1', writable: true, parseError: null },
   };
@@ -192,7 +192,7 @@ function baseConfig() {
     values: { lanAccess: 'auto', port: 18765, accessCodeEnabled: true, pairTtlMinutes: 30, deviceMaxAgeDays: 30, publicBaseUrls: ['https://remote.example.test'], publicLabels: { 'remote.example.test': '自建服务器' } },
     readOnly: { bind: ['auto'], enabled: true, allowPublicAccessCode: false, upstream: 'http://127.0.0.1:3080', logLevel: 'info', tunnelScript: 'C:\\dsh-remote\\start-tunnel.ps1', tunnelPwsh: '', tunnels: [] },
     upstreamSource: 'default', accessCode: { configured: true, length: 6, format: 'numeric' },
-    preservedUnknownKeys: ['customKey'], backupPath: '', configPath: 'C:\\Users\\demo\\.dsh\\remote-control-config.json',
+    preservedUnknownKeys: ['customKey'], backupPath: '', configPath: 'C:\\Users\\demo\\.dsh\\remote-control\\config.json',
     writable: true, revision: 'rev-1', activeRevision: 'rev-1', state: 'in-sync', pendingFields: [], restartFields: [], parseError: null, warnings: [],
   };
 }
@@ -651,14 +651,14 @@ test('panel recovery: rolledBack=false hides pending/apply/inline, retry failure
   let mode = 'fail';
   h.server.handler = (record) => {
     if (record.path !== '/config/apply') return undefined;
-    if (mode === 'fail') return resp(500, { ok: false, error: { code: 'rollback-failed', message: 'rollback failed', details: { rolledBack: false, reason: 'timeout', rejectedPath: 'C:\\Users\\demo\\.dsh\\remote-control-config.rejected-1.json', configPath: 'C:\\Users\\demo\\.dsh\\remote-control-config.json' } } });
+    if (mode === 'fail') return resp(500, { ok: false, error: { code: 'rollback-failed', message: 'rollback failed', details: { rolledBack: false, reason: 'timeout', rejectedPath: 'C:\\Users\\demo\\.dsh\\remote-control\\backups\\config.rejected-1.json', configPath: 'C:\\Users\\demo\\.dsh\\remote-control\\config.json' } } });
     if (mode === 'recoveryFail') return resp(500, { ok: false, error: { code: 'recovery-failed', details: { reason: 'exit' } } });
     return resp(200, { ok: true, changed: false, restartRequired: false });
   };
   tree = await h.click(btn(tree, '应用更改'));
   let txt = text(tree);
   assert.ok(txt.includes('应用失败，自动恢复也未完成：启动超时')); assert.ok(txt.includes('远程服务当前不可用'));
-  assert.ok(txt.includes('remote-control-config.rejected-1.json') && txt.includes('remote-control-config.json'));
+  assert.ok(txt.includes('config.rejected-1.json') && txt.includes('remote-control\\config.json'));
   assert.ok(byClass(tree, 'rc-pending').length === 1 && byClass(tree, 'rc-pending')[0].props.className.includes('is-error')); assert.equal(txt.includes('配置文件有更新，尚未应用'), false);
   assert.equal(btn(tree, '应用更改'), null); assert.equal(byClass(tree, 'rc-inline-apply').length, 0); assert.ok(btn(tree, '重试恢复') && btn(tree, '运行诊断')); assert.ok(txt.includes('未运行'));
 
@@ -667,7 +667,7 @@ test('panel recovery: rolledBack=false hides pending/apply/inline, retry failure
   let applies = h.requests.filter((r) => r.path === '/config/apply');
   assert.equal(applies.length, 2, 'retry recovery posts to /config/apply'); assert.equal(applies[1].method, 'POST'); assert.equal(applies[1].body.baseRevision, 'rev-2');
   txt = text(tree);
-  assert.ok(txt.includes('应用失败，自动恢复也未完成：启动超时') && txt.includes('remote-control-config.rejected-1.json'), 'original details kept');
+  assert.ok(txt.includes('应用失败，自动恢复也未完成：启动超时') && txt.includes('config.rejected-1.json'), 'original details kept');
   assert.ok(all(tree, (n) => n.props.role === 'alert' && text(n) === '恢复失败：远程服务重启后提前退出').length === 1); assert.equal(btn(tree, '应用更改'), null);
   assert.equal(byClass(tree, 'rc-inline-apply').length, 0);
 
@@ -676,7 +676,7 @@ test('panel recovery: rolledBack=false hides pending/apply/inline, retry failure
   applies = h.requests.filter((r) => r.path === '/config/apply');
   assert.equal(applies.length, 3); assert.equal(applies[2].body.baseRevision, 'rev-2');
   txt = text(tree);
-  assert.equal(txt.includes('应用失败，自动恢复也未完成'), false); assert.equal(txt.includes('remote-control-config.rejected-1.json'), false); assert.equal(btn(tree, '重试恢复'), null);
+  assert.equal(txt.includes('应用失败，自动恢复也未完成'), false); assert.equal(txt.includes('config.rejected-1.json'), false); assert.equal(btn(tree, '重试恢复'), null);
   assert.ok(txt.includes('运行中'), 'running status restored'); assert.ok(txt.includes('配置文件有更新，尚未应用'), 'normal pending bar returns'); assert.ok(byClass(tree, 'rc-inline-apply').length >= 1);
 });
 test('panel missing state: rebuild bar posts /config with baseRevision "missing", never /config/apply, then refreshes', async () => {
@@ -926,7 +926,7 @@ test('panel: readonly disables writes in place; parse error is debounced then sh
   txt = text(tree2);
   assert.ok(txt.includes('配置文件无法解析：第 12 行第 3 列，expected `,`。远程访问已暂停；修正文件后点「重新读取」，再点「重启并恢复」。面板不会覆盖此文件。'));
   assert.equal(txt.includes('当前仍按上次设置运行'), false, 'stopped service must not claim the last settings still run');
-  assert.ok(txt.includes('C:\\Users\\demo\\.dsh\\remote-control-config.json'));
+  assert.ok(txt.includes('C:\\Users\\demo\\.dsh\\remote-control\\config.json'));
   assert.ok(btn(tree2, '重新读取')); assert.equal(switchByLabel(tree2, '访问码登录').props.disabled, true);
   // Same broken file while the service is still running keeps the running wording.
   const status3 = baseStatus();
