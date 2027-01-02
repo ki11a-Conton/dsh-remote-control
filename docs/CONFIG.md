@@ -75,7 +75,7 @@
 
 - `$DSH_HOME`（默认 `%USERPROFILE%\.dsh` / `~/.dsh`）对内核可写时直接使用。
 - 否则先试 `DSH_REMOTE_DATA_DIR`（relay 传入插件目录）下的 `.runtime/`；仍不可写时回退系统临时目录 `dsh-remote-control`；都不可写时退回 `$DSH_HOME`。
-- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`admin` 取较新 `adminUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后只读 home 文件，此前写进可写数据目录的那份不再参与合并。
+- 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`admin` 取较新 `adminUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后，每次启动仍会把遗留的回退状态并入当前权威位置，写回成功后删除这些遗留文件。
 - 配置：见[配置文件与生效路径](#配置文件与生效路径)；home 只读且配置有效时首次按字节复制到可写数据目录的 `remote-control-config.json`，之后该副本为唯一生效文件。
 
 ### 生成文件

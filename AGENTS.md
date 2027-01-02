@@ -29,7 +29,7 @@
 
 - 2027-01-02，v3.7.5 设备管理员角色（未发版，下一版本待定）：
   - 本机用 MinGW-w64（MSYS2 `mingw-w64-x86_64-gcc`）重建 Windows GNU 内核；Rust `cargo test --release`：122 passed / 0 failed（Windows 122；Linux 同为 122，本轮未跑；含角色白名单、点段拒绝、角色鉴权、两文件合并取较新角色与平手不授予、写盘失败不报成功）。
-  - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：104 项，104 passed / 0 failed / 0 skipped（含真内核 `whoami`、管理员白名单放行、路径穿越拒绝与改角色用例，面板开关交互与页脚；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
+  - 把 `DSH_REMOTE_CORE` 与 `DSH_RC_REAL_CORE` 都指向本轮新内核后 `npm test`：105 项，105 passed / 0 failed / 0 skipped（含真内核 `whoami`、管理员白名单放行、路径穿越拒绝、改角色与启动时合并遗留回退状态，面板开关交互与页脚；本机符号链接用例本次可执行，因此没有上一条快照里的 1 skipped）。
   - Windows `bin/dsh-remote-core.exe` 已重建并替换（停核心后复制，哈希与 `core/target/release` 一致），宿主重启后实测 `devices[].admin` 与 `POST /device-role` 生效；Linux x64 内核仍未重建，发版前必须补并复跑本快照全部命令。
   - 文档 431 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
 - 2026-12-31，v3.7.5 访问码弹窗预填修复：
@@ -61,7 +61,6 @@
 
 ## 待办
 
-- [ ] 状态迁移（发版前决定）：home 由只读恢复可写后，启动只读 home 文件、不再合并上一轮写进可写目录的那份，因此那期间的撤销与配对会被忽略；需决定是否每次启动都合并并在写回后清理陈旧回退文件。
 - [ ] 写盘失败目前只对角色接口返回 503：`/revoke` 与配对仍静默吞掉状态写失败（既有行为），撤销写不进磁盘时重启会让设备复活。
 - [ ] 内核产物：`bin/` 里已提交的 Windows 与 Linux 内核仍是本轮改动前的版本；带设备角色的新 Windows 内核只存在于工作树，Linux 尚未重建。双平台重建并提交前，干净检出运行 `npm test` 会因新增的真内核断言（`unknown-device`）变红，发布产物也会缺这条功能。
 - [ ] Linux 可执行位：`bin/dsh-remote-core-linux-x64` 在 git 中登记为 `100644`，而 `relay.js` 直接 spawn；需核实源码包解压后的可执行性并决定改 `100755` 或启动前 chmod。
