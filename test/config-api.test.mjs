@@ -9,6 +9,9 @@
  * Platform-specific kernel behavior is asserted per platform instead of
  * skipped: keep-awake exists only on Windows (other platforms answer 501), and
  * rejected-copy file modes are checked on Unix only.
+ * Core recovery is opt-in per harness: `recovery:true` switches the relay's
+ * automatic rebuild on, and the mock core appends its pid to
+ * mock-core-boots.log so a rebuild can be counted exactly.
  * No real DSH profile, config or state is touched.
  */
 import test from 'node:test';
@@ -42,11 +45,15 @@ const sha = (buf) => 'sha256:' + createHash('sha256').update(buf).digest('hex');
 const log = (line) => { try { fs.appendFileSync(logPath, line + '\n'); } catch {} };
 const parseJson = (text) => { try { return JSON.parse(String(text).replace(/^\uFEFF/, '')); } catch { return null; } };
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
-
+let exitAfterReady = false;
 try {
   if (fs.existsSync(failPath)) {
     const spec = JSON.parse(fs.readFileSync(failPath, 'utf8'));
-    if (spec && Number(spec.count) > 0) {
+    if (spec && Number(spec.count) > 0 && spec.mode === 'exit-after-ready') {
+      spec.count = Number(spec.count) - 1;
+      fs.writeFileSync(failPath, JSON.stringify(spec));
+      exitAfterReady = true;
+    } else if (spec && Number(spec.count) > 0) {
       spec.count = Number(spec.count) - 1;
       fs.writeFileSync(failPath, JSON.stringify(spec));
       if (spec.mode === 'timeout') {
@@ -351,13 +358,24 @@ let delayMs = 0;
 try { delayMs = Number(fs.readFileSync(delayPath, 'utf8')) || 0; } catch {}
 const boot = () => server.listen(0, '127.0.0.1', () => {
   const addr = server.address();
-  process.stdout.write(JSON.stringify({ ready: true, adminPort: addr.port, pid: process.pid, mock: true }) + '\n');
+  try { fs.appendFileSync(path.join(process.env.DSH_HOME, 'mock-core-boots.log'), String(process.pid) + '\n'); } catch {}
+  process.stdout.write(JSON.stringify({ ready: true, adminPort: addr.port, pid: process.pid, mock: true }) + '\n', () => {
+    if (exitAfterReady) process.exit(9);
+  });
 });
 if (delayMs > 0) setTimeout(boot, delayMs); else boot();
 `;
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function bootCount(home) {
+  try {
+    return fs.readFileSync(path.join(home, 'mock-core-boots.log'), 'utf8').split('\n').filter(Boolean).length;
+  } catch {
+    return 0;
+  }
 }
 
 function killProcess(pid) {
@@ -460,7 +478,7 @@ function createFailWrapper(realCorePath) {
   };
 }
 
-async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, noCache = false, rawConfig = null } = {}) {
+async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, noCache = false, rawConfig = null, recovery = false, recoveryBaseMs = null } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-rc-config-api-'));
   if (legacy) fs.writeFileSync(path.join(home, 'mock-core-legacy'), '1');
   if (noCache) fs.writeFileSync(path.join(home, 'mock-core-no-cache'), '1');
@@ -475,11 +493,17 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
     actualCorePath = path.join(home, 'mock-core.mjs');
     fs.writeFileSync(actualCorePath, MOCK_CORE_SOURCE);
   }
-  const envKeys = ['DSH_HOME', 'DSH_REMOTE_CORE'];
+  // Core recovery is opt-in per harness: the older cases describe the
+  // "stays down until apply" behaviour, while the recovery cases switch the
+  // rebuild on and can shorten its backoff.
+  const envOverrides = { DSH_REMOTE_CORE_RESTART_ATTEMPTS: recovery ? '5' : '0' };
+  if (recovery && recoveryBaseMs !== null) envOverrides.DSH_REMOTE_CORE_RESTART_BASE_MS = String(recoveryBaseMs);
+  const envKeys = ['DSH_HOME', 'DSH_REMOTE_CORE', ...Object.keys(envOverrides)];
   const savedEnv = {};
   for (const key of envKeys) savedEnv[key] = process.env[key];
   process.env.DSH_HOME = home;
   process.env.DSH_REMOTE_CORE = actualCorePath;
+  Object.assign(process.env, envOverrides);
 
   const handlers = new Map();
   const routes = [];
@@ -555,6 +579,7 @@ async function startHarness({ corePath, config = BASE_CONFIG, legacy = false, no
     ready,
     gate,
     cleanup,
+    dispose,
     postBody(baseRevision, changes, extra = {}) {
       return JSON.stringify({ baseRevision, changes, ...extra });
     },
@@ -1639,5 +1664,203 @@ test('config API: real rebuilt core keep-awake with pending bind blocks stale ro
   } finally {
     await h.cleanup();
     wrapper.cleanup();
+  }
+});
+
+test('config API: an unexpected core exit is rebuilt without operator action', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true });
+  try {
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    let after = null;
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const res = await request(h.hostPort, { path: `${NS}/status` });
+      if (res.status === 200) {
+        const body = JSON.parse(res.body);
+        if (body.pid !== before.pid) { after = body; break; }
+      }
+      await delay(150);
+    }
+    assert.ok(after, 'the relay must rebuild the core on its own');
+    assert.equal(after.running, true);
+    assert.ok(after.coreSupervisor.restarts >= 1, JSON.stringify(after.coreSupervisor));
+    assert.equal(after.coreSupervisor.recovering, false);
+    assert.equal(after.coreSupervisor.exhausted, false);
+    assert.ok(after.coreSupervisor.lastExit, 'the exit must stay recorded');
+    assert.equal(typeof after.coreSupervisor.lastExit.at, 'string');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: core recovery gives up after its attempt budget and reports it', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20 });
+  try {
+    fs.writeFileSync(path.join(h.home, 'mock-core-fail.json'), JSON.stringify({ mode: 'exit', count: 99 }));
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    const res = await waitForStatus(h, 503);
+    const body = JSON.parse(res.body);
+    assert.equal(body.error, 'rust-core-unavailable');
+    assert.ok(body.coreSupervisor, 'supervisor state must stay observable while the core is down');
+    assert.equal(body.coreSupervisor.exhausted, true);
+    assert.equal(body.coreSupervisor.attempts, 5);
+    assert.equal(body.coreSupervisor.recovering, false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a status request during a rebuild waits for the new core instead of failing', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 1500 });
+  try {
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    // The backoff window must be bridged by the wait, not answered with 503:
+    // a phone that reloads right after a rebuild starts should still land.
+    await delay(400);
+    const res = await request(h.hostPort, { path: `${NS}/status` });
+    assert.equal(res.status, 200, res.body);
+    const after = JSON.parse(res.body);
+    assert.notEqual(after.pid, before.pid, 'the waited-on incarnation must be the rebuilt one');
+    assert.equal(after.running, true);
+    assert.equal(after.coreSupervisor.recovering, false);
+    assert.ok(after.coreSupervisor.restarts >= 1, JSON.stringify(after.coreSupervisor));
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a dispose during a queued rebuild must not resurrect the core', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 1500 });
+  try {
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    await delay(400);
+    assert.equal(bootCount(h.home), 1, 'only the initial core may have booted yet');
+    h.dispose();
+    await delay(2400);
+    assert.equal(bootCount(h.home), 1, 'dispose must cancel the queued rebuild');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a manual apply during a queued rebuild boots exactly one core', { timeout: 60000 }, async () => {
+  // The backoff must outlast RESTART_WAIT_TIMEOUT_MS, otherwise a stale pending
+  // barrier still resolves in time and a missing cancel goes unnoticed.
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 12000 });
+  try {
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    await delay(400);
+    // Retry until the recovery entry takes over, so the wait is deterministic
+    // whether or not the exit has already been observed.
+    let applied = null;
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && !applied) {
+      const res = await request(h.hostPort, {
+        method: 'POST',
+        path: `${NS}/config/apply`,
+        headers: h.gate,
+        body: JSON.stringify({ baseRevision: 'missing' }),
+      });
+      if (res.status === 200) {
+        const body = JSON.parse(res.body);
+        if (body.restarted) applied = body;
+      }
+      if (!applied) await delay(50);
+    }
+    assert.ok(applied, 'the manual recovery entry must restart the core');
+    const immediate = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    assert.equal(immediate.coreSupervisor.recovering, false, 'the manual restart must release the queued rebuild');
+    assert.equal(immediate.running, true);
+    await delay(3000);
+    assert.equal(bootCount(h.home), 2, 'the queued rebuild must not boot a second core');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a core that dies right after ready keeps retrying until the budget is spent', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20 });
+  try {
+    fs.writeFileSync(path.join(h.home, 'mock-core-fail.json'), JSON.stringify({ mode: 'exit-after-ready', count: 99 }));
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    let exhausted = null;
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline) {
+      const res = await request(h.hostPort, { path: `${NS}/status` });
+      if (res.status === 503) {
+        const body = JSON.parse(res.body);
+        if (body.coreSupervisor && body.coreSupervisor.exhausted) { exhausted = body.coreSupervisor; break; }
+      }
+      await delay(100);
+    }
+    assert.ok(exhausted, 'a core that dies after ready must not end the retry chain');
+    assert.equal(exhausted.attempts, 5);
+    assert.equal(exhausted.lastExit.code, 9);
+    assert.equal(bootCount(h.home), 6, 'the initial boot plus five rebuild attempts');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a manual recovery clears an exhausted rebuild budget', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20 });
+  try {
+    const failPath = path.join(h.home, 'mock-core-fail.json');
+    fs.writeFileSync(failPath, JSON.stringify({ mode: 'exit', count: 99 }));
+    const before = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    killProcess(before.pid);
+    const down = await waitForStatus(h, 503);
+    assert.equal(JSON.parse(down.body).coreSupervisor.exhausted, true);
+    fs.rmSync(failPath);
+    const apply = await request(h.hostPort, {
+      method: 'POST',
+      path: `${NS}/config/apply`,
+      headers: h.gate,
+      body: JSON.stringify({ baseRevision: 'missing' }),
+    });
+    assert.equal(apply.status, 200, apply.body);
+    const after = JSON.parse((await request(h.hostPort, { path: `${NS}/status` })).body);
+    assert.equal(after.running, true);
+    assert.equal(after.coreSupervisor.exhausted, false, 'an operator recovery must reset the budget');
+    assert.equal(after.coreSupervisor.attempts, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('config API: a rebuild deferred by a config transaction is not dropped', { timeout: 60000 }, async () => {
+  const h = await startHarness({ recovery: true, recoveryBaseMs: 20 });
+  try {
+    const view = JSON.parse((await request(h.hostPort, { path: `${NS}/config`, headers: { 'x-dsh-remote-control': '1' } })).body);
+    // The transaction needs two failed starts (its own restart plus the
+    // rollback attempt), which leaves the core dead while it is still running.
+    fs.writeFileSync(path.join(h.home, 'mock-core-fail.json'), JSON.stringify({ mode: 'exit', count: 2 }));
+    const save = await request(h.hostPort, {
+      method: 'POST',
+      path: `${NS}/config`,
+      headers: h.gate,
+      body: JSON.stringify({ baseRevision: view.revision, changes: { port: 18766 }, confirm: ['port'] }),
+    });
+    assert.ok(save.status >= 500, save.body);
+    let recovered = null;
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const res = await request(h.hostPort, { path: `${NS}/status` });
+      if (res.status === 200) { recovered = JSON.parse(res.body); break; }
+      await delay(100);
+    }
+    assert.ok(recovered, 'the rebuild deferred by the transaction must still run');
+    assert.equal(recovered.running, true);
+    assert.equal(recovered.coreSupervisor.recovering, false);
+    assert.equal(recovered.coreSupervisor.exhausted, false);
+    assert.equal(bootCount(h.home), 2, 'the initial boot plus the single deferred rebuild');
+  } finally {
+    await h.cleanup();
   }
 });
