@@ -30,7 +30,7 @@
 - 2027-01-02，v3.7.6 设备面板访问与来源加固：
   - Windows GNU 与 Debian 12 双平台重新构建，隔离启动均为 `ready=true`、`version=3.7.6`。Rust `cargo test --release`：Windows 148 passed / 0 failed，Linux 156 passed / 0 failed（含面板白名单、反斜杠/点段拒绝、两文件角色合并、删除墓碑、目录/文件来源信任、旧共享临时目录排除、符号链接 home 与 ENOTDIR 回退）。
   - 随包新内核下的显式 9 文件 Node 套件：Windows 106 tests / 105 passed / 0 failed / 1 skipped（Windows 目录符号链接条件跳过）；Linux 106 passed / 0 failed / 0 skipped。含真内核 whoami、白名单、路径穿越、改面板开关、遗留回退、当前设备不自断与状态告警。
-  - 随包 Windows 与 Linux 内核重新构建；Linux 由 Debian 12 原生工具链生成（glibc ≥2.31），不再以 Windows 上交叉编译的 musl 产物发布，两个平台均直接启动核验版本。
+  - 随包 Windows 与 Linux 内核重新构建；Linux 由 Debian 12 原生工具链生成（实际符号版本要求 glibc ≥2.34），不再以 Windows 上交叉编译的 musl 产物发布，两个平台均直接启动核验版本。
   - 文档 435 链接 / 26 文件通过；`node --check` 与 `git diff --check` 通过。
 - 2026-12-31，v3.7.5 访问码弹窗预填修复：
   - Windows GNU 与 Debian 12 双平台重建，隔离启动 `ready=true`、`version=3.7.5`；Rust 各 110 passed / 0 failed。

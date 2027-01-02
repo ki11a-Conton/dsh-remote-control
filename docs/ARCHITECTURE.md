@@ -230,7 +230,7 @@
 
 ## 4. 已知限制与设计取舍
 
-- 平台：只提供 Windows x64 与 Linux x64 预编译内核（Linux glibc ≥ 2.31，musl 需自建）；macOS 未实测，Unix 代码路径与 Linux 相同；其它架构需从源码构建。
+- 平台：只提供 Windows x64 与 Linux x64 预编译内核（Linux glibc ≥ 2.34，musl 需自建）；macOS 未实测，Unix 代码路径与 Linux 相同；其它架构需从源码构建。
 - 上游只支持 `http`，不接 HTTPS 上游；不把上游 host 限制为回环（定位为本机受信上游）。
 - 内存：请求体整块缓冲（上限见 [CONFIG.md 契约常量](CONFIG.md#契约常量)），PDF chunk 最多 64 MiB，登录页最多 1 MiB；大并发请求会占用内存。
 - 无连接池：每个请求新建一条回环 TCP 连接，单用户场景足够，不适合高并发。

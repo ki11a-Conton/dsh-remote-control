@@ -43,7 +43,7 @@ Cloudflare Tunnel / 自建服务器 两个显示名由示例配置的 `publicLab
 ### 2.1 准备
 
 - **Windows**：DSH Desktop（Windows 10/11 x64）；装了 Git 可直接 clone，没有就下载 ZIP。
-- **Linux**：DSH CLI 的 web profile；仅支持 x86_64（glibc ≥ 2.31），ARM 等其它架构需自行构建。DSH 对 Node 的要求以所装 DSH 为准（`dsh web --help` 或官方说明）；Linux 用 `dsh` CLI 运行还需要 `pnpm` 与 DSH 要求的 Node 版本。
+- **Linux**：DSH CLI 的 web profile；仅支持 x86_64（glibc ≥ 2.34），ARM 等其它架构需自行构建。DSH 对 Node 的要求以所装 DSH 为准（`dsh web --help` 或官方说明）；Linux 用 `dsh` CLI 运行还需要 `pnpm` 与 DSH 要求的 Node 版本。
 - **Node.js ≥ 22 与 npm**：安装插件依赖时执行一次 `npm install --omit=dev`（唯一运行时依赖是 `qrcode`）。先 `node -v`、`npm -v` 确认；DSH Desktop 日常运行用自带运行时，但这一次 `npm install` 需要系统里有 npm。Node 版本需满足所装 DSH 的要求，以 `dsh web --help` 或官方说明为准。
 - **另一台设备**：手机、平板或另一台电脑，使用现代浏览器（Safari / Chrome），不需要安装 App。
 - **不需要 Rust**：仓库自带预编译内核 `bin/dsh-remote-core.exe`（Windows）与 `bin/dsh-remote-core-linux-x64`（Linux）。
