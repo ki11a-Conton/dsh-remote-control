@@ -352,8 +352,13 @@ async fn main() {
     // only while the home is unwritable; otherwise a revoke written to the
     // fallback would be ignored once the home becomes writable again.
     let leftovers = state_candidates(&home, &state_path);
-    let (mut state, consumed) = load_merged_state(&state_path, &leftovers);
+    let home_tag = home.to_string_lossy().to_string();
+    let (mut state, consumed) = load_merged_state(&state_path, &leftovers, &home_tag);
     let mut state_dirty = (data_dir != home || !consumed.is_empty()) && !invalid_mode;
+    if state.home != home_tag {
+        state.home = home_tag;
+        state_dirty = state_dirty || !invalid_mode;
+    }
     state.version = 1;
     if invalid_mode {
         // Safe mode: admin-only, no config-derived state cleanup or token write.
@@ -382,7 +387,8 @@ async fn main() {
             state_dirty = true;
         }
         let before_revoked = state.revoked.len();
-        let revoked_retention_ms = 90i64 * 24 * 60 * 60 * 1000;
+        // A tombstone must outlive any device record it may still meet.
+        let revoked_retention_ms = (90i64 * 24 * 60 * 60 * 1000).max(max_age_ms);
         state.revoked.retain(|_, stamp| now - *stamp <= revoked_retention_ms);
         if state.revoked.len() != before_revoked {
             state_dirty = true;
@@ -760,6 +766,7 @@ pub(crate) mod test_support {
                 pair_expires_at: now_ms() + 600_000,
                 devices: Vec::new(),
                 revoked: Default::default(),
+                home: String::new(),
             }),
             failures: Mutex::new(HashMap::new()),
             ticket_url: String::new(),

@@ -70,13 +70,11 @@ fn data_base() -> PathBuf {
 /// Every place an earlier run may have written state, wherever this run
 /// writes. The active path is excluded; the caller merges what still exists.
 pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
-    let mut paths = vec![home.join(STATE_FILE), data_base().join(".runtime").join(STATE_FILE)];
-    // The system temp fallback is machine-wide; only fold it in while this run
-    // already lives outside the home, so another DSH home's leftovers are
-    // never imported or deleted from here.
-    if active != home.join(STATE_FILE) {
-        paths.push(std::env::temp_dir().join("dsh-remote-control").join(STATE_FILE));
-    }
+    let mut paths = vec![
+        home.join(STATE_FILE),
+        data_base().join(".runtime").join(STATE_FILE),
+        std::env::temp_dir().join("dsh-remote-control").join(STATE_FILE),
+    ];
     paths.retain(|path| path != active);
     paths.dedup();
     paths
@@ -84,11 +82,16 @@ pub(crate) fn state_candidates(home: &Path, active: &Path) -> Vec<PathBuf> {
 
 /// Fold leftover state files into the active one and report which were
 /// consumed, so the caller can rewrite the authoritative file and drop them.
-pub(crate) fn load_merged_state(active: &Path, leftovers: &[PathBuf]) -> (State, Vec<PathBuf>) {
+pub(crate) fn load_merged_state(active: &Path, leftovers: &[PathBuf], current_home: &str) -> (State, Vec<PathBuf>) {
     let mut state = load_state_at(active).unwrap_or_default();
     let mut consumed = Vec::new();
     for path in leftovers {
         if let Some(other) = load_state_at(path) {
+            // Fallback directories can be shared by several DSH homes; a file
+            // that names another home is not ours to import or delete.
+            if !other.home.is_empty() && other.home != current_home {
+                continue;
+            }
             state = merge_states(state, other);
             consumed.push(path.clone());
         }
@@ -327,6 +330,7 @@ mod tests {
             pair_expires_at: 0,
             devices,
             revoked: std::collections::BTreeMap::new(),
+            home: String::new(),
         }
     }
 
@@ -385,5 +389,29 @@ mod tests {
         let merged = merge_states(primary, fallback);
         assert!(merged.devices.is_empty(), "a revoked device must not come back");
         assert!(merged.revoked.contains_key("d1"));
+    }
+
+    #[test]
+    fn a_leftover_from_another_home_is_not_imported() {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-rc-home-filter-{}-{}",
+            std::process::id(),
+            random_b64url(3)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("active.json");
+        let foreign = dir.join("foreign.json");
+        let mut mine = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 0)]);
+        mine.home = "/home/a".to_string();
+        std::fs::write(&active, serde_json::to_string(&mine).unwrap()).unwrap();
+        let mut other = state(vec![device("d2", "2026-01-01T00:00:00.000Z", true, 5)]);
+        other.home = "/home/b".to_string();
+        std::fs::write(&foreign, serde_json::to_string(&other).unwrap()).unwrap();
+
+        let (merged, consumed) = load_merged_state(&active, &[foreign.clone()], "/home/a");
+        assert_eq!(merged.devices.len(), 1);
+        assert!(consumed.is_empty(), "another home's file is not ours to consume");
+        assert!(foreign.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

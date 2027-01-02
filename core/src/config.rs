@@ -206,6 +206,7 @@ pub struct State {
     pub pair_expires_at: i64,
     pub devices: Vec<Device>,
     pub revoked: BTreeMap<String, i64>,
+    pub home: String,
 }
 
 impl Default for State {
@@ -216,6 +217,7 @@ impl Default for State {
             pair_expires_at: 0,
             devices: Vec::new(),
             revoked: BTreeMap::new(),
+            home: String::new(),
         }
     }
 }

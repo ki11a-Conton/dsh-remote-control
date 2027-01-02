@@ -122,13 +122,18 @@ fn next_role_stamp(state: &crate::config::State) -> i64 {
 
 pub(crate) fn revoke_device(app: &App, id: &str) {
     let mut state = app.state.lock().unwrap();
-    let before = state.devices.len();
+    let Some(device) = state.devices.iter().find(|d| d.id == id).cloned() else {
+        return;
+    };
     state.devices.retain(|d| d.id != id);
-    if state.devices.len() != before {
-        let stamp = next_role_stamp(&state);
-        state.revoked.insert(id.to_string(), stamp);
-        save_state_file(app, &state);
-    }
+    // The tombstone must post-date everything about the record it removes,
+    // otherwise a future-dated createdAt could let the device survive a merge.
+    let created = parse_iso_ms(&device.created_at).unwrap_or(0);
+    let stamp = next_role_stamp(&state)
+        .max(created.saturating_add(1))
+        .max(device.admin_updated_at.saturating_add(1));
+    state.revoked.insert(id.to_string(), stamp);
+    save_state_file(app, &state);
 }
 
 pub(crate) enum RoleWrite {
@@ -1399,6 +1404,26 @@ mod tests {
             app.state.lock().unwrap().devices[0].admin_updated_at,
             future + 1,
             "a clock that jumps back must not reuse or pass an older stamp"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_revoke_tombstone_post_dates_a_future_device() {
+        let dir = temp_dir("auth-revoke-stamp");
+        let app = test_app(&dir, cfg(), None);
+        let future = iso_from_ms(now_ms() + 1_000_000);
+        let mut existing = device("d1", "secret", true);
+        existing.created_at = future.clone();
+        existing.admin_updated_at = now_ms() + 1_000_000;
+        app.state.lock().unwrap().devices.push(existing);
+
+        revoke_device(&app, "d1");
+        let state = app.state.lock().unwrap();
+        assert!(state.devices.is_empty());
+        assert!(
+            state.revoked["d1"] > parse_iso_ms(&future).unwrap(),
+            "a tombstone must outlive the record it removes"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
