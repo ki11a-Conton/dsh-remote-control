@@ -256,7 +256,7 @@ function createHarness(opts = {}) {
       { id: 'pairing', code: 'pairing.ok', status: 'ok', params: { count: 1, accessCode: true } },
       { id: 'mystery', code: 'mystery.code', status: 'ok', params: {} },
     ],
-    doctorFail: false, handler: null, applyGate: null,
+    doctorFail: false, handler: null, applyGate: null, whoami: opts.whoami || null,
     rev: 1, appliedAccessCode: '123456', appliedLanAddress: '192.168.1.50', appliedDeviceMaxAge: 30, appliedAllowPublic: false,
   };
   const lang = opts.lang || 'zh-CN';
@@ -276,7 +276,7 @@ function createHarness(opts = {}) {
   const sandbox = {
     console, URL, Blob, AbortController, AbortSignal, document: doc,
     Date: ClockDate,
-    location: { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:3080' },
+    location: opts.location || { protocol: 'http:', hostname: '127.0.0.1', host: '127.0.0.1:3080' },
     navigator: { language: lang, languages: [lang], clipboard: { writeText: async (v) => { if (clipboard.fail) throw new Error('denied'); clipboard.writes.push(v); } } },
     crypto: { getRandomValues(buf) { buf[0] = (codeDigit += 1) % 10; return buf; } },
     localStorage: { removeItem() {} },
@@ -299,6 +299,9 @@ function createHarness(opts = {}) {
   sandbox.window = sandbox; sandbox.globalThis = sandbox;
   sandbox.__ModuleLoader__ = { load(reg) { sandbox.__reg = reg; } };
   async function respond(pathName, method, body) {
+    if (pathName === '/whoami') {
+      return server.whoami ? resp(200, server.whoami) : resp(404, { ok: false, error: 'not-found' });
+    }
     if (pathName === '/status') return resp(200, server.status);
     if (pathName === '/doctor') {
       if (server.doctorFail) { server.doctorFail = false; return resp(500, { ok: false, error: { code: 'doctor-failed', message: 'boom' } }); }
@@ -361,10 +364,18 @@ function createHarness(opts = {}) {
   const plugin = sandbox.__reg.factory((id) => (id === 'react' ? mini.React : {}));
   let PanelComponent = null;
   plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; return desc; } } });
-  if (!PanelComponent) throw new Error('Panel was not registered');
+  // A remote page registers the panel only after its whoami probe resolves.
+  const ready = (async () => {
+    for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  })();
   return {
     server, requests, doc, clipboard, mini, clock,
-    mount: () => mini.mount(PanelComponent),
+    ready,
+    get panelComponent() { return PanelComponent; },
+    mount: () => {
+      if (!PanelComponent) throw new Error('Panel was not registered');
+      return mini.mount(PanelComponent);
+    },
     get tree() { return mini.getTree(); },
     settle: () => mini.settle(),
     render: () => mini.render(),
@@ -417,7 +428,7 @@ test('panel: five cards in order, LAN parent above access child, centered QR/cod
   const gets = h.requests.filter((r) => r.method === 'GET');
   assert.ok(gets.some((r) => r.path === '/config') && gets.every((r) => r.headers['x-dsh-remote-control'] === '1' && r.headers.accept === 'application/json'), 'GET config/status carry x-dsh-remote-control');
   assert.ok(txt.includes('远程控制')); assert.deepEqual(cardTitles(tree), ['连接入口', '局域网与访问码', '已配对设备', '电源', '文件']); assert.equal(cardTitles(tree).includes('高级与部署'), false);
-  assert.equal(text(byClass(tree, 'rc-foot')[0]), '此页面仅在本机可见。'); assert.equal(btn(byClass(tree, 'rc-foot')[0], '运行诊断'), null);
+  assert.equal(text(byClass(tree, 'rc-foot')[0]), '这是本机管理面板。'); assert.equal(btn(byClass(tree, 'rc-foot')[0], '运行诊断'), null);
   const scan = card(tree, '连接入口');
   assert.ok(text(byClass(scan, 'rc-hint-row')[0]).includes('用另一台设备扫码或打开链接，一次有效；刷新后旧二维码和链接失效；已配对设备不受影响。')); assert.ok(btn(byClass(scan, 'rc-hint-row')[0], '运行诊断'));
   assert.equal(byClass(scan, 'rc-entry-slot').length, 1); assert.equal(byClass(scan, 'rc-qr').length, 1);
@@ -455,7 +466,7 @@ test('panel: five cards in order, LAN parent above access child, centered QR/cod
   assert.equal(text(en).includes('Run diagnosis'), false, 'diagnostics label is plural');
   assert.equal(byAria(en, 'Change code')[0].props.title, 'Change access code');
   assert.ok(text(en).includes('Use DSH on this computer from another device\'s browser.'));
-  assert.ok(text(en).includes('This page is only available on this computer.'));
+  assert.ok(text(en).includes('This is the management panel for this computer.'));
   assert.ok(text(byClass(en, 'rc-scan-hint')[0]).includes('Each code or link works once; refreshing voids the old code and link.'));
   assert.equal(/[\u4e00-\u9fff]/.test(text(en)), false, 'English UI must not contain CJK');
   h.doc.documentElement.lang = 'zh-CN';
@@ -2035,4 +2046,22 @@ test('panel: a stale endBusy timer never steals focus while a newer write is bus
   h.server.handler = null;
   for (let i = 0; i < 4; i += 1) await new Promise((r) => setImmediate(r));
   await h.settle();
+});
+
+test('panel: a remote admin mounts the panel, a plain paired device never does', async () => {
+  const remote = { protocol: 'https:', hostname: 'remote.example', host: 'remote.example' };
+  const admin = createHarness({ location: remote, whoami: { ok: true, local: false, admin: true }, allowNoPanel: true });
+  await admin.ready;
+  assert.ok(admin.panelComponent, 'an admin device registers the panel');
+  const tree = await admin.mount();
+  assert.ok(text(tree).includes('你正以远程管理员身份管理这台电脑。'));
+
+  const user = createHarness({ location: remote, whoami: { ok: true, local: false, admin: false }, allowNoPanel: true });
+  await user.ready;
+  assert.equal(user.panelComponent, null, 'a plain paired device keeps the DSH page as rendered');
+  assert.ok(user.requests.every((r) => r.path !== '/status'), 'no panel means no status polling');
+
+  const local = createHarness();
+  assert.ok(local.panelComponent, 'the local page registers synchronously');
+  assert.ok(local.requests.every((r) => r.path !== '/whoami'), 'the local page never probes whoami');
 });

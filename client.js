@@ -4,11 +4,12 @@
  * Adds a "Remote Control" settings section on the desktop page. The section
  * reads the host routes under /__remote_control__/ and renders, per entry, the
  * pairing QR code, the full pairing link with a copy button and its expiry,
- * then the access code, paired devices (removal asks for confirmation in a
- * host Modal) and the on-disk config/state paths. Copy follows the host's
- * locale (zh / en, tracking <html lang>). On remote pages (served through the
- * proxy) the section is not registered: remote devices do not need the admin
- * surface.
+ * then the access code, paired devices (each with an admin switch; removal asks
+ * for confirmation in a host Modal) and the on-disk config/state paths. Copy
+ * follows the host's locale (zh / en, tracking <html lang>).
+ *
+ * A remote page mounts the same section only after /__remote_control__/whoami
+ * says the device is an admin; everyone else keeps the page DSH rendered.
  *
  * The module itself IS served to remote pages (it ships as top-level code in
  * the host's /plugins/?? combo), which is what lets the file-preview
@@ -1127,6 +1128,11 @@ window.__ModuleLoader__.load({
         lastUsed: '最近使用 {time}',
         removeFailed: '移除失败：{error}',
         deviceRemoved: '已移除设备',
+        adminLabel: '管理员',
+        adminToggleAria: '「{name}」的管理员权限',
+        adminGranted: '已授予管理员',
+        adminRevoked: '已取消管理员',
+        adminRoleFailed: '修改管理员失败：{error}',
         cancel: '取消',
         close: '关闭',
         filesTitle: '文件',
@@ -1139,7 +1145,8 @@ window.__ModuleLoader__.load({
         awakeInactive: '尚未生效；可关闭再打开开关，或运行诊断。',
         awakeFailed: '设置失败，请重试。',
         awakeSaveFailed: '无法保存设置，请检查配置文件。',
-        localOnly: '此页面仅在本机可见。',
+        localOnly: '这是本机管理面板。',
+        footRemoteAdmin: '你正以远程管理员身份管理这台电脑。',
         copyFailed: '复制失败，请手动选择文本复制。',
         yesterday: '昨天 {time}',
         tomorrow: '明天 {time}',
@@ -1364,6 +1371,8 @@ window.__ModuleLoader__.load({
         errForbidden: '请求被拒绝。',
         errTooLarge: '请求内容过大。',
         errBadRequest: '请求无效。',
+        errUnknownDevice: '设备已不存在，请刷新列表。',
+        errStateReadonly: '状态文件不可写，无法保存。',
         errCoreRestarting: '远程服务正在重启，请稍后再试。',
         errWriteFailed: '无法写入配置文件。',
         errConfigMissing: '配置文件不存在。',
@@ -1482,6 +1491,11 @@ window.__ModuleLoader__.load({
         lastUsed: 'Last used {time}',
         removeFailed: "Couldn't remove: {error}",
         deviceRemoved: 'Device removed',
+        adminLabel: 'Admin',
+        adminToggleAria: 'Admin access for {name}',
+        adminGranted: 'Admin access granted',
+        adminRevoked: 'Admin access removed',
+        adminRoleFailed: "Couldn't change admin access: {error}",
         cancel: 'Cancel',
         close: 'Close',
         filesTitle: 'Files',
@@ -1494,7 +1508,8 @@ window.__ModuleLoader__.load({
         awakeInactive: 'Not in effect yet; turn the switch off and on again, or run diagnostics.',
         awakeFailed: "Couldn't save. Try again.",
         awakeSaveFailed: "Couldn't save. Check the config file.",
-        localOnly: 'This page is only available on this computer.',
+        localOnly: 'This is the management panel for this computer.',
+        footRemoteAdmin: "You're managing this computer as a remote admin.",
         copyFailed: "Couldn't copy. Select the text and copy it manually.",
         yesterday: 'Yesterday {time}',
         tomorrow: 'Tomorrow {time}',
@@ -1719,6 +1734,8 @@ window.__ModuleLoader__.load({
         errForbidden: 'The request was blocked.',
         errTooLarge: 'The request is too large.',
         errBadRequest: 'The request was invalid.',
+        errUnknownDevice: 'That device no longer exists. Refresh the list.',
+        errStateReadonly: "The state file isn't writable.",
         errCoreRestarting: 'The remote service is restarting; try again in a moment.',
         errWriteFailed: 'Could not write the config file.',
         errConfigMissing: 'The config file is missing.',
@@ -2564,6 +2581,8 @@ window.__ModuleLoader__.load({
       getStatus: function () { return apiRequest('GET', '/status'); },
       refreshQr: function () { return apiRequest('POST', '/refresh', {}); },
       revokeDevice: function (id) { return apiRequest('POST', '/revoke', { id: id }); },
+      setDeviceRole: function (id, admin) { return apiRequest('POST', '/device-role', { id: id, admin: !!admin }); },
+      whoami: function (signal) { return apiRequest('GET', '/whoami', undefined, { signal: signal }); },
       setKeepAwake: function (enabled) { return apiRequest('POST', '/keep-awake', { enabled: !!enabled }); },
       doctor: function (signal) { return apiRequest('GET', '/doctor', undefined, { signal: signal }); },
       getConfig: function () {
@@ -2615,6 +2634,8 @@ window.__ModuleLoader__.load({
         'forbidden-host': 'errForbidden',
         'missing-csrf-header': 'errForbidden',
         'unsupported-media-type': 'errBadRequest',
+        'unknown-device': 'errUnknownDevice',
+        'state-readonly': 'errStateReadonly',
         'restart-failed': 'errWriteFailed',
         'rollback-failed': 'errWriteFailed',
         'recovery-failed': 'recoverDefault',
@@ -2757,7 +2778,9 @@ window.__ModuleLoader__.load({
 .rc-device { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 12px 0; border-top: 0.5px solid var(--dsw-alias-border-l2); }
 .rc-device:first-child { border-top: 0; padding-top: 0; }
 .rc-device:last-child { padding-bottom: 0; }
-.rc-device-info { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-device-info { flex: 1 1 160px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.rc-device-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+.rc-device-role { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); }
 .rc-device-name { font-size: 14px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
 .rc-device-meta { font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .rc-file-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
@@ -3056,7 +3079,8 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
       else install();
     }
 
-    function Panel() {
+    function Panel(props) {
+      const remoteAdmin = !!(props && props.remoteAdmin);
       const lang = useLang();
       const tx = useCallback(function (key, params) { return translate(lang, key, params); }, [lang]);
       const txRef = useRef(tx);
@@ -3955,6 +3979,24 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
         }
       }
 
+      async function onSetDeviceRole(device, admin) {
+        if (!device || busyRef.current) return;
+        startBusy('role');
+        setNote('');
+        try {
+          const data = await configApi.setDeviceRole(device.id, admin);
+          if (alive.current) {
+            commitStatus(data);
+            setError('');
+            showToast(tr(admin ? 'adminGranted' : 'adminRevoked'));
+          }
+        } catch (err) {
+          if (alive.current) showToast(tr('adminRoleFailed', { error: humanErrorFor(err, tr) }));
+        } finally {
+          if (busyRef.current === 'role') endBusy();
+        }
+      }
+
       async function onToggleAwake(next) {
         if (busyRef.current) return;
         startBusy('awake');
@@ -4636,12 +4678,21 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
                   h('div', { className: 'rc-device-name' }, name),
                   meta ? h('div', { className: 'rc-device-meta' }, meta) : null,
                 ),
-                h(RcButton, {
-                  variant: 'ghost', className: 'rc-danger',
-                  'aria-label': tx('removeAria', { name: name }),
-                  disabled: busy !== '',
-                  onClick: function () { if (!busyRef.current) { setRemoveError(''); setPendingRemove(d); } },
-                }, tx('remove')),
+                h('div', { className: 'rc-device-actions' },
+                  h('span', { className: 'rc-device-role' }, tx('adminLabel')),
+                  h(RcSwitch, {
+                    checked: d.admin === true,
+                    disabled: busy !== '',
+                    label: tx('adminToggleAria', { name: name }),
+                    onChange: function (next) { if (!busyRef.current) onSetDeviceRole(d, !!next); },
+                  }),
+                  h(RcButton, {
+                    variant: 'ghost', className: 'rc-danger',
+                    'aria-label': tx('removeAria', { name: name }),
+                    disabled: busy !== '',
+                    onClick: function () { if (!busyRef.current) { setRemoveError(''); setPendingRemove(d); } },
+                  }, tx('remove')),
+                ),
               );
             })),
         );
@@ -5298,7 +5349,7 @@ button.rc-confirm-danger:focus-visible, .rc-btn-fallback.rc-confirm-danger:focus
           renderPowerCard(),
           renderFilesCard(),
           renderAdvanced(),
-          h('p', { className: 'rc-foot' }, tx('localOnly')),
+          h('p', { className: 'rc-foot' }, tx(remoteAdmin ? 'footRemoteAdmin' : 'localOnly')),
         ),
         renderRemoveDialog(),
         (codeModal && !(confirm && confirm.kind === 'code')) ? renderCodeDialog() : null,
@@ -6359,39 +6410,68 @@ body[data-ds-dark-theme] [data-dsh-remote-dir-picker] {
       }
     }
 
+    // Both surfaces render the same cards; only the footer differs between the
+    // local page and a remote admin, so one closure carries the role.
+    function registerPanel(ctx, remoteAdmin) {
+      installPanelCss();
+      function Surface() {
+        return h(Panel, { remoteAdmin: remoteAdmin });
+      }
+      try {
+        // `settings.section` is the standalone Settings sidebar entry;
+        // `plugins.bundle.config` puts the panel inline in the plugin detail's
+        // Settings tab. CSS hides the duplicate heading in the detail view.
+        ctx.slots.inject('settings.section', () => ctx.slots.register({
+          name: 'settings.section',
+          id: 'remote-control',
+          order: 110,
+          label: () => translate(currentLang(), 'navTitle'),
+        }, Surface));
+        ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+          name: 'plugins.bundle.config',
+          key: 'dsh-remote-control',
+        }, Surface));
+      } catch (err) {
+        try { console.warn('[remote-control] register settings section failed', err); } catch { /* ignore */ }
+      }
+    }
+
+    // A paired device that is an admin gets the panel too; everyone else keeps
+    // the plain DSH page. The probe never blocks the page and fails quiet.
+    async function installRemoteAdminPanel(ctx) {
+      if (typeof window.fetch !== 'function') return;
+      // Without AbortController the probe just waits for the fetch to settle;
+      // a hung fetch costs nothing but a panel that never appears.
+      const canAbort = typeof AbortController === 'function';
+      const controller = canAbort ? new AbortController() : null;
+      const timer = canAbort && typeof setTimeout === 'function'
+        ? setTimeout(function () { controller.abort(); }, 3000)
+        : null;
+      try {
+        const data = await configApi.whoami(controller ? controller.signal : undefined);
+        if (data && data.admin === true) registerPanel(ctx, true);
+      } catch (err) {
+        /* unpaired, offline or aborted: keep the plain page */
+      } finally {
+        if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+      }
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
         if (typeof window === 'undefined' || typeof document === 'undefined') return;
-        if (!isLocalPage()) {
-          // v3.5.1 behaviour: the proxied page is left exactly as DSH renders
-          // it. The phone layout switch (and its viewport rewrite) is gone —
-          // it could leave a phone on the desktop 1280 layout, which is wrong.
-          try { window.localStorage.removeItem('dsh-rc-layout'); } catch (err) { /* ignore */ }
-          installMobileComposerNewlines(ctx);
-          installHostDirectoryPicker(ctx);
+        if (isLocalPage()) {
+          registerPanel(ctx, false);
           return;
         }
-        installPanelCss();
-        try {
-          // Both surfaces render the same cards:
-          // - `settings.section` is the standalone Settings sidebar entry;
-          // - `plugins.bundle.config` puts the panel inline in the plugin
-          //   detail's Settings tab (before Components), like other plugins.
-          // CSS hides the duplicate heading inside the plugin detail view.
-          ctx.slots.inject('settings.section', () => ctx.slots.register({
-            name: 'settings.section',
-            id: 'remote-control',
-            order: 110,
-            label: () => translate(currentLang(), 'navTitle'),
-          }, Panel));
-          ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
-            name: 'plugins.bundle.config',
-            key: 'dsh-remote-control',
-          }, Panel));
-        } catch (err) {
-          try { console.warn('[remote-control] register settings section failed', err); } catch { /* ignore */ }
-        }
+        // The proxied page stays exactly as DSH renders it; the phone layout
+        // switch was removed because it could strand a phone on the desktop
+        // 1280 layout.
+        try { window.localStorage.removeItem('dsh-rc-layout'); } catch (err) { /* ignore */ }
+        installMobileComposerNewlines(ctx);
+        installHostDirectoryPicker(ctx);
+        void installRemoteAdminPanel(ctx);
       },
     };
   },
