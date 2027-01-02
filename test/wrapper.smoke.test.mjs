@@ -195,6 +195,13 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
       method: 'POST',
       path: '/__remote_control__/device-role',
       headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
+      body: '{"id":"x","admin":"true"}',
+    });
+    assert.equal(roleRes.status, 400);
+    roleRes = await request(hostPort, {
+      method: 'POST',
+      path: '/__remote_control__/device-role',
+      headers: { 'content-type': 'application/json', 'x-dsh-remote-control': '1' },
       body: '{"id":"missing","admin":true}',
     });
     assert.equal(roleRes.status, 404);

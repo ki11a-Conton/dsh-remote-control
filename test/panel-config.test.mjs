@@ -357,13 +357,19 @@ function createHarness(opts = {}) {
       server.status.devices = (server.status.devices || []).filter((d) => d.id !== id);
       return resp(200, server.status);
     }
+    if (pathName === '/device-role' && method === 'POST') {
+      const id = body && body.id;
+      server.status.devices = (server.status.devices || []).map((d) => (d.id === id ? { ...d, admin: !!body.admin } : d));
+      return resp(200, server.status);
+    }
     return resp(404, { error: { code: 'not-found' } });
   }
   vm.createContext(sandbox);
   vm.runInContext(clientSource, sandbox, { filename: 'client.js' });
   const plugin = sandbox.__reg.factory((id) => (id === 'react' ? mini.React : {}));
   let PanelComponent = null;
-  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; return desc; } } });
+  let slotRegistrations = 0;
+  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; slotRegistrations += 1; return desc; } } });
   // A remote page registers the panel only after its whoami probe resolves.
   const ready = (async () => {
     for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -372,6 +378,7 @@ function createHarness(opts = {}) {
     server, requests, doc, clipboard, mini, clock,
     ready,
     get panelComponent() { return PanelComponent; },
+    get slotRegistrations() { return slotRegistrations; },
     mount: () => {
       if (!PanelComponent) throw new Error('Panel was not registered');
       return mini.mount(PanelComponent);
@@ -2050,18 +2057,46 @@ test('panel: a stale endBusy timer never steals focus while a newer write is bus
 
 test('panel: a remote admin mounts the panel, a plain paired device never does', async () => {
   const remote = { protocol: 'https:', hostname: 'remote.example', host: 'remote.example' };
-  const admin = createHarness({ location: remote, whoami: { ok: true, local: false, admin: true }, allowNoPanel: true });
+  const admin = createHarness({ location: remote, whoami: { ok: true, local: false, admin: true } });
   await admin.ready;
   assert.ok(admin.panelComponent, 'an admin device registers the panel');
+  assert.equal(admin.requests.filter((r) => r.path === '/whoami').length, 1, 'one probe per page load');
+  assert.equal(admin.slotRegistrations, 2, 'both panel surfaces are registered once');
   const tree = await admin.mount();
   assert.ok(text(tree).includes('你正以远程管理员身份管理这台电脑。'));
 
-  const user = createHarness({ location: remote, whoami: { ok: true, local: false, admin: false }, allowNoPanel: true });
+  const user = createHarness({ location: remote, whoami: { ok: true, local: false, admin: false } });
   await user.ready;
   assert.equal(user.panelComponent, null, 'a plain paired device keeps the DSH page as rendered');
+  assert.equal(user.slotRegistrations, 0);
   assert.ok(user.requests.every((r) => r.path !== '/status'), 'no panel means no status polling');
+
+  const unpaired = createHarness({ location: remote });
+  await unpaired.ready;
+  assert.equal(unpaired.panelComponent, null, 'a 404 probe registers nothing');
+  assert.equal(unpaired.slotRegistrations, 0);
 
   const local = createHarness();
   assert.ok(local.panelComponent, 'the local page registers synchronously');
   assert.ok(local.requests.every((r) => r.path !== '/whoami'), 'the local page never probes whoami');
+});
+
+test('panel: the device switch posts the new role and keeps the old one on refusal', async () => {
+  const h = createHarness();
+  const label = '「Phone · Browser」的管理员权限';
+  let sw = byAria(await h.mount(), label)[0];
+  assert.equal(sw.props['aria-checked'], 'false');
+
+  await h.click(sw);
+  const granted = h.requests.find((r) => r.path === '/device-role');
+  assert.deepEqual(granted.body, { id: 'd1', admin: true });
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'true', 'the switch follows the returned status');
+  assert.ok(text(h.tree).includes('已授予管理员'));
+
+  h.server.handler = () => resp(404, { ok: false, error: { code: 'unknown-device' } });
+  await h.click(sw);
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'true', 'a refused change does not flip the switch');
+  assert.ok(text(h.tree).includes('设备已不存在，请刷新列表。'));
 });
