@@ -98,13 +98,15 @@
 - 已配对请求的跨站拒绝作用于 WebSocket 握手（不享受任何豁免）与非导航请求（`403`）；跨站顶层文档导航放行，因为从聊天 App 或扫码器打开站点是正常入口。
 - 宿主侧配置路由门禁（`runConfigGate`）：仅回环对端；Host 必须是回环主机且端口等于 DSH 端口；`Sec-Fetch-Site` 若存在必须为 `same-origin`；`Origin` 必须精确等于 `proto//host`；写请求必须有 `Origin` 或 `Sec-Fetch-Site: same-origin`；必须带 `x-dsh-remote-control: 1`；写请求的 `Content-Type` 必须是 `application/json`。
 - 旧宿主路由的写操作（`refresh`、`revoke`、`device-panel`、`keep-awake`、`/__remote_ui__/dirs`）要求 `x-dsh-remote-control: 1`；`status`、`admin`、`doctor` 是只读 GET；这些旧路由不重复 Host/Origin 校验，远程可达性由内核白名单决定，直接写入仍靠 DSH 网页服务只监听回环以及 DSH 0.3+ 对 `auth: 'anonymous'` 路由的 Host/Origin 信任检查。
-- `/status` 返回访问码与带 token 的配对链接；它的使用与转发限制见「安全不变量与防错清单」的凭证不回显一条。状态文件 `remote-control-url.txt` 不含访问码与 token，但含入口地址。
+- `/status` 返回访问码与带 token 的配对链接；它的使用与转发限制见「安全不变量与防错清单」的凭证不回显一条。`url.txt` 不含访问码与 token，但含入口地址。
 
 ### 配置模型（single-writer）
 
-- 唯一生效配置：默认是 `$DSH_HOME`（或 `%USERPROFILE%\.dsh`）下的 `remote-control-config.json`；`$DSH_HOME` 对内核只读而回退目录可写时，首次启动把有效的 home 配置按字节复制为 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json` 并改用该副本。
-- 只读 home 的配置选择（`resolve_effective_config_path`）：回退目录已有配置则用它；否则 home 有效则按字节种入副本；home 缺失则在回退目录新建；home 无效则不复制，留在只读 home 上进安全模式以便修复原文件；home 原文件永不被修改。
+- 唯一生效配置：默认是 `$DSH_HOME/remote-control/config.json`；`$DSH_HOME` 对内核只读而回退目录可写时，首次启动把有效的 home 配置按字节复制为 `DSH_REMOTE_DATA_DIR/.runtime/config.json` 并改用该副本。
+- 只读 home 的配置选择（`resolve_effective_config_path`）：回退目录已有配置则用它；否则 `seed_source` 先读 `<home>/remote-control/config.json`，缺失时再读 home 根的旧 `remote-control-config.json`，取到有效文档就按字节种入副本；两处都缺失则在回退目录新建；取到的文档无效则不复制，留在只读 home 上进安全模式以便修复原文件；home 原文件永不被修改。
+- 单一 base 目录：配置、状态、`url.txt`、`keep-awake.json` 与 `backups/` 全在一个目录里，文件名不带插件前缀；换目录时整套一起换。`core/src/paths.rs` 是这些路径的唯一出处，其它模块不拼文件名。
 - 数据目录回退：home 写探测失败时依次尝试 `DSH_REMOTE_DATA_DIR/.runtime` 与当前用户私有的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`；Windows `%LOCALAPPDATA%\dsh-remote-control`）；每一层都要先通过「真实目录、不是符号链接/联结、属于本用户、group/other 不可写」的判定，未通过就不用它也不从那里导入。旧版共享临时目录不再参与——字符串标记只能区分良性 profile，不能证明状态由本用户写入。Windows 侧不解析 ACL：只判「是目录、不是符号链接/联结」，隔离来自 `%LOCALAPPDATA%` 按用户划分这一事实，因此 `%TEMP%` 被重定向到共享路径不再构成风险；路径本身来自进程环境（`DSH_HOME`、`DSH_REMOTE_DATA_DIR`、`LOCALAPPDATA`），能控制这些变量的人已能控制本进程，不构成新的信任面。状态文件如何取舍见 [CONFIG · 状态与生成文件](CONFIG.md#状态与生成文件)。
+- 旧布局迁移：解析 base 时、任何读取之前，把各层里的 `remote-control-*` 旧文件搬进 base；旧 config/state 的原字节先复制到 `backups/pre-layout-<ts>/`，供降级恢复。冲突不覆盖，失败保留原样并记 stderr，重复启动不再移动任何文件。
 - 面板、本机管理 API 与手改编辑同一份生效文件；状态接口的 `configPath` 是唯一权威路径。
 - 运行时快照 `RuntimeConfig { config, public_entries, active_revision, active_raw_bytes }` 一次整体替换（`install_runtime` 由 config 派生 public entries），请求只读快照，不会出现新配置配旧公网入口。
 - 启动只允许三类写：首次创建文件；`accessCodeEnabled=true` 且配置可写时为空访问码生成新的随机访问码；采纳只读 home 场景的 keep-awake 覆盖（仅可写时，采纳后删除覆盖文件）；已存在的有效文件不因其它理由重写，无效文件绝不触碰，端口回退绝不回写。
@@ -119,7 +121,7 @@
 - `upstream` 的 `DSH_REMOTE_UPSTREAM` 回退只作为运行时有效值（`upstreamSource` 为 `config`、`env` 或 `default`），永不写回文件。
 - 影响类确认（`required_confirmations`）按「合并后配置对比运行快照」判定，覆盖面板保存、`/config/apply` 与 `/access-code`（只要磁盘上存在待生效的影响字段，访问码写入同样要求确认）：切换 `lanAccess`/`bind`、改 `port` 或 `enabled`、`allowPublicAccessCode` 由 false 变 true、`accessCodeEnabled` 由 true 变 false、`deviceMaxAgeDays` 调小；缺确认返回 `400 confirmation-required` 与字段列表。
 - 手改后 apply：先做 `validate_effective`，再比较 `pendingFields`（全部字段的规范化比较，只读覆盖生效时忽略 `keepAwake`）；为空即返回 `changed:false` 的 no-op，早于任何写入与规范化；非空才要求确认，并在可写时补生成空访问码或规范化旧文档；有重启字段差异时全有或全无，只返回 `restartRequired`，不提前应用任何 live 字段；否则校验磁盘 revision 后换快照，并把 `keepAwake` 变化交给 `reconcile_lease`。
-- 安全模式（整份配置无效，`invalid_mode`）：只启动管理监听器；不监听远程、不起隧道、不生成也不显示访问码、不申请 keep-awake、不写配置与状态文件（`/refresh` 只在内存轮换 token，不落盘）；尽力把损坏原文原样另存为 `remote-control-config.corrupt-<stamp>.json` 参考副本（不覆盖已有文件，优先配置目录、其次可写数据目录；Unix 仅 0600 权限，不设只读属性，不参与启动、不被内核读取或改写；两个目录都不可写时可能不生成，副本路径只写 stderr 日志，不进 `/status` 与 ConfigView）。
+- 安全模式（整份配置无效，`invalid_mode`）：只启动管理监听器；不监听远程、不起隧道、不生成也不显示访问码、不申请 keep-awake、不写配置与状态文件（`/refresh` 只在内存轮换 token，不落盘）；尽力把损坏原文原样另存为 `backups/config.corrupt-<stamp>.json` 参考副本（不覆盖已有文件，优先配置目录、其次可写数据目录；Unix 仅 0600 权限，不设只读属性，不参与启动、不被内核读取或改写；两个目录都不可写时可能不生成，副本路径只写 stderr 日志，不进 `/status` 与 ConfigView）。
 - 安全模式下修复文件后必须重启内核才能离开安全模式：`restart_for_safe_mode` 把 `enabled` 追加为重启字段，即使修复后的配置等于默认值也触发重启。
 - 锁顺序固定为 `power.inner → config_lock → runtime(RwLock)`；配置写、keep-awake 写以及 `/refresh`、`/revoke`、`/device-panel` 在 `config_lock` 下串行，`GET /config` 与 `/status` 也取锁读快照与磁盘摘要；配对 token 本身的读写由 `state` 互斥锁保护。
 - `writable` 是缓存值：`POST /config` 与 `POST /access-code` 在缓存为 false 时会重新探测，写失败路径也会重探测，目录权限修复后无需重启内核即可恢复；`POST /config/apply` 直接使用缓存的 `writable` 判断，不主动重探测。
@@ -130,7 +132,7 @@
 - 可信缓存三条件同时成立才写入缓存：`view.state === 'in-sync'` 且 `view.revision === view.activeRevision`；`configFilePath` 非空且 `activeRevision` 为 `sha256:<64 位十六进制>`；磁盘字节的 SHA-256 等于 `activeRevision`。
 - 任一条件不满足即清空缓存；`external-change` 视图默认不入缓存，只有重启前读取（`allowPending`）时允许保留旧字节。
 - keep-awake 写回若磁盘上仍有其它待生效字段，内核不推进 `activeRevision`，避免回滚缓存吸收未确认的外部修改。
-- 重启失败处理：保存被拒副本 `remote-control-config.rejected-<stamp>.json`；只有缓存存在、`lastAppliedRevision === expectedAppliedRevision` 且字节哈希吻合时，才原子写回缓存字节并再次重启内核。
+- 重启失败处理：保存被拒副本 `backups/config.rejected-<stamp>.json`（UTC 时间戳，与内核备份同一命名）；只有缓存存在、`lastAppliedRevision === expectedAppliedRevision` 且字节哈希吻合时，才原子写回缓存字节并再次重启内核。
 - 失败结果分级：写回并重启成功返回 `restart-failed` 且 `rolledBack:true`；没有可信缓存则先重试启动一次，仍失败才保存被拒副本并返回 `rolledBack:false`；缓存不可信时不改盘，保存被拒副本后返回 `rolledBack:false, reason:'cache-unverified'`；写回或回滚重启失败返回 `rollback-failed`（500）。
 - `POST /config/apply` 兼作恢复入口：内核处于失败态（`coreFailed`）时从当前磁盘配置重新拉起一代内核；配置文件仍然无效则返回 `recovery-failed`。
 - 配置写与重启在 Node 侧串行化：写锁、`configOpActive`、单一 lifecycle 队列；重启窗口内请求返回 `503 core-restarting` 与 `retry-after: 1`。
@@ -142,7 +144,7 @@
 - `active` 只是内核的记录（已申请且未释放），不代表系统未撤销；`enabled` 是持久化意图；`supported` 表示平台能力。
 - 切换顺序是先动电源请求再持久化意图；持久化失败回滚请求状态（关→重新申请，开→释放新请求），回滚失败写入 `error`；重复当前状态是幂等空操作，无 OS 调用、无写入。
 - 启动时仅在 `enabled && running && keepAwake && !invalid_mode` 下 `acquire_startup`，失败只记录 `error`，不阻塞启动、不写配置。
-- 开关持久化只在配置写入返回 `ReadOnly` 或 `WriteFailed` 时改成写数据目录的 `remote-control-keep-awake.json`；`Invalid`、`Missing`、`Semantic`、`Conflict` 直接返回错误，不写覆盖文件。
+- 开关持久化只在配置写入返回 `ReadOnly` 或 `WriteFailed` 时改成写数据目录的 `keep-awake.json`；`Invalid`、`Missing`、`Semantic`、`Conflict` 直接返回错误，不写覆盖文件。
 - 启动时配置只要可写就采纳覆盖值并删除覆盖文件（配置值已等于覆盖值时只删除、不写配置），实际写回 `keepAwake` 成功后也删除覆盖文件；配置仍只读时覆盖值在内存生效且覆盖文件保留。
 - 通过 apply 或 `/config` 让 `keepAwake` 变化时由 `reconcile_lease` 对齐租约，不写盘。
 - 只防闲置睡眠：不拦截用户主动睡眠、合盖、低电量或过热保护、系统更新重启；Modern Standby 电池供电下请求可能被系统撤销，撤销后需重新开关或重启 DSH；屏幕照常按系统设置熄灭；非 Windows 平台 `supported=false`，仅开启（`enabled:true`）返回 `501 keep-awake-unsupported`，关闭或重复关闭走幂等成功。
@@ -226,7 +228,7 @@
 - Node 不解析配置内容，只做 revision 与哈希校验以及字节级复制回滚；字段级合并逻辑只存在于内核。
 - 上游必须是 `http` scheme；`DSH_REMOTE_UPSTREAM` 只作运行时回退，不写盘。
 - 异常响应约定：`/status` 与 `/doctor` 在内核不可达时返回 `503 rust-core-unavailable`；内核存活但 `running:false`（`enabled=false`、端口绑定失败或安全模式）时 `/status` 返回 `200` 且 `running:false`，`/doctor` 返回 `200` 且只含 `remote.stopped` 一项；配置路由内核不可达返回 `503 core-unavailable`，重启窗口返回 `503 core-restarting`，旧内核 `404`/`405` 映射为 `501 unsupported-config-api`。
-- 设备会话凭据只以哈希落盘；`remote-control-state.json` 与配置文件含访问码，不得提交或写入文档示例。
+- 设备会话凭据只以哈希落盘；`state.json` 与 `config.json` 含访问码，不得提交或写入文档示例。
 
 ## 4. 已知限制与设计取舍
 

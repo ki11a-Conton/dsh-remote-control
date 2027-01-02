@@ -5,7 +5,7 @@
 ## 模板规则
 
 - 保持内核监督契约：脚本接收 `-ParentPid <内核 PID>`、常驻并重连；由插件启动时只依赖该参数，其它参数仅手动使用。
-- 端口注入优先：凡示例脚本读取插件监听端口，顺序为注入的 `DSH_REMOTE_EFFECTIVE_PORT` → `DSH_REMOTE_CONFIG_PATH`（或 `DSH_HOME`/用户目录下的配置）→ 默认 `18765`；Cloudflare 命名隧道由 `config.yml` 的 `service` 固定端口，不读取这两个端口变量。
+- 端口注入优先：凡示例脚本读取插件监听端口，顺序为注入的 `DSH_REMOTE_EFFECTIVE_PORT` → `DSH_REMOTE_CONFIG_PATH`（或 `DSH_HOME`/用户目录下的 `remote-control/config.json`，该文件缺失时再试 home 根旧名）→ 默认 `18765`；Cloudflare 命名隧道由 `config.yml` 的 `service` 固定端口，不读取这两个端口变量。
 - PowerShell 模板保留 `#requires -Version 7.0`；bash 模板保留 `#!/usr/bin/env bash`、LF 与可执行位。
 - 只使用占位符：域名用 `example.com` 及其子域（如 `remote.example.com`、`dsh.example.com`），SSH 别名用 `my-vps`，IP 用 RFC 5737 示例地址（`203.0.113.0/24`、`198.51.100.0/24`、`192.0.2.0/24`）或 RFC 1918 私网地址。
 - 不写真实域名、IP、VPS 地址、用户目录、证书路径、密钥、token、隧道凭据或真实访问码。

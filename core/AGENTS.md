@@ -18,7 +18,7 @@
 
 ## 配置存储
 
-- 配置存储是单写者：无效文档绝不覆盖；已有文档的字段写入必须经 `commit_patch`（baseRevision CAS、`.bak-<ts>` 备份、回读校验、未知键保留），首次创建走 `write_new_document`，`apply` 的旧文档规范化走 `canonicalize_for_apply`（同样带备份与回读校验；缺失重建不带备份但保持 create-new 语义）；`hkTunnelScript` / `hkTunnelPwsh` 保持读兼容，写回时迁移为规范键（字段语义见 [../docs/CONFIG.md](../docs/CONFIG.md)）。
+- 配置存储是单写者：无效文档绝不覆盖；已有文档的字段写入必须经 `commit_patch`（baseRevision CAS、`backups/config-<ts>.json` 备份、回读校验、未知键保留），首次创建走 `write_new_document`，`apply` 的旧文档规范化走 `canonicalize_for_apply`（同样带备份与回读校验；缺失重建不带备份但保持 create-new 语义）；`hkTunnelScript` / `hkTunnelPwsh` 保持读兼容，写回时迁移为规范键（字段语义见 [../docs/CONFIG.md](../docs/CONFIG.md)）。
 - 安全模式零派生写：配置整份无效时只在内存使用默认值，只把损坏原文另存为原样参考副本（不参与启动、不再被内核改写，不是文件只读位；配置目录与可写目录都不可写时可能不生成；副本路径只写 stderr 日志，`/status` 与 ConfigView 不返回）；不生成访问码、不采纳 keep-awake override、不写状态文件、不持久化状态（见 [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)）。
 - Node relay 对配置只持 opaque 字节做失败重启回滚，不解析、不改写字段；内核与 Node 的写入/回滚边界见 [../docs/ARCHITECTURE.md](../docs/ARCHITECTURE.md)。
 - 新增或调整配置字段时，同步 `ALL_FIELDS`、`RESTART_FIELDS`、`EDITABLE_FIELDS`、`KNOWN_CONFIG_KEYS` 与 [../docs/CONFIG.md](../docs/CONFIG.md)（依据：这些常量决定比较、重启分类、可写白名单与未知键判定）。

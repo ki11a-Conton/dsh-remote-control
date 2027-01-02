@@ -7,10 +7,10 @@
 
 ### 配置文件与生效路径
 
-- 默认路径：Windows `%USERPROFILE%\.dsh\remote-control-config.json`，Linux `~/.dsh/remote-control-config.json`；设置了 `DSH_HOME` 时两个平台都以 `$DSH_HOME/remote-control-config.json` 为准。
+- 默认路径：`$DSH_HOME/remote-control/config.json`，`$DSH_HOME` 缺省为 Windows `%USERPROFILE%\.dsh`、Linux `~/.dsh`。本插件的配置、状态与派生文件都在这一目录内，见[生成文件](#生成文件)。
 - 首次启动自动生成；文档根为 `{version, updatedAt, config}`，所有字段都在顶层 `config` 对象里（旧式扁平文件仍可读取，实际写回时收进 `config`）。
 - 面板「高级与部署」与手改编辑同一份生效文件：路径以状态或 ConfigView 的 `configPath` 为准，手改也要改该路径。
-- `$DSH_HOME` 对内核只读而可写数据目录存在时，内核首次启动把 home 里已有的**有效**配置按字节复制为 `<可写数据目录>/remote-control-config.json`（relay 下即插件目录 `.runtime/remote-control-config.json`）并改用该副本；原 home 文件不改动，之后副本是唯一生效文件（再改 home 不再生效），面板保存、备份都写在副本旁。
+- `$DSH_HOME` 对内核只读而可写数据目录存在时，内核首次启动把 home 里已有的**有效**配置按字节复制为 `<可写数据目录>/config.json`（relay 下即插件目录 `.runtime/config.json`）并改用该副本；原 home 文件不改动，之后副本是唯一生效文件（再改 home 不再生效），面板保存、备份都写在副本旁。
 - 只读 home 下配置整份无效时不复制，仍指向只读 home 原文件并进入仅本机安全模式，以便修复原文件；数据目录回退顺序见[状态与生成文件](#状态与生成文件)。
 - 读取兼容：UTF-8 BOM 与 CRLF 可直接读取；未知键原样保留；`hkTunnelScript` / `hkTunnelPwsh` 作为 `tunnelScript` / `tunnelPwsh` 的旧别名永久兼容读取，与规范键同值时以规范键为准，值不同则整份无效。
 - 写回规范：只有实际发生写回（面板保存等有语义变化的写入，或可写且本次「应用更改」确有差异 / 确认后触发写入）才把旧别名迁移为规范字段 `tunnelScript` / `tunnelPwsh`，不再写出旧别名；`in-sync` 的「应用更改」是 no-op 不迁移，只读 home 不迁移；写入统一为无 BOM、LF 换行的嵌套 JSON，未知键保留。
@@ -53,7 +53,7 @@
 | `tunnelPwsh` | `""` | 运行 `tunnelScript` 的 PowerShell 路径；留空时回退到环境变量 `DSH_REMOTE_PWSH`，再回退到 PATH 里的 `pwsh.exe`（Unix 上留空则直接执行脚本）。旧字段名 `hkTunnelPwsh` 读取兼容并同样在实际写回时迁移（`in-sync` 的 apply 不迁移，只读 home 不迁移）。手改后点「应用更改」，触发内核重启。 |
 | `tunnels` | `[]` | 额外的独立隧道监督器列表，每项 `{name, script, pwsh}`，与主隧道同时运行、各自重启、插件退出时统一回收；`script` 为空的项忽略；`name` 留空自动命名为 `tunnel-<n>`。手改后点「应用更改」，触发内核重启。 |
 | `publicLabels` | `{}` | 可选，公网入口显示名映射，键为主机名（如 `"dsh.example.com"`），值为短标签（显示为「公网入口 · <值>」）；键归一化为 trim、去前导 `*.` 与末尾 `.`、转小写，最长 253 字符；值 trim 后最长 64 字符；`POST /config` 由内核校验最多 32 项（超限返回 400 `validation-failed`，`reason: too-many`）；面板逐项校验标签长度 ≤64（空标签允许，保存时忽略该项、沿用默认标签），不预检数量。未命中时 `*.ts.net` 显示「公网入口 · Tailscale Funnel」、`*.sslip.io` 显示「公网入口 · 自建服务器」，其它显示「公网入口 · <主机名>」。修改保存即时生效。 |
-| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠（Power Request），屏幕照常熄灭；在面板切换「保持电脑唤醒」即时生效（`POST /keep-awake`，一般无需手改本项），手改后点「应用更改」也即时生效。非 Windows 仅「开启」返回 501 `keep-awake-unsupported`，「关闭」/ 重复关闭走幂等成功。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠（Modern Standby 机型在系统睡眠超时后约 5 分钟可能被强制休眠；主动睡眠或合盖唤醒后，需在面板把开关关一下再开，或重启 DSH，才会重新生效）。生效配置对内核只读或写入失败（仅 `ReadOnly` / `WriteFailed`）且可写数据目录可用时，开关状态存于 `<可写数据目录>/remote-control-keep-awake.json`，启动时优先于本项；`Invalid` / `Missing` / `Conflict` 不走覆盖文件；配置可写后在启动时采纳并删除该覆盖文件。 |
+| `keepAwake` | `false` | 仅 Windows：远程控制运行期间阻止电脑因闲置睡眠（Power Request），屏幕照常熄灭；在面板切换「保持电脑唤醒」即时生效（`POST /keep-awake`，一般无需手改本项），手改后点「应用更改」也即时生效。非 Windows 仅「开启」返回 501 `keep-awake-unsupported`，「关闭」/ 重复关闭走幂等成功。不改系统电源计划，不拦截主动睡眠或合盖，电池供电时仍可能休眠（Modern Standby 机型在系统睡眠超时后约 5 分钟可能被强制休眠；主动睡眠或合盖唤醒后，需在面板把开关关一下再开，或重启 DSH，才会重新生效）。生效配置对内核只读或写入失败（仅 `ReadOnly` / `WriteFailed`）且可写数据目录可用时，开关状态存于 `<可写数据目录>/keep-awake.json`，启动时优先于本项；`Invalid` / `Missing` / `Conflict` 不走覆盖文件；配置可写后在启动时采纳并删除该覆盖文件。 |
 
 ## 契约常量
 
@@ -69,35 +69,42 @@
 
 ## 状态与生成文件
 
-以下文件默认与配置同目录；实际路径以 `GET /__remote_control__/status` 的 `statePath` / `configPath`，或 `/config` ConfigView 的 `configPath` 为准。
+以下文件都在同一个 **base 目录**内，不再散落在 `$DSH_HOME` 根。实际路径以 `GET /__remote_control__/status` 的 `statePath` / `configPath`，或 `/config` ConfigView 的 `configPath` 为准。
+
+base 目录内固定为 `config.json`、`state.json`、`keep-awake.json`、`url.txt` 与 `backups/`；换目录时整套文件一起换，不留半套。
 
 ### 数据目录回退
 
-- `$DSH_HOME`（默认 `%USERPROFILE%\.dsh` / `~/.dsh`）对内核可写且目录可信时直接使用；可写但不可信（group/other 可写）时不采用其中的配置与状态，改走可写数据目录。
-- 否则先试 `DSH_REMOTE_DATA_DIR`（relay 传入插件目录）下的 `.runtime/`；仍不可用或不可信时回退**当前用户私有**的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`，以 0700 创建；Windows `%LOCALAPPDATA%\dsh-remote-control`，由 OS 按用户隔离并继承受限 ACL）；都不可用时退回 `$DSH_HOME` 并关闭状态的读与写。
+- `$DSH_HOME` 对内核可写且目录可信时，base 为 `<DSH_HOME>/remote-control`（以 0700 创建）；可写但不可信（group/other 可写）时不采用其中的配置与状态，改走可写数据目录。
+- 否则先试 `DSH_REMOTE_DATA_DIR`（relay 传入插件目录）下的 `.runtime/`；仍不可用或不可信时回退**当前用户私有**的应用数据目录（Unix `<tmp>/dsh-remote-control-<euid>`，以 0700 创建；Windows `%LOCALAPPDATA%\dsh-remote-control`，由 OS 按用户隔离并继承受限 ACL）；都不可用时退回 `<DSH_HOME>/remote-control` 并关闭状态的读与写。
 - 可信目录的判据：是真实目录、不是符号链接/联结、属于当前用户（Unix 比对 euid）、且 group/other 不可写；Windows 侧不解析 ACL，靠 `%LOCALAPPDATA%` 按用户隔离这一事实。状态文件本身也要通过：普通文件、非符号链接、Unix 下同主且不可被他人写。
 - 旧版共享的 `<tmp>/dsh-remote-control/` 在两个平台都**不再进入候选**：不读取、不合并、不删除，那类无法确认来源的状态按「忽略并重新配对」处理。
 - 后果：home 或挂载点权限过宽（如 0775/0777）、或不支持权限位的文件系统（exFAT、部分网络挂载）会被判为不可信，此时状态不会落盘，`/status.warnings` 给出 `state-not-saved`；把目录修为 `700` 后重启即可恢复。
 - 状态：home 只读时写到可写数据目录；home 里若有旧状态文件，会与可写目录按设备 id 合并（设备主体取较新 `lastSeenAt`；`panelAccess` 取较新 `panelAccessUpdatedAt`，平手仅双方一致才保留；配对 token 取过期更晚者），之后以 `statePath` 为准。home 恢复可写后，每次启动仍会把遗留的回退状态并入当前权威位置，写回成功后删除这些遗留文件（仅当权威位置是 home 时）。删除设备会写入墓碑 `revoked`，合并时按墓碑时间戳丢弃更早创建的同一 id，因此被移除的设备不会借旧文件复活；状态文件记录所属 `home`，属于其它 home 的遗留文件既不并入也不删除。没有该标记的旧文件视为本 home，首次启动并入后即带标记；此时若另一个 home 正共用同一回退目录，它的旧状态会被认领，那台机器上的设备需要重新配对。
-- 配置：见[配置文件与生效路径](#配置文件与生效路径)；home 只读且配置有效时首次按字节复制到可写数据目录的 `remote-control-config.json`，之后该副本为唯一生效文件。
+- 配置：见[配置文件与生效路径](#配置文件与生效路径)；home 只读且配置有效时首次按字节复制到可写数据目录的 `config.json`，之后该副本为唯一生效文件。
+- 旧布局迁移：内核在任何读取之前把 `$DSH_HOME` 根（以及 `.runtime`、私有回退目录）里的旧文件搬进 base，旧 config/state 的原字节先复制到 `backups/pre-layout-<ts>/`；迁移幂等，失败只保留原样并记 stderr。步骤与降级恢复见[升级与迁移](UPGRADING.md)。
+- 迁移失败时旧文件留在原处不删：base 缺配置就按旧文件字节种入（访问码与配对不变），状态按旧文件合并；`backups/pre-layout-<ts>/` 最多保留 5 份最新。
 
 ### 生成文件
 
-- `remote-control-state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳、`panelAccess`、`panelAccessUpdatedAt` 与设备 secret 的 SHA-256 哈希；旧文件的 `admin` / `adminUpdatedAt` 只作读取别名），以及删除墓碑 `revoked` 与所属 `home`。**不要外传**；删除它会让所有设备需要重新配对。安全模式下不写状态文件。
-- `remote-control-url.txt`：启动时写入的人读状态（管理页地址、另一台设备的访问入口、配置文件与状态文件路径、诊断信息）。不含访问码与配对 token，但仍包含入口地址，谨慎分享。
-- `remote-control-keep-awake.json`：仅当持久化开关写入得到 `ReadOnly` / `WriteFailed`（生效配置文件对内核只读或写入失败）、且可写数据目录存在并可写时，写入 `<可写数据目录>/remote-control-keep-awake.json`，内容为 `{"enabled": true}` 或 `{"enabled": false}`，保存「保持电脑唤醒」开关状态。启动时优先于配置文件里的 `keepAwake`；配置可写后在启动时采纳并删除（成功写回 `keepAwake` 时也删除）；配置整份无效（安全模式）时不采纳，`Invalid` / `Missing` / `Conflict` 不走覆盖文件（返回错误且不写覆盖文件）。
-- 配置写回备份：内核改写已有配置前把原字节写入同目录 `remote-control-config.json.bak-<YYYYMMDD-HHMMSS>`（内核生成，UTC 时间戳，保留最近 5 份）；整份无效时内核另存原样参考副本 `remote-control-config.corrupt-<YYYYMMDD-HHMMSS>.json`（UTC，不覆盖已有副本；原字节含 BOM / CRLF 一并保留，不参与启动、不再被内核改写，不是文件只读位；目录均不可写时可能不生成，路径只记内核 stderr 日志，`/status` 与 ConfigView 不返回该路径）；重启失败时 relay 另存被拒副本 `remote-control-config.rejected-<YYYYMMDD-HHMMSS>.json`。
-- 配置文件包含访问码与隧道脚本路径，请视为敏感文件；`remote-control-config.json`、`remote-control-state.json`、`remote-control-url.txt`、`remote-control-keep-awake.json` 与 `.runtime/` 已在 `.gitignore` 中排除，备份与副本同等对待。恢复流程见[升级与迁移](UPGRADING.md)。
+- `state.json`：当前配对 token、过期时间与已配对设备列表（含设备 id、名称、User-Agent、时间戳、`panelAccess`、`panelAccessUpdatedAt` 与设备 secret 的 SHA-256 哈希；旧文件的 `admin` / `adminUpdatedAt` 只作读取别名），以及删除墓碑 `revoked` 与所属 `home`。**不要外传**；删除它会让所有设备需要重新配对。安全模式下不写状态文件。
+- `url.txt`：启动时写入的人读状态（管理页地址、另一台设备的访问入口、配置文件与状态文件路径、诊断信息）。不含访问码与配对 token，但仍包含入口地址，谨慎分享。
+- `keep-awake.json`：仅当持久化开关写入得到 `ReadOnly` / `WriteFailed`（生效配置文件对内核只读或写入失败）、且可写数据目录存在并可写时，写入 `<可写数据目录>/keep-awake.json`，内容为 `{"enabled": true}` 或 `{"enabled": false}`，保存「保持电脑唤醒」开关状态。启动时优先于配置文件里的 `keepAwake`；配置可写后在启动时采纳并删除（成功写回 `keepAwake` 时也删除）；配置整份无效（安全模式）时不采纳，`Invalid` / `Missing` / `Conflict` 不走覆盖文件（返回错误且不写覆盖文件）。
+- `backups/config-<YYYYMMDD-HHMMSS>.json`：内核改写已有配置前保存的原字节（UTC 时间戳，保留最近 5 份）。
+- `backups/config.corrupt-<YYYYMMDD-HHMMSS>.json`：整份无效时内核另存的原样参考副本（UTC，不覆盖已有副本；原字节含 BOM / CRLF 一并保留，不参与启动、不再被内核改写，不是文件只读位；目录均不可写时可能不生成，路径只记内核 stderr 日志，`/status` 与 ConfigView 不返回该路径）。
+- `backups/config.rejected-<YYYYMMDD-HHMMSS>.json`：重启失败时 relay 另存的被拒副本。
+- `backups/pre-layout-<YYYYMMDD-HHMMSS>/`：旧布局迁移前的 config / state 原字节，用于降级恢复。
+- 配置文件包含访问码与隧道脚本路径，请视为敏感文件；`/remote-control/`、旧的 `remote-control-*.json` 与 `.runtime/` 已在 `.gitignore` 中排除，`backups/` 里的副本同等对待。
 
 ## 重置
 
-- 只重置全部已配对设备：先完全退出 DSH，再删除实际状态文件（以 `GET /__remote_control__/status` 的 `statePath` 为准；主目录与插件 `.runtime/` 两处都有时建议都删），重启 DSH 后重新配对。只移除某台设备请在设置面板「已配对设备」里操作（或 `POST /__remote_control__/revoke`）。
+- 只重置全部已配对设备：先完全退出 DSH，再删除实际状态文件（以 `GET /__remote_control__/status` 的 `statePath` 为准；`<home>/remote-control/` 与插件 `.runtime/` 两处都有时建议都删），重启 DSH 后重新配对。只移除某台设备请在设置面板「已配对设备」里操作（或 `POST /__remote_control__/revoke`）。
 - 只改访问码：在面板「更换访问码」即时生效（旧码立即失效、已配对设备不受影响）；也可手改 `accessCode` 后点「应用更改」。生效文件可写且 `accessCodeEnabled=true` 时，清空后重启会重新生成 6 位数字。
-- 完全重置：停止 DSH，删除配置文件、状态文件、`remote-control-url.txt` 及可能存在的 `remote-control-keep-awake.json` 的所有副本（含 home 原文件、`.runtime` 下的副本，以及 `configPath` / `statePath` 指向的文件）；重启 DSH 后会生成全新的配置、访问码与 token。旧 `.bak-*` / `.corrupt-*` / `.rejected-*` 不参与启动，可一并删除。
+- 完全重置：停止 DSH，删除 base 目录（含 `config.json`、`state.json`、`url.txt`、`keep-awake.json` 与 `backups/`）的所有副本——`<home>/remote-control/`，以及 home 不可用时改用的 `.runtime/` 或每用户私有目录（它们本身就是 base），连同 `configPath` / `statePath` 指向的文件；重启 DSH 后会生成全新的配置、访问码与 token。`backups/` 里的备份与副本不参与启动，可一并删除。
 
 ## 本机管理接口
 
-设置面板不是唯一入口。以下路由注册在 DSH 自己的本机网页服务上，通常经 `http://127.0.0.1:<DSH 端口>/__remote_control__/...` 访问；DSH 端口每次启动可能变化，可看 `remote-control-url.txt` 或设置面板。
+设置面板不是唯一入口。以下路由注册在 DSH 自己的本机网页服务上，通常经 `http://127.0.0.1:<DSH 端口>/__remote_control__/...` 访问；DSH 端口每次启动可能变化，可看 `remote-control/url.txt` 或设置面板。
 
 - 方法：只有 `/__remote_control__/config` 同时支持 `GET` 与 `POST`；`/config/apply`、`/access-code`、`/device-panel` 仅 `POST`；`/status`、`/admin`、`/doctor` 仅 `GET` / `HEAD`；`/refresh`、`/revoke`、`/keep-awake` 仅 `POST`。方法不符返回 405 与 `Allow` 头。
 - 请求头：`POST /__remote_control__/refresh`、`/revoke`、`/device-panel`、`/keep-awake` 与 `POST /__remote_ui__/dirs` 需要 `x-dsh-remote-control: 1`（缺失返回 403）；`GET /__remote_control__/status`、`/admin`、`/doctor` 不要求该头。

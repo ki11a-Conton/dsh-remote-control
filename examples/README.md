@@ -39,7 +39,7 @@
 - 职责：持续维护 `ssh -N -T -R 127.0.0.1:<RemotePort>:<LocalHost>:<插件端口>`，把服务器回环端口转发到本机插件监听端口，失败自动重连。
 - 平台与前置：Windows；要求 PowerShell 7、OpenSSH `ssh.exe`、`~/.ssh/config` 或 `user@host` 的免密登录目标；脚本不负责安装或配置 SSH。
 - 脚本顶部设置：`$SshTarget = 'my-vps'`、`$RemotePort = 18766`、`$LocalHost = '127.0.0.1'`、`$SshOptions`（`BatchMode=yes`、`ExitOnForwardFailure=yes` 等）与 `$ReconnectDelaySeconds = 5`；这些值在 `param()` 之后的 settings 段。
-- 端口解析：先读合法的 `DSH_REMOTE_EFFECTIVE_PORT`；否则读 `DSH_REMOTE_CONFIG_PATH` 指向的配置，缺省为 `$DSH_HOME\remote-control-config.json` 或 `%USERPROFILE%\.dsh\remote-control-config.json`；再取 `config.port` 或顶层 `port`；都没有时用 `18765`。
+- 端口解析：先读合法的 `DSH_REMOTE_EFFECTIVE_PORT`；否则读 `DSH_REMOTE_CONFIG_PATH` 指向的配置，缺省为 `$DSH_HOME\remote-control\config.json` 或 `%USERPROFILE%\.dsh\remote-control\config.json`，该文件缺失时再试 home 根的旧 `remote-control-config.json`；再取 `config.port` 或顶层 `port`；都没有时用 `18765`。
 - 生命周期：监控 `-ParentPid`，父进程退出即停止；每 5 秒检查插件端口变化并重连；SSH 退出或启动异常后等待 `$ReconnectDelaySeconds` 再试。
 - 单实例：用 Windows 命名 mutex `Local\DshRemoteControlTunnel` 阻止同一会话重复启动监督器。
 - 日志：`logs/tunnel.log` 记录监督事件；每次尝试写 `logs/ssh-<时间戳>.out.log` 与 `logs/ssh-<时间戳>.err.log`；脚本自动创建 `logs/`。
@@ -50,7 +50,7 @@
 - 职责：与 `start-tunnel.ps1` 相同的 SSH 反向隧道监督，面向 Linux/macOS 的 bash 环境。
 - 平台与前置：Linux/macOS；要求 bash、`ssh` 与可用的 SSH 别名免密登录；读取配置文件端口时需要 `node`，没有 `node` 时若没有注入端口则回退 `18765`。
 - 环境变量默认值：`DSH_TUNNEL_SSH_TARGET=my-vps`、`DSH_TUNNEL_REMOTE_PORT=18766`、`DSH_TUNNEL_LOCAL_HOST=127.0.0.1`、`DSH_TUNNEL_RECONNECT_DELAY=5`、`DSH_TUNNEL_SSH_BIN=ssh`。
-- 端口解析：先读 `DSH_REMOTE_EFFECTIVE_PORT`；否则读 `DSH_REMOTE_CONFIG_PATH` 或 `${DSH_HOME:-$HOME/.dsh}/remote-control-config.json`，有 `config` 对象时只取它的 `port`，否则取顶层 `port`；最后回退 `18765`。
+- 端口解析：先读 `DSH_REMOTE_EFFECTIVE_PORT`；否则读 `DSH_REMOTE_CONFIG_PATH` 或 `${DSH_HOME:-$HOME/.dsh}/remote-control/config.json`，该文件缺失时再试 home 根的旧 `remote-control-config.json`；有 `config` 对象时只取它的 `port`，否则取顶层 `port`；最后回退 `18765`。
 - 生命周期：解析 `-ParentPid`/`--ParentPid`；父进程退出即终止 SSH；每 5 秒检查端口变化；SSH 退出后按 `DSH_TUNNEL_RECONNECT_DELAY` 重连；无 Windows mutex。
 - 日志：`logs/tunnel-linux.log` 记录监督事件；每次尝试写 `logs/ssh-<时间戳>.out.log` 与 `logs/ssh-<时间戳>.err.log`；目录必须对运行 DSH 的用户可写。
 - 对应手册：[03 · 电脑端](../docs/03-vps-ssh-nginx.md)。
