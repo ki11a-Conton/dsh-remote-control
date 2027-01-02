@@ -205,6 +205,7 @@ test('wrapper: spawns Rust core, host routes + QR, dispose closes phone listener
       body: '{"id":"missing","admin":true}',
     });
     assert.equal(roleRes.status, 404);
+    assert.equal(JSON.parse(roleRes.body).error, 'unknown-device', 'the core refusal reaches the panel unchanged');
 
     // Directory listing for the phone picker: guarded by the CSRF header, and
     // it lists a real subdirectory of the temp DSH home we created.

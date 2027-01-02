@@ -369,7 +369,8 @@ function createHarness(opts = {}) {
   const plugin = sandbox.__reg.factory((id) => (id === 'react' ? mini.React : {}));
   let PanelComponent = null;
   let slotRegistrations = 0;
-  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; slotRegistrations += 1; return desc; } } });
+  const slotNames = [];
+  plugin.apply({ slots: { inject(name, cb) { cb(); }, register(desc, comp) { PanelComponent = comp; slotRegistrations += 1; slotNames.push(desc.name); return desc; } } });
   // A remote page registers the panel only after its whoami probe resolves.
   const ready = (async () => {
     for (let i = 0; i < 4; i += 1) await new Promise((resolve) => setImmediate(resolve));
@@ -379,6 +380,7 @@ function createHarness(opts = {}) {
     ready,
     get panelComponent() { return PanelComponent; },
     get slotRegistrations() { return slotRegistrations; },
+    get slotNames() { return slotNames.slice(); },
     mount: () => {
       if (!PanelComponent) throw new Error('Panel was not registered');
       return mini.mount(PanelComponent);
@@ -2061,7 +2063,7 @@ test('panel: a remote admin mounts the panel, a plain paired device never does',
   await admin.ready;
   assert.ok(admin.panelComponent, 'an admin device registers the panel');
   assert.equal(admin.requests.filter((r) => r.path === '/whoami').length, 1, 'one probe per page load');
-  assert.equal(admin.slotRegistrations, 2, 'both panel surfaces are registered once');
+  assert.deepEqual(admin.slotNames.sort(), ['plugins.bundle.config', 'settings.section'], 'both panel surfaces are registered once');
   const tree = await admin.mount();
   assert.ok(text(tree).includes('你正以远程管理员身份管理这台电脑。'));
 
@@ -2076,6 +2078,10 @@ test('panel: a remote admin mounts the panel, a plain paired device never does',
   assert.equal(unpaired.panelComponent, null, 'a 404 probe registers nothing');
   assert.equal(unpaired.slotRegistrations, 0);
 
+  const truthy = createHarness({ location: remote, whoami: { ok: true, local: false, admin: 'true' } });
+  await truthy.ready;
+  assert.equal(truthy.panelComponent, null, 'only a real boolean admin unlocks the panel');
+
   const local = createHarness();
   assert.ok(local.panelComponent, 'the local page registers synchronously');
   assert.ok(local.requests.every((r) => r.path !== '/whoami'), 'the local page never probes whoami');
@@ -2084,19 +2090,27 @@ test('panel: a remote admin mounts the panel, a plain paired device never does',
 test('panel: the device switch posts the new role and keeps the old one on refusal', async () => {
   const h = createHarness();
   const label = '「Phone · Browser」的管理员权限';
+  const posts = () => h.requests.filter((r) => r.path === '/device-role').map((r) => r.body);
   let sw = byAria(await h.mount(), label)[0];
   assert.equal(sw.props['aria-checked'], 'false');
 
   await h.click(sw);
-  const granted = h.requests.find((r) => r.path === '/device-role');
-  assert.deepEqual(granted.body, { id: 'd1', admin: true });
   sw = byAria(h.tree, label)[0];
   assert.equal(sw.props['aria-checked'], 'true', 'the switch follows the returned status');
   assert.ok(text(h.tree).includes('已授予管理员'));
 
+  await h.click(sw);
+  sw = byAria(h.tree, label)[0];
+  assert.equal(sw.props['aria-checked'], 'false', 'the same switch also revokes');
+  assert.ok(text(h.tree).includes('已取消管理员'));
+  assert.deepEqual(posts(), [
+    { id: 'd1', admin: true },
+    { id: 'd1', admin: false },
+  ]);
+
   h.server.handler = () => resp(404, { ok: false, error: { code: 'unknown-device' } });
   await h.click(sw);
   sw = byAria(h.tree, label)[0];
-  assert.equal(sw.props['aria-checked'], 'true', 'a refused change does not flip the switch');
+  assert.equal(sw.props['aria-checked'], 'false', 'a refused change does not flip the switch');
   assert.ok(text(h.tree).includes('设备已不存在，请刷新列表。'));
 });
