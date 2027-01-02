@@ -85,10 +85,11 @@ function isPlainObject(value) {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-// Local time, matching the core's backup naming convention.
+// UTC, matching the core's stamps so every file in one `backups/` directory
+// sorts and reads consistently whatever the host timezone is.
 function formatStamp(date = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+  return `${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}-${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}`;
 }
 
 function waitWithTimeout(promise, ms) {
@@ -1377,16 +1378,20 @@ export function apply(ctx, rawConfig) {
     }
   }
 
+  // The rejected copy belongs beside the core's own snapshots, not in the
+  // config directory itself: one `backups/` directory holds everything a
+  // failed apply can be inspected from.
   async function saveRejectedCopy(configPath) {
     if (!configPath) return undefined;
     try {
       const bytes = await fs.promises.readFile(configPath);
-      const dir = path.dirname(configPath);
+      const dir = path.join(path.dirname(configPath), 'backups');
+      await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
       const stamp = formatStamp();
       for (let n = 1; n <= 20; n++) {
         const name = n === 1
-          ? `remote-control-config.rejected-${stamp}.json`
-          : `remote-control-config.rejected-${stamp}-${n}.json`;
+          ? `config.rejected-${stamp}.json`
+          : `config.rejected-${stamp}-${n}.json`;
         const target = path.join(dir, name);
         try {
           await writePrivateFile(target, bytes);
