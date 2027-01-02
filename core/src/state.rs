@@ -104,7 +104,9 @@ pub(crate) fn load_merged_state(active: &Path, leftovers: &[PathBuf], current_ho
         if let Some(other) = load_state_at(path) {
             // Fallback directories can be shared by several DSH homes; a file
             // that names another home is not ours to import or delete.
-            if !other.home.is_empty() && other.home != current_home {
+            // Normalize the stored marker too: an older build, or a run whose
+            // canonicalize failed, may have written another spelling of ours.
+            if !other.home.is_empty() && state_home_tag(Path::new(&other.home)) != current_home {
                 continue;
             }
             state = merge_states(state, other);
@@ -436,5 +438,28 @@ mod tests {
             state_home_tag(Path::new("/tmp/dsh-home/")),
             state_home_tag(Path::new("/tmp/dsh-home"))
         );
+    }
+
+    #[test]
+    fn a_leftover_with_another_spelling_of_our_home_is_merged() {
+        let dir = std::env::temp_dir().join(format!(
+            "dsh-rc-home-spelling-{}-{}",
+            std::process::id(),
+            random_b64url(3)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let active = dir.join("active.json");
+        let leftover = dir.join("leftover.json");
+        let mut mine = state(vec![device("d1", "2026-01-01T00:00:00.000Z", true, 10)]);
+        mine.home = "/home/a".to_string();
+        std::fs::write(&active, serde_json::to_string(&mine).unwrap()).unwrap();
+        let mut other = state(vec![device("d1", "2026-01-01T00:00:00.000Z", false, 20)]);
+        other.home = "/home/a/".to_string();
+        std::fs::write(&leftover, serde_json::to_string(&other).unwrap()).unwrap();
+
+        let (merged, consumed) = load_merged_state(&active, &[leftover], &state_home_tag(Path::new("/home/a")));
+        assert!(!merged.devices[0].admin, "our own file under another spelling still merges");
+        assert_eq!(consumed.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
