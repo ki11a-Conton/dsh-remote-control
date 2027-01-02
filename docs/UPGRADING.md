@@ -26,7 +26,7 @@
 ## 行为变化记录（v3.7.1 起）
 
 - **数据目录收敛（本版）**：配置、状态、`url.txt`、`keep-awake.json` 与 `backups/` 收进单一 base 目录——默认 `<DSH_HOME>/remote-control/`，home 不可用时是 `.runtime/` 或私有回退目录；`$DSH_HOME` 根不再新增散落文件。首次启动自动迁移：旧 `remote-control-config.json`、`remote-control-state.json`、`remote-control-keep-awake.json`、`remote-control-url.txt` 移进 base 并改为 `config.json`、`state.json`、`keep-awake.json`、`url.txt`，旧的 `.bak-*` / `.corrupt-*` / `.rejected-*` 移进 `backups/` 并改成 `config-<ts>.json`、`config.corrupt-<ts>.json`、`config.rejected-<ts>.json`。迁移前旧 config/state 的原字节复制到 `backups/pre-layout-<ts>/`，重复启动不再移动任何文件。访问码与已配对设备不受影响，不需要重新配对。
-- **只读 home 的配置迁移（v3.7.1）**：当 `$DSH_HOME` 对内核只读（受限令牌/沙箱启动）而写回退目录可写时，内核首次启动会把已存在的有效 `remote-control-config.json` 原样复制到 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json` 并改用该副本。之后面板保存、备份与 `.rejected-*` 都写在这个副本旁，状态 `configPath` 显示实际路径，手改也要改该副本；home 原文件不改动，后续也不再被读取。home 配置整份无效时不复制，仍在只读 home 上进入安全模式以便修复原文件。已有的 `keepAwake` 只读覆盖会在迁移后自动写入副本并清除。
+- **只读 home 的配置迁移（v3.7.1；文件名是历史写法）**：当 `$DSH_HOME` 对内核只读（受限令牌/沙箱启动）而写回退目录可写时，内核首次启动会把已存在的有效配置复制进可写数据目录并改用该副本。v3.7.1–v3.7.6 用的名字是 `DSH_REMOTE_DATA_DIR/.runtime/remote-control-config.json`，本版起是同一目录下的 `config.json`，备份与 `config.rejected-*` 都落在该 base 的 `backups/`。状态 `configPath` 显示实际路径，手改也要改该副本；home 原文件不改动，后续也不再被读取。home 配置整份无效时不复制，仍在只读 home 上进入安全模式以便修复原文件。已有的 `keepAwake` 只读覆盖会在迁移后自动写入副本并清除。
 - 以前改配置后要重启 DSH；现在面板保存按字段生效分类处理：即时生效的字段保存后不重启、不断连；需重启内核的字段保存后自动应用（按需重启内核约 1 秒，不重启 DSH；远程连接与隧道短暂中断，已配对设备无需重配；切换「局域网访问」前确认框会告知远程服务重启、连接短暂中断，关闭后已配对局域网设备会断开但配对保留）。
 - `enabled`、`upstream`、隧道参数为面板/API 只读，需手改后点「应用更改」才触发重启；字段级分类与默认值以 [CONFIG · 配置说明](CONFIG.md#配置说明) 为准。存在可信回滚缓存时失败自动恢复上次成功配置，否则保留拒绝副本且不改盘；恢复未完成时提示「远程服务当前不可用」，按面板提示点「重试恢复」或「运行诊断」并显示 `configPath`/`rejectedPath`。
 - 访问码：默认仅局域网和 Tailscale 等非公网入口可用，`allowPublicAccessCode=true` 时公网入口也可用（风险较高、不建议）；关闭或更换后已配对设备不受影响；无可用局域网入口且未允许公网用码时访问码暂时没有可用入口。
@@ -41,6 +41,7 @@
 - `backups/config-<YYYYMMDD-HHMMSS>.json` 保留最近 5 份，仅作手动恢复；应用失败时被拒内容另存 `backups/config.rejected-<YYYYMMDD-HHMMSS>.json`。
 - 手动恢复：完全退出 DSH → 备份当前 `config.json` → 用备份文件替换它 → 重启 DSH；配置与备份含访问码/脚本路径，请勿外传或提交 Git。
 - 回退到数据目录收敛之前的版本：旧版只认 home 根上的 `remote-control-config.json` / `remote-control-state.json`，会当成全新安装、生成新访问码并要求重新配对。要保住设备，把 `backups/pre-layout-<ts>/` 里的两个文件按原字节复制回 home 根再启动旧版；快照里保留的就是旧文件名，不需要改名。有多份快照时选含 `remote-control-config.json` 的那份（只保留最新 5 份；迁移失败重试可能留下只含 state 的一份）。回滚期间新配对的设备会在再次升级时并入：内核把 home 根的旧状态文件当作状态来源之一合并，往返不丢设备。
+- 只并入设备，不并入配置：回滚期间旧版写回 home 根的配置（含访问码）不会被再次升级采纳，base 里已有的那份配置才是生效值，旧字节另存为 `backups/config.legacy-<ts>.json` 供手动取用。要沿用回滚期间改过的访问码，请从该副本取出手动设置。
 - 回退旧版插件前先备份：旧版可能忽略新字段，并可能在重写配置时丢失未知字段或写回自动探测的 `upstream`；回退后核对配置与入口。
 - 备份/恢复、失败与只读/无效配置的操作细节统一见 [§4.1](README.md#41-修改配置的标准流程) 与 [FAQ](README.md#6-常见问题快速版)。
 

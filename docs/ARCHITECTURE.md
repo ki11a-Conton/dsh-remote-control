@@ -114,14 +114,14 @@
 - live 类：内核写盘成功且无重启字段差异时，校验磁盘 revision 后 `install_runtime` 换快照，不重启、不断连。
 - 重启类：面板保存允许改动的重启字段出现差异时不换快照，返回 `restartRequired`，由 relay 串行重启内核。
 - 仅手改类（含面板/API 只读字段）：先写盘再由 `POST /config/apply` 读盘校验，无重启差异时实时换快照，有重启差异时只要求重启。
-- 写入事务 `commit_patch`：以磁盘原始 JSON 字节为基，只 patch 指定字段，保留未知键，写前 CAS（当前磁盘字节必须等于读取时的原始字节，否则 `StoreError::Conflict`，返回 `409 config-conflict`），写 `.bak-<YYYYMMDD-HHMMSS>` 备份，原子替换，读回逐字节校验，失败恢复原字节；无语义变化的 patch 是字节幂等 no-op；文件缺失时从 `active_raw_bytes` 用 create-new 重建；备份保留策略、副本命名与路径以 [CONFIG.md 生成文件](CONFIG.md#生成文件) 为准。
+- 写入事务 `commit_patch`：以磁盘原始 JSON 字节为基，只 patch 指定字段，保留未知键，写前 CAS（当前磁盘字节必须等于读取时的原始字节，否则 `StoreError::Conflict`，返回 `409 config-conflict`），写 `backups/config-<YYYYMMDD-HHMMSS>.json` 备份，原子替换，读回逐字节校验，失败恢复原字节；无语义变化的 patch 是字节幂等 no-op；文件缺失时从 `active_raw_bytes` 用 create-new 重建；备份保留策略、副本命名与路径以 [CONFIG.md 生成文件](CONFIG.md#生成文件) 为准。所有派生副本的目录都取自本次解析出的 base，不由生效配置文件的路径决定——迁移失败时生效文件可能仍是 home 根上的旧文档，那条路径不许把备份、损坏副本或 `pre-layout` 快照带到 base 之外。
 - 未知键保留是写入前置条件：构建新文档后做 round-trip 校验并比较修改前后的未知键值，不一致就拒绝写入；旧别名 `hkTunnelScript`、`hkTunnelPwsh` 读取兼容，首次任何写回折叠为规范键。
 - 文档规范化只发生在真实写入时：`commit_patch` 的任何有语义变化的写回都输出 `{version:1, updatedAt, config:{…}}` 嵌套、无 BOM、旧别名已折叠的文档；`canonicalize_for_apply` 只在生效配置可写、本次 apply 确有语义差异且通过确认后才执行（保留备份）。`in-sync` 状态下的 apply 与无语义变化的保存都是字节幂等 no-op，不迁移文档；只读 home 永不迁移。
 - 解析宽松、写入严格：读时去一个 BOM，要求根为对象、`config` 若存在必须为对象，严格类型反序列化（类型错即整份无效），再 `normalize()`；`parseError` 经 `clean_json_error` 去掉行列后缀与回显值，避免把错误位置上的敏感值泄露出去。
 - `upstream` 的 `DSH_REMOTE_UPSTREAM` 回退只作为运行时有效值（`upstreamSource` 为 `config`、`env` 或 `default`），永不写回文件。
 - 影响类确认（`required_confirmations`）按「合并后配置对比运行快照」判定，覆盖面板保存、`/config/apply` 与 `/access-code`（只要磁盘上存在待生效的影响字段，访问码写入同样要求确认）：切换 `lanAccess`/`bind`、改 `port` 或 `enabled`、`allowPublicAccessCode` 由 false 变 true、`accessCodeEnabled` 由 true 变 false、`deviceMaxAgeDays` 调小；缺确认返回 `400 confirmation-required` 与字段列表。
 - 手改后 apply：先做 `validate_effective`，再比较 `pendingFields`（全部字段的规范化比较，只读覆盖生效时忽略 `keepAwake`）；为空即返回 `changed:false` 的 no-op，早于任何写入与规范化；非空才要求确认，并在可写时补生成空访问码或规范化旧文档；有重启字段差异时全有或全无，只返回 `restartRequired`，不提前应用任何 live 字段；否则校验磁盘 revision 后换快照，并把 `keepAwake` 变化交给 `reconcile_lease`。
-- 安全模式（整份配置无效，`invalid_mode`）：只启动管理监听器；不监听远程、不起隧道、不生成也不显示访问码、不申请 keep-awake、不写配置与状态文件（`/refresh` 只在内存轮换 token，不落盘）；尽力把损坏原文原样另存为 `backups/config.corrupt-<stamp>.json` 参考副本（不覆盖已有文件，优先配置目录、其次可写数据目录；Unix 仅 0600 权限，不设只读属性，不参与启动、不被内核读取或改写；两个目录都不可写时可能不生成，副本路径只写 stderr 日志，不进 `/status` 与 ConfigView）。
+- 安全模式（整份配置无效，`invalid_mode`）：只启动管理监听器；不监听远程、不起隧道、不生成也不显示访问码、不申请 keep-awake、不写配置与状态文件（`/refresh` 只在内存轮换 token，不落盘）；尽力把损坏原文原样另存为 `backups/config.corrupt-<stamp>.json` 参考副本（不覆盖已有文件，写进本次 base 的 `backups/`；Unix 仅 0600 权限，不设只读属性，不参与启动、不被内核读取或改写；该目录不可写时可能不生成，副本路径只写 stderr 日志，不进 `/status` 与 ConfigView）。
 - 安全模式下修复文件后必须重启内核才能离开安全模式：`restart_for_safe_mode` 把 `enabled` 追加为重启字段，即使修复后的配置等于默认值也触发重启。
 - 锁顺序固定为 `power.inner → config_lock → runtime(RwLock)`；配置写、keep-awake 写以及 `/refresh`、`/revoke`、`/device-panel` 在 `config_lock` 下串行，`GET /config` 与 `/status` 也取锁读快照与磁盘摘要；配对 token 本身的读写由 `state` 互斥锁保护。
 - `writable` 是缓存值：`POST /config` 与 `POST /access-code` 在缓存为 false 时会重新探测，写失败路径也会重探测，目录权限修复后无需重启内核即可恢复；`POST /config/apply` 直接使用缓存的 `writable` 判断，不主动重探测。
