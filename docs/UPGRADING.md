@@ -6,6 +6,8 @@
 
 - v3.7.0 之前版本（v3.6.2 及更早）的 `remote-control-config.json` 可直接使用，无需手动迁移。
 - 旧字段与 `hkTunnelScript` / `hkTunnelPwsh` 别名永久保持读取兼容；在面板保存，或配置可写、手改后点「应用更改」确有语义变化而实际写回时，迁移为规范字段（`tunnelScript` / `tunnelPwsh`）；in-sync 的 apply no-op 不迁移，只读 home 不迁移；未知字段保留。
+- 状态文件（`remote-control-state.json`）的设备字段在 v3.7.5 由 `admin` / `adminUpdatedAt` 改名为 `panelAccess` / `panelAccessUpdatedAt`：旧文件按旧键名读入，之后任何一次状态写入都只写新键名。回退到更早的内核会把这些设备读成「没有面板」，面板开关随之失效；要回退请先把键名改回 `admin` / `adminUpdatedAt`，或让设备重新配对后再打开开关。
+- v3.7.5 起状态与配置都只从「当前用户可信目录」读取：真实目录、非符号链接/联结、属于本用户（Unix 比对 euid）、group/other 不可写；状态文件本身也要是普通文件、非同主可写（Unix）。不满足就不用它，也不从那里导入设备。旧版曾把状态写到共享的系统临时目录 `<tmp>/dsh-remote-control/`，那里任何本地用户都能写，因此两个平台都不再读取、不合并也不删除——只在该位置留有状态的环境需要重新配对；Windows 的回退位置也从 `%TEMP%` 移到 `%LOCALAPPDATA%\dsh-remote-control`，同理需要重新配对。home 权限过宽（如 0775/0777）或不支持权限位的文件系统（exFAT、部分网络挂载）会被判为不可信，此时配置与状态改走 `.runtime` 或私有目录、状态可能无法落盘，`/status.warnings` 会给出 `state-not-saved`；把目录修为 `700` 后重启即可恢复。
 - v1 不新增持久化结构或迁移元字段，`version` 恒为 1。
 - 配置整份无效时不覆盖原文件，进入仅本机安全模式（不监听远程、不写配置/状态文件、不生成访问码；损坏原文另存为原样参考副本，副本路径只记内核 stderr 日志）并给出行列与配置文件路径（`configPath`）；修正文件后先点「重新读取」，若处于安全模式再点主按钮「重启并恢复」（仅重新读取不会重启恢复）。
 - 带 UTF-8 BOM 的配置可直接读取；显式保存写无 BOM 并备份。
